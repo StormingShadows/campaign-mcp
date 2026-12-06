@@ -937,6 +937,50 @@ fn route_request_with_engine(
         return json_bytes(&json!({ "count": signals.len(), "signals": signals }));
     }
 
+    if req.method == "GET" && path == "/api/directives" {
+        let status_filter = opt_q(&req.query, "status").map(|s| s.to_ascii_lowercase());
+        let mut directives = engine.list_director_directives()?;
+        if let Some(ref sf) = status_filter {
+            if sf != "all" && !sf.is_empty() {
+                directives.retain(|d| d.status.eq_ignore_ascii_case(sf));
+            }
+        }
+        return json_bytes(&json!({ "count": directives.len(), "directives": directives }));
+    }
+
+    if req.method == "GET" && path == "/api/backups" {
+        let mut backups: Vec<Value> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(campaign_dir) {
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if fname.starts_with("campaign.backup-") && fname.ends_with(".db") {
+                    let meta = entry.metadata().ok();
+                    let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                    let modified_unix = meta
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    backups.push(json!({
+                        "filename": fname,
+                        "size_bytes": size_bytes,
+                        "modified_unix": modified_unix
+                    }));
+                }
+            }
+        }
+        backups.sort_by(|a, b| {
+            let ta = a.get("modified_unix").and_then(|v| v.as_u64()).unwrap_or(0);
+            let tb = b.get("modified_unix").and_then(|v| v.as_u64()).unwrap_or(0);
+            tb.cmp(&ta).then_with(|| {
+                let fa = a.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+                let fb = b.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+                fb.cmp(fa)
+            })
+        });
+        return json_bytes(&json!({ "count": backups.len(), "backups": backups }));
+    }
+
     if req.method == "GET" && path == "/api/routines" {
         let cid = opt_q(&req.query, "character_id");
         let routines = engine.list_routines(cid.as_deref())?;
@@ -1014,9 +1058,19 @@ fn route_request_with_engine(
                 })
             })
             .collect();
+        let derived_mood = profile
+            .as_ref()
+            .map(|p| p.emotional_state.derived_mood())
+            .unwrap_or_else(|| "Composed".to_string());
+        let bond_stages: Vec<String> = rels
+            .iter()
+            .map(|r| r.dimensions.compute_bond_stage())
+            .collect();
         return json_bytes(&json!({
             "character": proj,
             "profile": profile,
+            "derived_mood": derived_mood,
+            "bond_stages": bond_stages,
             "equipment_fit": equipment_fit,
             "apparel_summary": apparel_summary,
             "relations": rels,
@@ -1326,6 +1380,18 @@ fn route_request_with_engine(
         };
         let list = engine.search_relations_by(&filter)?;
         return json_bytes(&json!({ "count": list.len(), "relations": list }));
+    }
+
+    if req.method == "POST" && path == "/api/relations/adjust_bond" {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+        let out = engine.adjust_bond(&body)?;
+        return json_bytes(&out);
+    }
+
+    if req.method == "POST" && path == "/api/characters/emotion" {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+        let out = engine.adjust_character_emotion(&body)?;
+        return json_bytes(&out);
     }
 
     if req.method == "GET" && path == "/api/events" {

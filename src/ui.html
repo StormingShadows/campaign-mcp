@@ -239,6 +239,7 @@
 
 <nav class="tabs">
   <button class="active" data-tab="dashboard" onclick="switchTab('dashboard')">Dashboard</button>
+  <button data-tab="director" onclick="switchTab('director')">Director &amp; Admin</button>
   <button data-tab="pc" onclick="switchTab('pc')">Player Character</button>
   <button data-tab="characters" onclick="switchTab('characters')">Characters</button>
   <button data-tab="progression" onclick="switchTab('progression')">Progression &amp; Realms</button>
@@ -268,8 +269,11 @@
   <section id="tab-dashboard" class="tab-pane active">
     <div id="dashSignalsCard" class="card" style="display:none; border-color: var(--accent);">
       <h2>
-        <span>Engine Alarms &amp; Active Directives <span class="pill" id="dashSignalsBadge">0</span></span>
-        <button class="sm" onclick="refreshAll()">Refresh</button>
+        <span>Director's Channel &amp; Engine Alarms <span class="pill" id="dashSignalsBadge">0</span></span>
+        <div class="row">
+          <button class="sm primary" onclick="switchTab('director')">+ New GM Directive</button>
+          <button class="sm" onclick="refreshAll()">Refresh</button>
+        </div>
       </h2>
       <div id="dashSignalsBody"></div>
     </div>
@@ -459,25 +463,37 @@
           <select id="atlasBrushTerrain" title="Inspect or Paint Mode">
             <option value="">🔍 Inspect Mode (Click Cell)</option>
             <option value="plains">Brush: Plains</option>
+            <option value="farmland">Brush: Farmland</option>
             <option value="forest">Brush: Forest</option>
+            <option value="garden">Brush: Garden / Park</option>
             <option value="mountain">Brush: Mountain</option>
             <option value="river">Brush: River</option>
+            <option value="canal">Brush: Canal</option>
             <option value="water">Brush: Water / Lake</option>
             <option value="swamp">Brush: Swamp / Marsh</option>
             <option value="desert">Brush: Desert</option>
             <option value="road">Brush: Road</option>
             <option value="urban">Brush: Urban / Ward</option>
+            <option value="suburban">Brush: Suburban</option>
+            <option value="plaza">Brush: Plaza</option>
             <option value="ruins">Brush: Ruins</option>
             <option value="nebula">Brush: Nebula (Sci-Fi)</option>
             <option value="asteroid">Brush: Asteroid Belt (Sci-Fi)</option>
             <option value="station">Brush: Orbital Station (Sci-Fi)</option>
             <option value="hazard">Brush: Hazard Zone</option>
           </select>
+          <select id="atlasOverlayMode" onchange="renderAtlasGrid()" title="Saturation & Zone Heatmap Overlay" style="min-width:155px;">
+            <option value="">Overlay: None</option>
+            <option value="__districts__">Overlay: District Zones</option>
+          </select>
           <span class="row" style="gap:3px; border-left:1px solid var(--border); padding-left:6px;">
             <button class="sm" onclick="adjustAtlasZoom(-0.2)" title="Zoom out">−</button>
             <button class="sm" id="atlasZoomLabel" onclick="adjustAtlasZoom(0)" title="Reset zoom">100%</button>
             <button class="sm" onclick="adjustAtlasZoom(0.2)" title="Zoom in">+</button>
           </span>
+          <label style="font-size:11.5px; display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
+            <input type="checkbox" id="atlasShowInfra" checked onchange="renderAtlasGrid()" /> Infra
+          </label>
           <label style="font-size:11.5px; display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
             <input type="checkbox" id="atlasShowGrid" onchange="renderAtlasGrid()" /> Grid
           </label>
@@ -487,11 +503,12 @@
         </div>
       </h2>
       <div id="atlasGridMeta" class="muted" style="font-size:12px; margin-bottom:6px;">
-        Create a sparse 2D grid at any scale (Region 5 km, City 100 m, Dungeon 10 ft, Space Sector 1 AU). Only painted/placed cells are stored; the AI GM receives a compact 3×3 compass neighborhood automatically.
+        Create a sparse 2D grid at any scale (Region 5 km, City 150 m, Dungeon 10 ft, Space Sector 1 AU). Only painted/placed cells are stored; the AI GM receives compact district summaries &amp; 3×3 compass bearings automatically.
       </div>
-      <div id="atlasHoverHud" class="mono muted" style="font-size:11.5px; padding:5px 10px; background:var(--bg2); border:1px solid var(--border); border-radius:6px; margin-bottom:8px; min-height:26px;">
-        Hover over any cell to preview terrain &amp; landmarks &bull; Click any cell to inspect full details, linked places, and nearby compass bearings.
+      <div id="atlasHoverHud" class="mono muted" style="font-size:11.5px; padding:5px 10px; background:var(--bg2); border:1px solid var(--border); border-radius:6px; margin-bottom:6px; min-height:26px;">
+        Hover over any cell to preview terrain, district, infrastructure &amp; saturation &bull; Click any cell to inspect full details.
       </div>
+      <div id="atlasLegendBar" class="row muted" style="font-size:11px; flex-wrap:wrap; gap:10px; padding:4px 8px; margin-bottom:8px; background:rgba(15,23,42,0.55); border:1px solid var(--border); border-radius:6px;"></div>
       <div style="display:grid; grid-template-columns: minmax(0, 1fr) 370px; gap:14px; align-items:start;">
         <div style="overflow:auto; max-height:74vh; background:#090d14; border:1px solid var(--border); border-radius:8px; padding:10px;">
           <div id="atlasGridCanvasWrap"><div class="muted" style="padding:20px; text-align:center;">No 2D map grid selected. Click <strong>+ New Grid</strong> above to start mapping.</div></div>
@@ -749,6 +766,153 @@
     </div>
   </section>
 
+  <!-- ========================================================= DIRECTOR & ADMIN -->
+  <section id="tab-director" class="tab-pane">
+    <div class="grid-2">
+      <div class="card" style="border-color: #a855f7;">
+        <h2>
+          <span>Director's Channel (MCP &rarr; GM Directives)</span>
+          <button class="sm" onclick="clearDirectiveForm()">Reset Form</button>
+        </h2>
+        <div class="muted" style="font-size:12px; margin-bottom:10px;">
+          Directives issued here are saved as <strong>GM-Secret</strong> signals and injected at the very top of <code>get_scene_context(perspective="gm")</code>. They are 100% hidden from Player POV.
+        </div>
+        <div class="form-grid">
+          <label>Directive ID (blank = auto-slug)<input id="dir_id" placeholder="e.g. dir-trigger-calibration-gate-1" /></label>
+          <label>Priority
+            <select id="dir_priority">
+              <option value="critical">CRITICAL (Mandatory — always shown)</option>
+              <option value="warning">HIGH / Warning</option>
+              <option value="info">NOTE / Info</option>
+            </select>
+          </label>
+          <label class="full">Directive Title *<input id="dir_title" placeholder="e.g. Trigger Calibration Gate 1 (Cold-Marrow Ache -2)" /></label>
+          <label>Target Entity IDs (comma-separated, optional)<input id="dir_entities" placeholder="yan-shichuan, xue-xuanwei" /></label>
+          <label>Target Place ID (optional)<input id="dir_place" placeholder="caiyun-pavilion (blank = global)" /></label>
+          <label class="full">GM Instructions / Showrunner Direction *<textarea id="dir_text" rows="3" placeholder="Exact story beat, mechanical gate, NPC scheme, or pacing directive for the GM to weave organically into the next scene..."></textarea></label>
+          <label class="full">Action Checklist (one item per line, optional)<textarea id="dir_checklist" rows="2" placeholder="Apply Cold-Marrow Ache (-2) condition&#10;Have Xue Xuanwei send a courier notice"></textarea></label>
+        </div>
+        <div class="row" style="margin-top:10px; justify-content:space-between;">
+          <button class="sm" onclick="previewDirectorContext()">Preview GM vs. Player Context</button>
+          <button class="sm primary" onclick="submitDirectorDirective()">Send / Update Directive</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Directive Queue <span class="pill" id="dirQueueCount">0</span></span>
+          <div class="row">
+            <select id="dirStatusFilter" onchange="loadDirectorDirectives()" style="width:auto;">
+              <option value="all">All Statuses</option>
+              <option value="active">Active Only</option>
+              <option value="paused">Paused</option>
+              <option value="resolved">Resolved</option>
+            </select>
+            <button class="sm" onclick="loadDirectorDirectives()">Refresh</button>
+          </div>
+        </h2>
+        <div id="dirQueueList" style="max-height:420px; overflow:auto;"></div>
+      </div>
+    </div>
+
+    <div id="dirContextPreviewCard" class="card" style="display:none; border-color: var(--accent);">
+      <h2>
+        <span>Epistemic Firewall Preview: GM POV vs. Player POV</span>
+        <button class="sm" onclick="document.getElementById('dirContextPreviewCard').style.display='none'">Close</button>
+      </h2>
+      <div class="grid-2">
+        <div>
+          <strong style="color:#a855f7;">GM Scene Context (Top 2,500 chars)</strong>
+          <div id="dirPreviewGm" class="pre-box" style="max-height:280px; overflow:auto; margin-top:6px;"></div>
+        </div>
+        <div>
+          <strong style="color:#22c55e;">Player Scene Context (Top 2,500 chars — 0 GM Secrets)</strong>
+          <div id="dirPreviewPlayer" class="pre-box" style="max-height:280px; overflow:auto; margin-top:6px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>Full Progress Clock Manager <span class="pill" id="adminClocksCount">0</span></span>
+        <div class="row">
+          <button class="sm primary" onclick="openModal('modalClock')">+ New Clock</button>
+          <button class="sm" onclick="loadAdminClocks()">Refresh</button>
+        </div>
+      </h2>
+      <div id="adminClocksBody"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>
+          <span>Standing Character Routines <span class="pill" id="adminRoutinesCount">0</span></span>
+          <button class="sm" onclick="loadAdminRoutines()">Refresh</button>
+        </h2>
+        <div id="adminRoutinesBody" style="max-height:360px; overflow:auto;"></div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>Campaign Backups &amp; Restore <span class="pill" id="adminBackupsCount">0</span></span>
+          <button class="sm" onclick="loadAdminBackups()">Refresh</button>
+        </h2>
+        <div class="row" style="margin-bottom:10px;">
+          <input id="bak_label" placeholder="Backup label (e.g. pre-arc-4)..." style="flex:1;" />
+          <button class="sm primary" onclick="createAdminBackup()">Create Backup</button>
+        </div>
+        <div id="adminBackupsBody" style="max-height:300px; overflow:auto;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>Quick Character State Controls</span>
+        <div class="row">
+          <select id="qcs_char" style="min-width:220px;"></select>
+          <button class="sm" onclick="populateQuickCharControls()">Reload Roster</button>
+        </div>
+      </h2>
+      <div class="grid-3">
+        <div style="background:var(--bg2); padding:10px; border-radius:8px;">
+          <strong style="display:block; margin-bottom:6px;">Move Character</strong>
+          <select id="qcs_place" style="width:100%; margin-bottom:6px;"></select>
+          <input id="qcs_move_reason" placeholder="Reason (optional)" style="width:100%; margin-bottom:6px;" />
+          <button class="sm primary" onclick="quickMoveChar()">Move Now</button>
+        </div>
+        <div style="background:var(--bg2); padding:10px; border-radius:8px;">
+          <strong style="display:block; margin-bottom:6px;">Adjust Stat / Resource</strong>
+          <div class="row" style="margin-bottom:6px;">
+            <select id="qcs_kind" style="width:105px;">
+              <option value="stat">Stat</option>
+              <option value="resource">Resource</option>
+            </select>
+            <input id="qcs_key" placeholder="e.g. qi / vitality" style="flex:1;" />
+            <input id="qcs_delta" type="number" value="1" style="width:72px;" />
+          </div>
+          <input id="qcs_stat_reason" placeholder="Reason (optional)" style="width:100%; margin-bottom:6px;" />
+          <button class="sm primary" onclick="quickAdjustStatOrResource()">Apply Delta</button>
+        </div>
+        <div style="background:var(--bg2); padding:10px; border-radius:8px;">
+          <strong style="display:block; margin-bottom:6px;">Add / Remove Condition</strong>
+          <div class="row" style="margin-bottom:6px;">
+            <input id="qcs_cond_name" placeholder="Condition name" style="flex:1;" />
+            <select id="qcs_cond_sev" style="width:105px;">
+              <option value="minor">minor</option>
+              <option value="moderate" selected>moderate</option>
+              <option value="severe">severe</option>
+            </select>
+          </div>
+          <input id="qcs_cond_notes" placeholder="Mechanical effect / notes..." style="width:100%; margin-bottom:6px;" />
+          <div class="row">
+            <button class="sm primary" onclick="quickUpdateCondition('add')">Add Condition</button>
+            <button class="sm danger" onclick="quickUpdateCondition('remove')">Remove</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ========================================================= DIAGNOSTICS & CLEANUP -->
   <section id="tab-diagnostics" class="tab-pane">
     <div class="card">
@@ -963,6 +1127,29 @@
   <div class="row" style="margin-top:14px; justify-content:flex-end;">
     <button onclick="closeModals()">Cancel</button>
     <button class="primary" onclick="submitNewClock()">Create Clock</button>
+  </div>
+</div></div>
+
+<div class="modal-bg" id="modalEditClock"><div class="modal">
+  <h2>Edit Progress Clock</h2>
+  <input id="ecl_id" type="hidden" />
+  <div class="form-grid">
+    <label>Name *<input id="ecl_name" /></label>
+    <label>Kind<select id="ecl_kind"><option value="quest">Quest</option><option value="threat">Threat</option><option value="faction">Faction</option><option value="ritual">Ritual</option><option value="travel">Travel</option><option value="training">Training</option></select></label>
+    <label>Status<select id="ecl_status"><option value="active">active</option><option value="completed">completed</option><option value="failed">failed</option></select></label>
+    <label>Segments<input id="ecl_seg" type="number" min="1" /></label>
+    <label>Filled<input id="ecl_fill" type="number" min="0" /></label>
+    <label>Auto-Tick Cadence (hours, 0 = none)<input id="ecl_cadence" type="number" min="0" /></label>
+    <label>Auto-Reset When Filled?<select id="ecl_reset"><option value="false">No</option><option value="true">Yes</option></select></label>
+    <label class="full">Consequence on Fill<input id="ecl_conseq" /></label>
+    <label class="full">Description<textarea id="ecl_desc" rows="2"></textarea></label>
+  </div>
+  <div class="row" style="margin-top:14px; justify-content:space-between;">
+    <button class="danger" onclick="deleteClockFromModal()">Delete Clock</button>
+    <div class="row">
+      <button onclick="closeModals()">Cancel</button>
+      <button class="primary" onclick="submitEditClock()">Save Changes</button>
+    </div>
   </div>
 </div></div>
 
@@ -1582,6 +1769,7 @@ function esc(s) {
 function switchTab(name) {
   document.querySelectorAll("nav.tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
+  if (name === "director") loadDirectorAdmin();
   if (name === "pc") loadPlayerCharacter();
   if (name === "characters") loadCharacters();
   if (name === "progression") loadProgression();
@@ -1622,6 +1810,7 @@ async function refreshAll() {
     renderDashboardSummary(st);
     loadWorldMovements();
 
+    if (document.getElementById("tab-director").classList.contains("active")) loadDirectorAdmin();
     if (document.getElementById("tab-pc").classList.contains("active")) loadPlayerCharacter();
     if (document.getElementById("tab-characters").classList.contains("active")) loadCharacters();
     if (document.getElementById("tab-progression").classList.contains("active")) loadProgression();
@@ -1649,27 +1838,33 @@ function renderDashboardSignals(signals) {
     return;
   }
   card.style.display = "block";
+  const hasDirector = signals.some(s => (s.category || "").toLowerCase() === "director");
   const hasCrit = signals.some(s => s.severity === "critical");
-  card.style.borderColor = hasCrit ? "#ef4444" : "var(--accent)";
+  card.style.borderColor = hasDirector ? "#a855f7" : (hasCrit ? "#ef4444" : "var(--accent)");
   if (badge) badge.textContent = String(signals.length);
   body.innerHTML = signals.map(s => {
-    const col = s.severity === "critical" ? "#ef4444" : (s.severity === "warning" ? "#f59e0b" : "#38bdf8");
+    const isDir = (s.category || "").toLowerCase() === "director";
+    const col = isDir ? "#a855f7" : (s.severity === "critical" ? "#ef4444" : (s.severity === "warning" ? "#f59e0b" : "#38bdf8"));
     const nextHtml = (s.suggested_actions && s.suggested_actions.length)
-      ? `<div class="mono muted" style="font-size:11px; margin-top:4px;">Suggested: ${esc(s.suggested_actions.join(" | "))}</div>`
+      ? `<div class="mono muted" style="font-size:11px; margin-top:4px;">${isDir ? "Checklist" : "Suggested"}: ${esc(s.suggested_actions.join(" | "))}</div>`
       : "";
     const sigKey = s.id || s.dedup_key;
+    const actionsHtml = isDir
+      ? `<button class="sm" onclick="signalActionUi('${escJs(sigKey)}','pause')">Pause</button>
+         <button class="sm primary" onclick="signalActionUi('${escJs(sigKey)}','resolve')">Resolve</button>
+         <button class="sm danger" onclick="signalActionUi('${escJs(sigKey)}','delete')">Delete</button>`
+      : `<button class="sm" onclick="signalActionUi('${escJs(sigKey)}','acknowledge')">Ack</button>
+         <button class="sm primary" onclick="signalActionUi('${escJs(sigKey)}','resolve')">Resolve</button>`;
     return `<div style="border-left:3px solid ${col}; background:var(--bg2); padding:8px 10px; border-radius:6px; margin-bottom:6px;">
       <div class="row" style="justify-content:space-between; gap:8px;">
         <div>
+          ${isDir ? '<span class="pill" style="border-color:#a855f7; color:#c084fc; font-weight:700;">DIRECTOR</span>' : ''}
           <span class="pill" style="border-color:${col}; color:${col}; font-weight:600;">${esc((s.severity || "info").toUpperCase())}</span>
-          <span class="mono muted" style="font-size:11px;">${esc(s.code)}</span>
+          <span class="mono muted" style="font-size:11px;">${esc(isDir ? s.id : s.code)}</span>
           <strong>${esc(s.title)}</strong>
           ${s.visibility === "gm_secret" ? '<span class="pill" title="Hidden from Player POV">GM Only</span>' : ''}
         </div>
-        <div class="row" style="gap:4px;">
-          <button class="sm" onclick="signalActionUi('${escJs(sigKey)}','acknowledge')">Ack</button>
-          <button class="sm primary" onclick="signalActionUi('${escJs(sigKey)}','resolve')">Resolve</button>
-        </div>
+        <div class="row" style="gap:4px;">${actionsHtml}</div>
       </div>
       <div style="font-size:12.5px; margin-top:4px;">${esc(s.summary)}</div>
       ${nextHtml}
@@ -1679,14 +1874,18 @@ function renderDashboardSignals(signals) {
 
 async function signalActionUi(sigKey, op) {
   try {
+    if (op === "delete" && !confirm(`Permanently delete signal/directive '${sigKey}'?`)) return;
     await callTool("manage_signals", { op, signal_id: sigKey });
-    toast(`Signal ${op}d.`);
+    toast(`Signal ${op} completed.`);
     refreshAll();
   } catch (e) { toast(e.message); }
 }
 
+let CLOCK_CACHE = {};
 function renderDashboardClocks(clocks) {
   const el = document.getElementById("dashClocks");
+  CLOCK_CACHE = {};
+  (clocks || []).forEach(cl => { CLOCK_CACHE[cl.id] = cl; });
   if (!clocks.length) { el.innerHTML = '<div class="muted">No progress clocks yet.</div>'; return; }
   el.innerHTML = clocks.map(cl => {
     let segs = "";
@@ -1694,19 +1893,434 @@ function renderDashboardClocks(clocks) {
       segs += `<div class="clock-seg ${i < cl.filled ? 'on ' + esc(cl.kind) : ''}"></div>`;
     }
     const cadBadge = cl.cadence_hours ? ` <span class="pill" title="Auto-ticks on advance_time">⏱ every ${cl.cadence_hours}h${cl.auto_reset ? " ↻" : ""}</span>` : "";
+    const toggleStatus = cl.status === "active" ? "completed" : "active";
+    const toggleLabel = cl.status === "active" ? "Complete" : "Reopen";
     return `<div style="border-bottom:1px solid var(--border); padding:9px 0;">
-      <div class="row" style="justify-content:space-between;">
+      <div class="row" style="justify-content:space-between; gap:6px; flex-wrap:wrap;">
         <div><strong>${esc(cl.name)}</strong> <span class="pill ${esc(cl.kind)}">${esc(cl.kind)}</span> <span class="pill">${esc(cl.status)}</span>${cadBadge}</div>
-        <div class="row">
+        <div class="row" style="gap:4px;">
           <span class="mono">${cl.filled}/${cl.segments}</span>
-          <button class="sm" onclick="tickClock('${esc(cl.id)}', -1)">-1</button>
-          <button class="sm primary" onclick="tickClock('${esc(cl.id)}', 1)">+1</button>
+          <button class="sm" onclick="tickClock('${escJs(cl.id)}', -1)">-1</button>
+          <button class="sm primary" onclick="tickClock('${escJs(cl.id)}', 1)">+1</button>
+          <button class="sm" title="Reset filled to 0" onclick="resetClockUi('${escJs(cl.id)}')">0</button>
+          <button class="sm" onclick="setClockStatusUi('${escJs(cl.id)}','${toggleStatus}')">${toggleLabel}</button>
+          <button class="sm" onclick="openEditClock('${escJs(cl.id)}')">Edit</button>
+          <button class="sm danger" title="Delete clock permanently" onclick="deleteClockUi('${escJs(cl.id)}','${escJs(cl.name)}')">Del</button>
         </div>
       </div>
       <div class="clock-segs">${segs}</div>
       <div class="muted" style="font-size:12px;">${esc(cl.description)}</div>
     </div>`;
   }).join("");
+}
+
+function openEditClock(id) {
+  const cl = CLOCK_CACHE[id];
+  if (!cl) { toast("Clock not found in cache."); return; }
+  document.getElementById("ecl_id").value = cl.id;
+  document.getElementById("ecl_name").value = cl.name || "";
+  document.getElementById("ecl_kind").value = cl.kind || "quest";
+  document.getElementById("ecl_status").value = cl.status || "active";
+  document.getElementById("ecl_seg").value = cl.segments || 6;
+  document.getElementById("ecl_fill").value = cl.filled || 0;
+  document.getElementById("ecl_cadence").value = cl.cadence_hours || 0;
+  document.getElementById("ecl_reset").value = cl.auto_reset ? "true" : "false";
+  document.getElementById("ecl_conseq").value = cl.consequence_on_fill || "";
+  document.getElementById("ecl_desc").value = cl.description || "";
+  openModal("modalEditClock");
+}
+
+async function submitEditClock() {
+  try {
+    const clock_id = document.getElementById("ecl_id").value.trim();
+    const cadenceVal = parseInt(document.getElementById("ecl_cadence").value || "0", 10);
+    const payload = {
+      action: "update",
+      clock_id,
+      name: document.getElementById("ecl_name").value.trim(),
+      kind: document.getElementById("ecl_kind").value,
+      status: document.getElementById("ecl_status").value,
+      segments: parseInt(document.getElementById("ecl_seg").value || "6", 10),
+      filled: parseInt(document.getElementById("ecl_fill").value || "0", 10),
+      cadence_hours: cadenceVal > 0 ? cadenceVal : 0,
+      auto_reset: document.getElementById("ecl_reset").value === "true",
+      consequence_on_fill: document.getElementById("ecl_conseq").value.trim(),
+      description: document.getElementById("ecl_desc").value.trim(),
+      reason: "Edited in GM Studio"
+    };
+    await callTool("manage_clock", payload);
+    closeModals();
+    toast("Clock updated.");
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function resetClockUi(id) {
+  try {
+    await callTool("manage_clock", { action: "update", clock_id: id, filled: 0, status: "active", reason: "Reset to 0 in GM Studio" });
+    toast("Clock reset to 0.");
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function setClockStatusUi(id, status) {
+  try {
+    await callTool("manage_clock", { action: "update", clock_id: id, status, reason: `Set status=${status} in GM Studio` });
+    toast(`Clock marked ${status}.`);
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteClockUi(id, name) {
+  if (!confirm(`Permanently delete clock '${name || id}' (${id})?`)) return;
+  try {
+    await callTool("manage_clock", { action: "delete", clock_id: id, reason: "Deleted via GM Studio" });
+    toast(`Deleted clock '${name || id}'.`);
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteClockFromModal() {
+  const id = document.getElementById("ecl_id").value.trim();
+  const name = document.getElementById("ecl_name").value.trim();
+  if (!id) return;
+  if (!confirm(`Permanently delete clock '${name || id}' (${id})?`)) return;
+  try {
+    await callTool("manage_clock", { action: "delete", clock_id: id, reason: "Deleted via GM Studio modal" });
+    closeModals();
+    toast(`Deleted clock '${name || id}'.`);
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+// =====================================================================
+// DIRECTOR & ADMIN SUITE
+// =====================================================================
+let DIRECTIVE_CACHE = {};
+let ROUTINE_CACHE = {};
+
+async function loadDirectorAdmin() {
+  await Promise.all([
+    loadDirectorDirectives(),
+    loadAdminClocks(),
+    loadAdminRoutines(),
+    loadAdminBackups(),
+    populateQuickCharControls()
+  ]);
+}
+
+async function loadDirectorDirectives() {
+  try {
+    const sf = document.getElementById("dirStatusFilter")?.value || "all";
+    const data = await api(`/api/directives?status=${encodeURIComponent(sf)}`);
+    const list = data.directives || [];
+    DIRECTIVE_CACHE = {};
+    list.forEach(d => { DIRECTIVE_CACHE[d.id] = d; });
+    const cnt = document.getElementById("dirQueueCount");
+    if (cnt) cnt.textContent = String(list.length);
+    const el = document.getElementById("dirQueueList");
+    if (!el) return;
+    if (!list.length) {
+      el.innerHTML = '<div class="muted">No GM directives in this filter. Compose one on the left to direct the GM.</div>';
+      return;
+    }
+    el.innerHTML = list.map(d => {
+      const stCol = d.status === "active" ? "#a855f7" : (d.status === "paused" ? "#f59e0b" : "#64748b");
+      const sevCol = d.severity === "critical" ? "#ef4444" : (d.severity === "warning" ? "#f59e0b" : "#38bdf8");
+      const scopeParts = [];
+      if (d.location_id) scopeParts.push(`place:${d.location_id}`);
+      if (d.entity_ids && d.entity_ids.length) scopeParts.push(`entities:${d.entity_ids.join(",")}`);
+      const scopeHtml = scopeParts.length
+        ? `<div class="mono muted" style="font-size:11px; margin-top:3px;">Scope: ${esc(scopeParts.join(" | "))}</div>`
+        : `<div class="mono muted" style="font-size:11px; margin-top:3px;">Scope: Global (all scenes)</div>`;
+      const checkHtml = (d.suggested_actions && d.suggested_actions.length)
+        ? `<div class="mono muted" style="font-size:11px; margin-top:3px;">Checklist: ${esc(d.suggested_actions.join(" ; "))}</div>`
+        : "";
+      const pauseOrResume = d.status === "active"
+        ? `<button class="sm" onclick="signalActionUi('${escJs(d.id)}','pause')">Pause</button>`
+        : `<button class="sm primary" onclick="signalActionUi('${escJs(d.id)}','resume')">Activate</button>`;
+      return `<div style="border-left:3px solid ${stCol}; background:var(--bg2); padding:9px 11px; border-radius:6px; margin-bottom:8px;">
+        <div class="row" style="justify-content:space-between; gap:6px; flex-wrap:wrap;">
+          <div>
+            <span class="pill" style="border-color:${stCol}; color:${stCol}; font-weight:700;">${esc((d.status || "active").toUpperCase())}</span>
+            <span class="pill" style="border-color:${sevCol}; color:${sevCol};">${esc((d.severity || "critical").toUpperCase())}</span>
+            <strong>${esc(d.title)}</strong>
+          </div>
+          <div class="row" style="gap:4px;">
+            <button class="sm" onclick="editDirectiveInForm('${escJs(d.id)}')">Edit</button>
+            ${pauseOrResume}
+            ${d.status !== "resolved" ? `<button class="sm" onclick="signalActionUi('${escJs(d.id)}','resolve')">Resolve</button>` : ''}
+            <button class="sm danger" onclick="signalActionUi('${escJs(d.id)}','delete')">Del</button>
+          </div>
+        </div>
+        <div class="mono muted" style="font-size:11px; margin-top:2px;">id: ${esc(d.id)} &bull; updated: ${esc(d.updated_at_world_time || "—")}</div>
+        <div style="font-size:12.5px; margin-top:5px; white-space:pre-wrap;">${esc(d.summary)}</div>
+        ${scopeHtml}${checkHtml}
+      </div>`;
+    }).join("");
+  } catch (e) { toast(e.message); }
+}
+
+function editDirectiveInForm(id) {
+  const d = DIRECTIVE_CACHE[id];
+  if (!d) return;
+  document.getElementById("dir_id").value = d.id || "";
+  document.getElementById("dir_priority").value = d.severity || "critical";
+  document.getElementById("dir_title").value = d.title || "";
+  document.getElementById("dir_entities").value = (d.entity_ids || []).join(", ");
+  document.getElementById("dir_place").value = d.location_id || "";
+  document.getElementById("dir_text").value = d.summary || "";
+  document.getElementById("dir_checklist").value = (d.suggested_actions || []).join("\n");
+  toast(`Loaded directive '${d.id}' into editor.`);
+}
+
+function clearDirectiveForm() {
+  ["dir_id", "dir_title", "dir_entities", "dir_place", "dir_text", "dir_checklist"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  const pr = document.getElementById("dir_priority");
+  if (pr) pr.value = "critical";
+}
+
+async function submitDirectorDirective() {
+  try {
+    const title = document.getElementById("dir_title").value.trim();
+    const directive = document.getElementById("dir_text").value.trim();
+    if (!title || !directive) { toast("Title and GM Instructions are required."); return; }
+    const id = document.getElementById("dir_id").value.trim() || undefined;
+    const priority = document.getElementById("dir_priority").value;
+    const entity_ids = document.getElementById("dir_entities").value
+      .split(",").map(s => s.trim()).filter(Boolean);
+    const location_id = document.getElementById("dir_place").value.trim() || undefined;
+    const checklist = document.getElementById("dir_checklist").value
+      .split("\n").map(s => s.trim()).filter(Boolean);
+    const res = await callTool("manage_signals", {
+      op: "direct",
+      id,
+      title,
+      directive,
+      priority,
+      entity_ids,
+      location_id,
+      checklist,
+      status: "active"
+    });
+    toast(`Directive '${res.directive?.id || title}' live on Director's Channel.`);
+    clearDirectiveForm();
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function previewDirectorContext() {
+  try {
+    const card = document.getElementById("dirContextPreviewCard");
+    card.style.display = "block";
+    document.getElementById("dirPreviewGm").textContent = "Loading GM scene context...";
+    document.getElementById("dirPreviewPlayer").textContent = "Loading Player scene context...";
+    const [gmRes, plRes] = await Promise.all([
+      callTool("get_scene_context", { perspective: "gm", format: "markdown", max_chars: 2500 }),
+      callTool("get_scene_context", { perspective: "player", format: "markdown", max_chars: 2500 })
+    ]);
+    document.getElementById("dirPreviewGm").textContent = typeof gmRes === "string" ? gmRes : (gmRes.markdown || JSON.stringify(gmRes, null, 2));
+    document.getElementById("dirPreviewPlayer").textContent = typeof plRes === "string" ? plRes : (plRes.markdown || JSON.stringify(plRes, null, 2));
+  } catch (e) { toast(e.message); }
+}
+
+async function loadAdminClocks() {
+  try {
+    const res = await callTool("manage_clock", { action: "list" });
+    const clocks = res.clocks || [];
+    clocks.forEach(cl => { CLOCK_CACHE[cl.id] = cl; });
+    const cnt = document.getElementById("adminClocksCount");
+    if (cnt) cnt.textContent = String(clocks.length);
+    const el = document.getElementById("adminClocksBody");
+    if (!el) return;
+    if (!clocks.length) { el.innerHTML = '<div class="muted">No clocks in database.</div>'; return; }
+    el.innerHTML = `<table>
+      <tr><th>Clock</th><th>Kind</th><th>Status</th><th>Progress</th><th>Cadence</th><th>Actions</th></tr>
+      ${clocks.map(cl => `<tr>
+        <td><strong>${esc(cl.name)}</strong><div class="mono muted" style="font-size:11px;">${esc(cl.id)}</div></td>
+        <td><span class="pill ${esc(cl.kind)}">${esc(cl.kind)}</span></td>
+        <td><span class="pill">${esc(cl.status)}</span></td>
+        <td class="mono">${cl.filled}/${cl.segments}</td>
+        <td class="mono muted" style="font-size:11px;">${cl.cadence_hours ? `every ${cl.cadence_hours}h${cl.auto_reset ? " ↻" : ""}` : "manual"}</td>
+        <td>
+          <div class="row" style="gap:4px;">
+            <button class="sm" onclick="tickClock('${escJs(cl.id)}', -1)">-1</button>
+            <button class="sm primary" onclick="tickClock('${escJs(cl.id)}', 1)">+1</button>
+            <button class="sm" onclick="resetClockUi('${escJs(cl.id)}')">Reset</button>
+            <button class="sm" onclick="openEditClock('${escJs(cl.id)}')">Edit</button>
+            <button class="sm danger" onclick="deleteClockUi('${escJs(cl.id)}','${escJs(cl.name)}')">Delete</button>
+          </div>
+        </td>
+      </tr>`).join("")}
+    </table>`;
+  } catch (e) { toast(e.message); }
+}
+
+async function loadAdminRoutines() {
+  try {
+    const data = await api("/api/routines");
+    const list = data.routines || [];
+    ROUTINE_CACHE = {};
+    list.forEach(r => { ROUTINE_CACHE[r.id] = r; });
+    const cnt = document.getElementById("adminRoutinesCount");
+    if (cnt) cnt.textContent = String(list.length);
+    const el = document.getElementById("adminRoutinesBody");
+    if (!el) return;
+    if (!list.length) { el.innerHTML = '<div class="muted">No standing character routines.</div>'; return; }
+    el.innerHTML = `<table>
+      <tr><th>Routine</th><th>Character</th><th>Cadence</th><th>Status</th><th>Actions</th></tr>
+      ${list.map(r => `<tr>
+        <td><strong>${esc(r.name)}</strong><div class="mono muted" style="font-size:11px;">${esc(r.id)} (${esc(r.category || "routine")})</div></td>
+        <td class="mono">${esc(r.character_id)}</td>
+        <td class="mono">${r.cadence_hours}h</td>
+        <td><span class="pill" style="${r.enabled ? 'border-color:#22c55e;color:#22c55e;' : 'border-color:#f59e0b;color:#f59e0b;'}">${r.enabled ? "ACTIVE" : "PAUSED"}</span></td>
+        <td>
+          <div class="row" style="gap:4px;">
+            <button class="sm" onclick="toggleRoutineUi('${escJs(r.id)}')">${r.enabled ? "Pause" : "Resume"}</button>
+            <button class="sm danger" onclick="deleteRoutineUi('${escJs(r.id)}','${escJs(r.name)}')">Delete</button>
+          </div>
+        </td>
+      </tr>`).join("")}
+    </table>`;
+  } catch (e) { toast(e.message); }
+}
+
+async function toggleRoutineUi(id) {
+  const r = ROUTINE_CACHE[id];
+  if (!r) return;
+  try {
+    const updated = Object.assign({}, r, { enabled: !r.enabled });
+    await callTool("manage_routines", { op: "upsert", character_id: r.character_id, routine: updated });
+    toast(`Routine '${r.name}' ${updated.enabled ? "resumed" : "paused"}.`);
+    loadAdminRoutines();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteRoutineUi(id, name) {
+  if (!confirm(`Delete routine '${name || id}'?`)) return;
+  try {
+    await callTool("manage_routines", { op: "delete", routine_id: id });
+    toast(`Deleted routine '${name || id}'.`);
+    loadAdminRoutines();
+  } catch (e) { toast(e.message); }
+}
+
+async function loadAdminBackups() {
+  try {
+    const data = await api("/api/backups");
+    const list = data.backups || [];
+    const cnt = document.getElementById("adminBackupsCount");
+    if (cnt) cnt.textContent = String(list.length);
+    const el = document.getElementById("adminBackupsBody");
+    if (!el) return;
+    if (!list.length) { el.innerHTML = '<div class="muted">No backup snapshots found yet.</div>'; return; }
+    el.innerHTML = `<table>
+      <tr><th>Snapshot File</th><th>Size</th><th>Modified</th><th>Action</th></tr>
+      ${list.map(b => {
+        const kb = (b.size_bytes / 1024).toFixed(1) + " KB";
+        const dt = b.modified_unix ? new Date(b.modified_unix * 1000).toLocaleString() : "—";
+        return `<tr>
+          <td class="mono" style="font-size:11.5px;">${esc(b.filename)}</td>
+          <td class="mono muted">${kb}</td>
+          <td class="muted" style="font-size:11.5px;">${esc(dt)}</td>
+          <td><button class="sm danger" onclick="restoreAdminBackup('${escJs(b.filename)}')">Restore</button></td>
+        </tr>`;
+      }).join("")}
+    </table>`;
+  } catch (e) { toast(e.message); }
+}
+
+async function createAdminBackup() {
+  try {
+    const label = document.getElementById("bak_label").value.trim() || "gui-snapshot";
+    const res = await callTool("backup_campaign", { label });
+    document.getElementById("bak_label").value = "";
+    toast(`Backup created: ${res.backup_path || label}`);
+    loadAdminBackups();
+  } catch (e) { toast(e.message); }
+}
+
+async function restoreAdminBackup(filename) {
+  if (!confirm(`RESTORE campaign database from '${filename}'? Current unsaved state will be backed up automatically before restoring.`)) return;
+  try {
+    await callTool("restore_backup", { backup_filename: filename });
+    toast(`Restored from ${filename}.`);
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function populateQuickCharControls() {
+  const st = STATE.status;
+  if (!st) return;
+  const charSel = document.getElementById("qcs_char");
+  const placeSel = document.getElementById("qcs_place");
+  if (charSel) {
+    const prev = charSel.value;
+    charSel.innerHTML = (st.characters || []).map(c =>
+      `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.kind)}) — ${esc(c.location || "none")}</option>`
+    ).join("");
+    if (prev) charSel.value = prev;
+  }
+  if (placeSel) {
+    const prevP = placeSel.value;
+    placeSel.innerHTML = (st.places || []).map(p =>
+      `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.id)})</option>`
+    ).join("");
+    if (prevP) placeSel.value = prevP;
+  }
+}
+
+async function quickMoveChar() {
+  try {
+    const character_id = document.getElementById("qcs_char").value;
+    const to_place_id = document.getElementById("qcs_place").value;
+    const travel_notes = document.getElementById("qcs_move_reason").value.trim() || "Moved via Director & Admin GUI";
+    if (!character_id || !to_place_id) return;
+    await callTool("move_character", { character_id, to_place_id, travel_notes });
+    toast(`Moved ${character_id} to ${to_place_id}.`);
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function quickAdjustStatOrResource() {
+  try {
+    const character_id = document.getElementById("qcs_char").value;
+    const kind = document.getElementById("qcs_kind").value;
+    const key = document.getElementById("qcs_key").value.trim();
+    const delta = parseInt(document.getElementById("qcs_delta").value || "0", 10);
+    const reason = document.getElementById("qcs_stat_reason").value.trim() || "Adjusted via Director & Admin GUI";
+    if (!character_id || !key) { toast("Select a character and enter a stat/resource key."); return; }
+    if (kind === "stat") {
+      await callTool("modify_character_stat", { character_id, stat: key, delta, reason });
+    } else {
+      await callTool("modify_character_resource", { character_id, resource: key, delta, reason });
+    }
+    toast(`Updated ${character_id} ${kind} '${key}' (${delta >= 0 ? "+" : ""}${delta}).`);
+    refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function quickUpdateCondition(action) {
+  try {
+    const character_id = document.getElementById("qcs_char").value;
+    const name = document.getElementById("qcs_cond_name").value.trim();
+    const severity = document.getElementById("qcs_cond_sev").value;
+    const notes = document.getElementById("qcs_cond_notes").value.trim();
+    if (!character_id || !name) { toast("Select a character and enter a condition name."); return; }
+    await callTool("update_character_condition", {
+      action,
+      character_id,
+      name,
+      severity,
+      notes,
+      reason: `Condition ${action} via Director & Admin GUI`
+    });
+    toast(`Condition '${name}' ${action === "add" ? "added to" : "removed from"} ${character_id}.`);
+    refreshAll();
+  } catch (e) { toast(e.message); }
 }
 
 function renderDashboardSummary(st) {
@@ -2021,8 +2635,7 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
       </div>
     </div>
 
-    ${rels.length ? `<h3 style="margin-top:12px;">Knowledge Graph Relations</h3><table><tr><th>Relation</th><th>Target</th><th>Strength</th><th>Notes</th></tr>` +
-      rels.map(r => `<tr><td><span class="pill">${esc(r.relation_type)}</span></td><td>${esc(r.source_id === b.id ? r.target_id : r.source_id)}</td><td>${r.strength ?? '—'}</td><td>${esc(r.notes)}</td></tr>`).join("") + `</table>` : ''}
+    ${renderCharEmotionsAndBondsHtml(b.id, data.profile, data.derived_mood || 'Composed', rels, data.bond_stages || [])}
 
     <div class="section-banner"><span>1. Initial / Baseline Profile (Immutable Reference)</span><span class="muted">${esc(b.created_at_world_time)}</span></div>
     <div style="font-size:12.5px; line-height:1.5;">
@@ -2037,6 +2650,260 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
       ${logs.slice().reverse().map(ev => `<tr><td class="mono">#${ev.seq}</td><td style="white-space:nowrap;">${esc(ev.world_time)}</td><td>${esc(ev.summary)}</td></tr>`).join("")}
     </table>
   `;
+}
+
+function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bondStages) {
+  const es = (profile && profile.emotional_state) || {};
+  const moodStr = derivedMood || es.dominant_mood || "Composed";
+  const moodLower = moodStr.toLowerCase();
+  const moodBg = moodLower.includes("furious") || moodLower.includes("angry")
+    ? "#7f1d1d;color:#fecaca;border:1px solid #ef4444"
+    : (moodLower.includes("irritat") || moodLower.includes("exasperat") || moodLower.includes("wary") || moodLower.includes("anxious")
+      ? "#78350f;color:#fde68a;border:1px solid #f59e0b"
+      : (moodLower.includes("warm") || moodLower.includes("pleased")
+        ? "#064e3b;color:#a7f3d0;border:1px solid #10b981"
+        : (moodLower.includes("fluster") || moodLower.includes("melanchol") || moodLower.includes("wistful")
+          ? "#4c1d95;color:#ddd6fe;border:1px solid #8b5cf6"
+          : "#1e293b;color:#e2e8f0;border:1px solid #475569")));
+
+  const personalAxes = [
+    ["Warmth", es.warmth || 0, "#10b981"],
+    ["Anger", es.anger || 0, "#ef4444"],
+    ["Anxiety", es.anxiety || 0, "#f59e0b"],
+    ["Embarrassment", es.embarrassment || 0, "#ec4899"],
+    ["Melancholy", es.melancholy || 0, "#6366f1"],
+    ["Pride", es.pride || 0, "#38bdf8"],
+  ];
+  Object.entries(es.custom_emotions || {}).forEach(([k, v]) => {
+    if (v > 0) personalAxes.push([k.replace(/_/g, " ").replace(/\b\w/g, m => m.toUpperCase()), v, "#a855f7"]);
+  });
+  const activePersonal = personalAxes.filter(([, v]) => v > 0);
+  const personalBarsHtml = activePersonal.length
+    ? `<div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:8px; margin:8px 0;">` +
+      activePersonal.map(([lbl, val, col]) => `
+        <div style="background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:6px 8px;">
+          <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+            <span>${esc(lbl)}</span><strong class="mono">${val}/100</strong>
+          </div>
+          <div style="height:5px; background:#0f172a; border-radius:99px; overflow:hidden;">
+            <div style="height:100%; width:${Math.min(100, Math.max(0, val))}%; background:${col};"></div>
+          </div>
+        </div>`).join("") + `</div>`
+    : `<div class="muted" style="font-size:12px; margin:6px 0;">Calm &amp; baseline composure (no elevated acute emotions).</div>`;
+
+  const triggers = (es.recent_triggers || []).slice().reverse().slice(0, 5);
+  const triggersHtml = triggers.length
+    ? `<details style="margin-top:6px;"><summary class="muted" style="font-size:11.5px; cursor:pointer;">Recent Emotional Triggers (${triggers.length})</summary>
+        <div style="margin-top:5px; font-size:11.5px;">${triggers.map(tr =>
+          `<div style="padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
+            <span class="mono muted">${esc(tr.world_time || "")}</span>
+            <span class="pill" style="margin:0 4px;">${esc(tr.emotion)} ${tr.delta > 0 ? "+" + tr.delta : tr.delta}</span>
+            ${tr.source_entity_id ? `<span class="muted">(${esc(tr.source_entity_id)})</span> ` : ""}
+            <span>${esc(tr.reason || "")}</span>
+          </div>`).join("")}</div></details>`
+    : "";
+
+  const bondAxisMeta = [
+    ["affection", "Affection", "#f472b6"],
+    ["trust", "Trust", "#34d399"],
+    ["respect", "Respect", "#38bdf8"],
+    ["warmth", "Warmth", "#4ade80"],
+    ["intimacy", "Intimacy", "#c084fc"],
+    ["gratitude", "Gratitude", "#2dd4bf"],
+    ["protectiveness", "Protectiveness", "#60a5fa"],
+    ["dependence", "Dependence", "#a78bfa"],
+    ["anger", "Anger", "#ef4444"],
+    ["resentment", "Resentment", "#dc2626"],
+    ["suspicion", "Suspicion", "#f59e0b"],
+    ["fear", "Fear", "#fb923c"],
+    ["jealousy", "Jealousy", "#e879f9"],
+    ["guilt", "Guilt", "#94a3b8"],
+  ];
+  const axisOpts = bondAxisMeta.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
+
+  const bondCardsHtml = (rels || []).map((r, idx) => {
+    const isOutgoing = r.source_id === charId;
+    const otherId = isOutgoing ? r.target_id : r.source_id;
+    const dirArrow = isOutgoing ? "&rarr;" : "&larr;";
+    const dims = r.dimensions || {};
+    const stage = (bondStages && bondStages[idx]) ? bondStages[idx] : (dims.bond_stage || "Acquaintance");
+    const stLow = stage.toLowerCase();
+    const stageStyle = stLow.includes("hostile") || stLow.includes("antagon")
+      ? "background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;"
+      : (stLow.includes("devoted") || stLow.includes("deeply") || stLow.includes("confidant")
+        ? "background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;"
+        : (stLow.includes("warm") || stLow.includes("cordial")
+          ? "background:#064e3b;color:#a7f3d0;border:1px solid #10b981;"
+          : (stLow.includes("irritat") || stLow.includes("wary") || stLow.includes("watchful")
+            ? "background:#78350f;color:#fde68a;border:1px solid #f59e0b;"
+            : "background:#1e293b;color:#cbd5e1;border:1px solid #475569;")));
+
+    const activeMeters = bondAxisMeta.filter(([k]) => dims[k] != null && dims[k] > 0);
+    const metersHtml = activeMeters.length
+      ? `<div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(132px, 1fr)); gap:6px; margin-top:8px;">` +
+        activeMeters.map(([k, lbl, col]) => {
+          const val = dims[k];
+          return `<div style="background:rgba(15,23,42,0.7); border:1px solid rgba(255,255,255,0.07); border-radius:5px; padding:4px 7px;">
+            <div style="display:flex; justify-content:space-between; font-size:10.5px; margin-bottom:3px;">
+              <span>${lbl}</span><strong class="mono">${val}</strong>
+            </div>
+            <div style="height:4px; background:#090d14; border-radius:99px; overflow:hidden;">
+              <div style="height:100%; width:${Math.min(100, Math.max(0, val))}%; background:${col};"></div>
+            </div>
+          </div>`;
+        }).join("") + `</div>`
+      : `<div class="muted" style="font-size:11.5px; margin-top:6px;">No emotional bond axes tracked yet (strength: ${r.strength ?? "—"}).</div>`;
+
+    const hist = (dims.bond_history || []).slice().reverse().slice(0, 6);
+    const histHtml = hist.length
+      ? `<details style="margin-top:6px;"><summary class="muted" style="font-size:11px; cursor:pointer;">Bond Development Log (${hist.length})</summary>
+          <div style="margin-top:4px; font-size:11px;">${hist.map(h => {
+            const dStr = Object.entries(h.deltas || {}).map(([k, v]) => `${k} ${v > 0 ? "+" + v : v}`).join(", ");
+            return `<div style="padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
+              <span class="mono muted">${esc(h.world_time || "")}</span>
+              ${dStr ? `<span class="pill" style="margin:0 4px;">${esc(dStr)}</span>` : ""}
+              <span>${esc(h.reason || "")}</span>
+              ${h.stage_after ? `<span class="muted"> &rarr; ${esc(h.stage_after)}</span>` : ""}
+            </div>`;
+          }).join("")}</div></details>`
+      : "";
+
+    const cidSafe = `bond_${idx}`;
+    return `<div style="background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; margin-bottom:8px;">
+      <div class="row" style="justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <div class="row" style="gap:6px; align-items:center;">
+          <span class="muted">${dirArrow}</span>
+          <a style="font-weight:700; cursor:pointer;" onclick="jumpToChar('${escJs(otherId)}')">${esc(otherId)}</a>
+          <span class="pill">${esc(r.relation_type)}</span>
+          <span class="pill" style="${stageStyle}">${esc(stage)}</span>
+          ${r.visibility === "gm_secret" ? `<span class="pill warn" title="Hidden from Player POV">GM Secret</span>` : ""}
+        </div>
+        <span class="muted mono" style="font-size:10.5px;">${esc(r.updated_at_world_time || "")}</span>
+      </div>
+      ${r.notes ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">${esc(r.notes)}</div>` : ""}
+      ${metersHtml}
+      ${isOutgoing ? `
+      <div class="row" style="margin-top:8px; padding-top:7px; border-top:1px solid rgba(255,255,255,0.06); gap:5px; flex-wrap:wrap;">
+        <select id="${cidSafe}_ax" style="width:125px; font-size:11.5px;">${axisOpts}</select>
+        <input id="${cidSafe}_rsn" placeholder="Reason for shift..." style="flex:1; min-width:130px; font-size:11.5px;" />
+        <button class="sm danger" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',-10)">-10</button>
+        <button class="sm" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',-3)">-3</button>
+        <button class="sm primary" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',3)">+3</button>
+        <button class="sm primary" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',10)">+10</button>
+      </div>` : ""}
+      ${histHtml}
+    </div>`;
+  }).join("");
+
+  return `<div class="card" style="background:var(--bg2); padding:12px; margin:12px 0;">
+    <div class="row" style="justify-content:space-between; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+      <div class="row" style="gap:8px; align-items:center;">
+        <h3 style="margin:0;">Emotional State &amp; Gradually Developing Bonds</h3>
+        <span class="pill" style="background:${moodBg}; font-weight:700;">Mood: ${esc(moodStr)}</span>
+      </div>
+      <span class="muted" style="font-size:11px;">Acute emotions settle naturally over time (-${es.cool_rate_per_day || 12}/day)</span>
+    </div>
+    ${personalBarsHtml}
+    <div class="row" style="margin-top:8px; padding:7px 8px; background:var(--bg); border-radius:6px; gap:6px; flex-wrap:wrap;">
+      <select id="em_axis" style="width:130px; font-size:12px;">
+        <option value="warmth">Warmth</option>
+        <option value="anger">Anger</option>
+        <option value="anxiety">Anxiety</option>
+        <option value="embarrassment">Embarrassment</option>
+        <option value="melancholy">Melancholy</option>
+        <option value="pride">Pride</option>
+        <option value="curiosity">Curiosity</option>
+        <option value="amusement">Amusement</option>
+      </select>
+      <input id="em_delta" type="number" value="10" style="width:68px; font-size:12px;" title="Delta (-100 to +100)" />
+      <input id="em_reason" placeholder="Reason for mood shift..." style="flex:1; min-width:150px; font-size:12px;" />
+      <button class="sm primary" onclick="applyCharEmotionShift('${escJs(charId)}')">Shift Mood</button>
+    </div>
+    ${triggersHtml}
+
+    <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
+      <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+        <strong style="font-size:13px;">Interpersonal Bonds &amp; Knowledge Graph (${(rels || []).length})</strong>
+        <span class="muted" style="font-size:11px;">Gradual inertia active on slow-burn axes</span>
+      </div>
+      ${bondCardsHtml || '<div class="muted" style="font-size:12px; margin-bottom:8px;">No tracked bonds yet.</div>'}
+      <div class="row" style="margin-top:8px; padding:8px; background:var(--bg); border-radius:6px; gap:6px; flex-wrap:wrap;">
+        <input id="nb_target" placeholder="Target character slug (e.g. yan-shichuan)" style="width:185px; font-size:12px;" />
+        <input id="nb_type" placeholder="Relation type (e.g. mentor, confidant)" value="bond" style="width:140px; font-size:12px;" />
+        <select id="nb_axis" style="width:125px; font-size:12px;">${axisOpts}</select>
+        <input id="nb_delta" type="number" value="10" style="width:64px; font-size:12px;" />
+        <input id="nb_reason" placeholder="Initial impression / reason..." style="flex:1; min-width:140px; font-size:12px;" />
+        <button class="sm primary" onclick="createNewBondShift('${escJs(charId)}')">+ Track Bond</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+async function applyCharEmotionShift(cid) {
+  const emotion = document.getElementById("em_axis")?.value || "warmth";
+  const delta = parseInt(document.getElementById("em_delta")?.value || "0", 10);
+  const reason = (document.getElementById("em_reason")?.value || "").trim();
+  if (!delta) return;
+  const res = await fetch("/api/characters/emotion", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ character_id: cid, emotion, delta, reason }),
+  });
+  if (!res.ok) { toast("Failed to update mood."); return; }
+  const data = await res.json();
+  toast(`Mood updated: ${data.dominant_mood || "updated"}`);
+  selectChar(cid);
+}
+
+async function applyBondShift(sourceId, targetId, relationType, prefix, delta) {
+  const axis = document.getElementById(prefix + "_ax")?.value || "affection";
+  const reason = (document.getElementById(prefix + "_rsn")?.value || "").trim();
+  const res = await fetch("/api/relations/adjust_bond", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source_id: sourceId,
+      target_id: targetId,
+      relation_type: relationType,
+      axis,
+      delta,
+      gradual: true,
+      also_shift_mood: true,
+      reason,
+    }),
+  });
+  if (!res.ok) { toast("Failed to adjust bond."); return; }
+  const data = await res.json();
+  toast(`Bond shifted (${axis} ${delta > 0 ? "+" + delta : delta}) -> ${data.bond_stage || ""}`);
+  selectChar(sourceId);
+}
+
+async function createNewBondShift(sourceId) {
+  const targetId = (document.getElementById("nb_target")?.value || "").trim();
+  const relationType = (document.getElementById("nb_type")?.value || "bond").trim();
+  const axis = document.getElementById("nb_axis")?.value || "warmth";
+  const delta = parseInt(document.getElementById("nb_delta")?.value || "10", 10);
+  const reason = (document.getElementById("nb_reason")?.value || "").trim();
+  if (!targetId) { toast("Enter a target character slug."); return; }
+  const res = await fetch("/api/relations/adjust_bond", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source_id: sourceId,
+      target_id: targetId,
+      relation_type: relationType,
+      axis,
+      delta,
+      gradual: true,
+      also_shift_mood: true,
+      visibility: "gm_secret",
+      reason,
+    }),
+  });
+  if (!res.ok) { toast("Failed to create bond."); return; }
+  const data = await res.json();
+  toast(`Bond tracked -> ${data.bond_stage || ""}`);
+  selectChar(sourceId);
 }
 
 async function quickRes(cid, res, delta) {
@@ -4198,7 +5065,8 @@ function renderPlayerCharacter() {
   const tracks = d.progression_tracks || [];
   const images = d.images || [];
   const catalogItems = d.catalog_items || [];
-  const balances = d.currency_balances || [];
+  const rawBal = d.currency_balances || {};
+  const balances = Array.isArray(rawBal) ? rawBal : Object.entries(rawBal).filter(([, amt]) => Number(amt) !== 0);
   const injuries = d.injuries || [];
   const sub = STATE.pcSubTab || "avatar";
   const cid = b.id;
@@ -4791,6 +5659,7 @@ function renderPlayerCharacter() {
               ${equippedTitles.map(t => `<span class="pill warn">${esc(t.name)}</span>`).join("")}
             </div>
             ${ageMeta ? `<div class="muted" style="font-size:12px; margin-top:6px;">${esc(ageMeta)}</div>` : ""}
+            ${(p.aliases && p.aliases.length) ? `<div class="muted" style="font-size:12px; margin-top:4px;"><strong>Aliases:</strong> ${p.aliases.map(a => `<span class="pill" style="margin-right:4px;">${esc(a)}</span>`).join("")}</div>` : ""}
           </div>
           <div class="row">
             <select onchange="loadPlayerCharacter(this.value)" title="Switch Player Character / Inspect Character Sheet">${pcOpts}</select>
@@ -5309,18 +6178,64 @@ async function submitDispatchTrip() {
 
 // ========================================================= 2D GRID ATLAS (SPARSE MULTI-SCALE)
 const TERRAIN_COLORS = {
-  plains: "#29442e", wilderness: "#1d2c24", forest: "#1c4b2e", mountain: "#4b4a54",
-  river: "#1c5478", water: "#143d63", swamp: "#2f3e2d", desert: "#6b552e",
-  road: "#574b3a", urban: "#4d3c5c", ruins: "#4f3a3a", nebula: "#3b2358",
-  asteroid: "#3c3b46", station: "#224d5c", hazard: "#6b2323", vacuum: "#0c101b"
+  plains: "#2c4631", farmland: "#3b5230", wilderness: "#1d2d25", forest: "#1a462c",
+  garden: "#245739", park: "#245739", mountain: "#4a4b57", hills: "#3e473c",
+  river: "#195c85", canal: "#175a7d", stream: "#20688f", water: "#123b5e",
+  swamp: "#2b3e2e", marsh: "#2b3e2e", desert: "#6c5630", road: "#534839",
+  suburban: "#3b3a46", urban: "#433c4f", plaza: "#56505f", wall: "#525866",
+  ruins: "#4e393a", nebula: "#3b2358", asteroid: "#3c3b46", station: "#224d5c",
+  hazard: "#6b2323", vacuum: "#0c101b"
 };
+
+const DISTRICT_PALETTE = [
+  "#f59e0b", "#38bdf8", "#a78bfa", "#34d399", "#fb7185",
+  "#fbbf24", "#2dd4bf", "#818cf8", "#f472b6", "#a3e635"
+];
 
 function terrainColor(t) {
   const k = String(t || "").toLowerCase();
+  if (TERRAIN_COLORS[k]) return TERRAIN_COLORS[k];
   for (const [key, col] of Object.entries(TERRAIN_COLORS)) {
     if (k.includes(key)) return col;
   }
   return "#1a2233";
+}
+
+function saturationColor(channel, val) {
+  const v = Math.max(0, Math.min(100, Number(val) || 0)) / 100;
+  const ch = String(channel || "").toLowerCase();
+  // Returns [rgbString, alpha] tuned per channel for intuitive visual saturation
+  const lerp = (a, b, t) => Math.round(a + (b - a) * t);
+  let c0 = [30, 58, 138], c1 = [245, 158, 11];
+  if (ch.includes("qi") || ch.includes("mana") || ch.includes("aura") || ch.includes("magic")) {
+    c0 = [30, 41, 82]; c1 = [192, 132, 252];
+    if (v > 0.65) { const t2 = (v - 0.65) / 0.35; return `rgba(${lerp(192, 103, t2)},${lerp(132, 232, t2)},${lerp(252, 249, t2)},${(0.18 + v * 0.52).toFixed(2)})`; }
+  } else if (ch.includes("prosper") || ch.includes("wealth") || ch.includes("trade")) {
+    c0 = [30, 64, 55]; c1 = [250, 204, 21];
+  } else if (ch.includes("secur") || ch.includes("patrol") || ch.includes("law")) {
+    c0 = [30, 41, 59]; c1 = [56, 189, 248];
+  } else if (ch.includes("dens") || ch.includes("crowd") || ch.includes("traffic")) {
+    c0 = [69, 39, 30]; c1 = [249, 115, 22];
+    if (v > 0.7) { const t2 = (v - 0.7) / 0.3; return `rgba(${lerp(249, 239, t2)},${lerp(115, 68, t2)},${lerp(22, 68, t2)},${(0.16 + v * 0.52).toFixed(2)})`; }
+  } else if (ch.includes("underworld") || ch.includes("crime") || ch.includes("danger") || ch.includes("hazard")) {
+    c0 = [59, 15, 36]; c1 = [244, 63, 94];
+  }
+  const r = lerp(c0[0], c1[0], v), g = lerp(c0[1], c1[1], v), b = lerp(c0[2], c1[2], v);
+  return `rgba(${r},${g},${b},${(0.14 + v * 0.54).toFixed(2)})`;
+}
+
+function populateAtlasOverlayOptions(snap) {
+  const sel = document.getElementById("atlasOverlayMode");
+  if (!sel || !snap) return;
+  const prev = sel.value;
+  const chans = snap.saturation_channels || [];
+  let html = `<option value="">Overlay: None</option><option value="__districts__">Overlay: District Zones</option>`;
+  chans.forEach(ch => {
+    const nice = ch.replace(/_/g, " ").replace(/\b\w/g, m => m.toUpperCase());
+    html += `<option value="sat:${esc(ch)}">Saturation: ${esc(nice)}</option>`;
+  });
+  sel.innerHTML = html;
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
 }
 
 function openNewGridModal() {
@@ -5398,6 +6313,7 @@ async function selectAtlasGrid(gridId) {
   try {
     const snap = await api(`/api/maps/${encodeURIComponent(gridId)}`);
     STATE.atlasSnapshot = snap;
+    populateAtlasOverlayOptions(snap);
     renderAtlasGrid();
     if (STATE.selectedCell && STATE.selectedCell.gridId === gridId) {
       renderCellInspector(STATE.selectedCell.x, STATE.selectedCell.y);
@@ -5437,16 +6353,28 @@ function onAtlasCellHover(x, y) {
   const c = (snap.cells || []).find(item => item.x === x && item.y === y);
   const terrain = c ? c.terrain : g.default_terrain;
   const name = c ? (c.label || c.landmark_name || c.place_id || "") : "";
+  const dist = c && c.district ? ` &bull; <span style="color:#a78bfa;">${esc(c.district)}</span>` : "";
+  const feats = c && c.features && c.features.length ? ` &bull; <span style="color:#fcd34d;">[${esc(c.features.join(", "))}]</span>` : "";
+  const satEntries = c && c.saturation ? Object.entries(c.saturation) : [];
+  const overlay = document.getElementById("atlasOverlayMode")?.value || "";
+  let satHtml = "";
+  if (overlay.startsWith("sat:") && c && c.saturation) {
+    const ch = overlay.slice(4);
+    if (c.saturation[ch] != null) satHtml = ` &bull; <strong style="color:#34d399;">${esc(ch)}: ${c.saturation[ch]}/100</strong>`;
+  } else if (satEntries.length) {
+    const topSat = satEntries.slice(0, 3).map(([k,v]) => `${k}:${v}`).join(" ");
+    satHtml = ` &bull; <span style="color:#93c5fd;">${esc(topSat)}</span>`;
+  }
   const fog = c ? c.fog_status : "unexplored";
-  const elev = c && c.elevation != null ? `${c.elevation}m` : "0m";
-  const note = c && c.notes ? ` — ${c.notes.slice(0, 95)}${c.notes.length > 95 ? "…" : ""}` : "";
-  hud.innerHTML = `<strong style="color:#e89b3c;">(${x}, ${y})</strong> &bull; <span style="color:#cbd5e1;">${esc(terrain)}</span> &bull; Elev ${esc(elev)} &bull; ${esc(fog)}${name ? ` &bull; <strong style="color:#38bdf8;">${esc(name)}</strong>` : ""}<span class="muted">${esc(note)}</span>`;
+  const note = c && c.notes ? ` — ${c.notes.slice(0, 85)}${c.notes.length > 85 ? "…" : ""}` : "";
+  hud.innerHTML = `<strong style="color:#e89b3c;">(${x}, ${y})</strong> &bull; <span style="color:#cbd5e1;">${esc(terrain)}</span>${dist}${feats}${satHtml} &bull; ${esc(fog)}${name ? ` &bull; <strong style="color:#38bdf8;">${esc(name)}</strong>` : ""}<span class="muted">${esc(note)}</span>`;
 }
 
 function renderAtlasGrid() {
   const snap = STATE.atlasSnapshot;
   const wrap = document.getElementById("atlasGridCanvasWrap");
   const meta = document.getElementById("atlasGridMeta");
+  const legendBar = document.getElementById("atlasLegendBar");
   if (!snap || !wrap) return;
   const g = snap.grid;
   const cells = snap.cells || [];
@@ -5454,111 +6382,570 @@ function renderAtlasGrid() {
   const pins = snap.character_pins || [];
   const cellMap = {};
   cells.forEach(c => { cellMap[c.x + "," + c.y] = c; });
-  const isWater = (x, y) => {
+
+  const featSet = (c) => new Set((c && c.features ? c.features : []).map(s => String(s).toLowerCase()));
+  const hasAnyFeat = (c, list) => {
+    if (!c || !c.features || !c.features.length) return false;
+    const fs = featSet(c);
+    return list.some(k => fs.has(k));
+  };
+  const cellTerrain = (x, y) => {
     const c = cellMap[x + "," + y];
-    const t = String(c ? c.terrain : g.default_terrain).toLowerCase();
-    return t.includes("river") || t.includes("water");
+    return String(c ? c.terrain : g.default_terrain).toLowerCase();
+  };
+  const isWater = (x, y) => {
+    if (x < 0 || y < 0 || x >= g.width || y >= g.height) return false;
+    const c = cellMap[x + "," + y];
+    const t = cellTerrain(x, y);
+    return t.includes("river") || t.includes("water") || t.includes("canal") || t.includes("stream")
+      || hasAnyFeat(c, ["river", "canal", "stream", "water_gate", "bridge", "stone_bridge", "drawbridge", "ferry", "ford"]);
+  };
+  const waterKind = (x, y) => {
+    const c = cellMap[x + "," + y];
+    const t = cellTerrain(x, y);
+    if (t.includes("canal") || hasAnyFeat(c, ["canal", "water_gate"])) return "canal";
+    if (t.includes("stream") || hasAnyFeat(c, ["stream"])) return "stream";
+    if (t.includes("water")) return "lake";
+    return "river";
   };
   const isRoad = (x, y) => {
+    if (x < 0 || y < 0 || x >= g.width || y >= g.height) return false;
     const c = cellMap[x + "," + y];
-    const t = String(c ? c.terrain : "").toLowerCase();
-    return t.includes("road") || (c && c.place_id && t.includes("urban"));
+    const t = cellTerrain(x, y);
+    return t.includes("road")
+      || hasAnyFeat(c, ["road", "avenue", "imperial_road", "boulevard", "street", "towpath", "alley", "bridge", "stone_bridge", "drawbridge"]);
+  };
+  const roadTier = (x, y) => {
+    const c = cellMap[x + "," + y];
+    if (hasAnyFeat(c, ["imperial_road", "avenue", "boulevard"])) return "major";
+    if (hasAnyFeat(c, ["alley", "path"])) return "minor";
+    return "standard";
+  };
+  const isWall = (x, y) => {
+    if (x < 0 || y < 0 || x >= g.width || y >= g.height) return false;
+    const c = cellMap[x + "," + y];
+    const t = cellTerrain(x, y);
+    return t === "wall" || hasAnyFeat(c, ["wall", "city_wall", "gate", "water_gate", "watchtower", "bastion"]);
+  };
+  // Sample dominant non-water/non-road land terrain from neighbors so rivers/roads sit organically over land!
+  const sampleLandFill = (x, y, fallback) => {
+    const counts = {};
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= g.width || ny >= g.height) continue;
+        const nt = cellTerrain(nx, ny);
+        if (nt.includes("river") || nt.includes("water") || nt.includes("canal") || nt.includes("stream") || nt.includes("road")) continue;
+        counts[nt] = (counts[nt] || 0) + 1;
+      }
+    }
+    let best = fallback, bestN = 0;
+    for (const [k, n] of Object.entries(counts)) {
+      if (n > bestN) { bestN = n; best = k; }
+    }
+    return terrainColor(best);
   };
 
+  // Connected neighbor helper: orthogonal 4-neighbors + diagonal bends when not orthogonally bridged
+  const connectedDirs = (x, y, pred) => {
+    const out = [];
+    const orth = [[0,-1],[1,0],[0,1],[-1,0]];
+    const has = {};
+    orth.forEach(([dx, dy]) => {
+      if (pred(x + dx, y + dy)) {
+        out.push([dx, dy]);
+        has[dx + "," + dy] = true;
+      }
+    });
+    const diag = [[1,-1],[1,1],[-1,1],[-1,-1]];
+    diag.forEach(([dx, dy]) => {
+      if (pred(x + dx, y + dy) && !has[dx + ",0"] && !has["0," + dy]) {
+        out.push([dx, dy]);
+      }
+    });
+    return out;
+  };
+
+  // Smooth quadratic Bezier path builder through cell center connecting edge midpoints!
+  const buildSmoothCellPath = (cx, cy, cs, dirs) => {
+    if (!dirs.length) return "";
+    const pts = dirs.map(([dx, dy]) => [cx + dx * (cs * 0.5), cy + dy * (cs * 0.5)]);
+    if (pts.length === 1) {
+      return `M${cx.toFixed(1)},${cy.toFixed(1)} L${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+    }
+    if (pts.length === 2) {
+      return `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${pts[1][0].toFixed(1)},${pts[1][1].toFixed(1)}`;
+    }
+    // 3+ way junction: curve smoothly between first two and connect remaining arms into center
+    let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${pts[1][0].toFixed(1)},${pts[1][1].toFixed(1)}`;
+    for (let i = 2; i < pts.length; i++) {
+      d += ` M${cx.toFixed(1)},${cy.toFixed(1)} L${pts[i][0].toFixed(1)},${pts[i][1].toFixed(1)}`;
+    }
+    return d;
+  };
+
+  // District color index & centroids
+  const districtColors = {};
+  const districtStats = {};
+  const distNames = [];
+  cells.forEach(c => {
+    if (c.district) {
+      if (!districtColors[c.district]) {
+        districtColors[c.district] = DISTRICT_PALETTE[distNames.length % DISTRICT_PALETTE.length];
+        distNames.push(c.district);
+      }
+      if (!districtStats[c.district]) districtStats[c.district] = { sx: 0, sy: 0, n: 0 };
+      districtStats[c.district].sx += c.x;
+      districtStats[c.district].sy += c.y;
+      districtStats[c.district].n += 1;
+    }
+  });
+
   if (meta) {
-    meta.innerHTML = `<strong>${esc(g.name)}</strong> (<span class="mono">${esc(g.id)}</span>) &bull; Scale: <strong>${esc(g.scale_kind)}</strong> (${g.width}×${g.height}, 1 cell = <strong>${esc(g.cell_scale_label)}</strong>) &bull; Default biome: <span class="pill">${esc(g.default_terrain)}</span> &bull; Cells: <strong>${cells.length}</strong> &bull; Anchors: <strong>${(snap.placed_places||[]).length}</strong> &bull; Pins: <strong>${pins.length}</strong>`;
+    const satCount = (snap.saturation_channels || []).length;
+    meta.innerHTML = `<strong>${esc(g.name)}</strong> (<span class="mono">${esc(g.id)}</span>) &bull; Scale: <strong>${esc(g.scale_kind)}</strong> (${g.width}×${g.height}, 1 cell = <strong>${esc(g.cell_scale_label)}</strong>) &bull; Painted: <strong>${cells.length}</strong> &bull; Anchors: <strong>${(snap.placed_places||[]).length}</strong> &bull; Districts: <strong>${distNames.length}</strong> &bull; Saturation Channels: <strong>${satCount}</strong> &bull; Pins: <strong>${pins.length}</strong>`;
   }
 
-  const baseCs = g.width >= 36 ? 24 : (g.width > 22 ? 28 : 36);
-  const zoom = STATE.atlasZoom || 1.0;
-  const cs = Math.max(14, Math.round(baseCs * zoom));
-  const pad = 28;
-  const svgW = pad * 2 + g.width * cs;
-  const svgH = pad * 2 + g.height * cs;
-  const baseFill = terrainColor(g.default_terrain);
+  const overlayMode = document.getElementById("atlasOverlayMode")?.value || "";
+  const showInfra = document.getElementById("atlasShowInfra")?.checked !== false;
   const showGrid = !!document.getElementById("atlasShowGrid")?.checked;
   const showRoutes = document.getElementById("atlasShowRoutes")?.checked !== false;
 
+  // Populate dynamic legend bar
+  if (legendBar) {
+    if (overlayMode.startsWith("sat:")) {
+      const ch = overlayMode.slice(4);
+      const nice = ch.replace(/_/g, " ").replace(/\b\w/g, m => m.toUpperCase());
+      const sw = [10, 35, 60, 80, 98].map(v => `<span style="display:inline-block;width:16px;height:10px;border-radius:2px;background:${saturationColor(ch, v)};border:1px solid rgba(255,255,255,0.2);"></span>`).join("");
+      legendBar.innerHTML = `<strong style="color:#f8fafc;">Saturation: ${esc(nice)}</strong> <span>Low (0)</span> ${sw} <span>Peak (100)</span>`;
+    } else if (overlayMode === "__districts__" && distNames.length) {
+      legendBar.innerHTML = `<strong style="color:#f8fafc;">Districts:</strong> ` + distNames.map(d => `<span style="display:inline-flex;align-items:center;gap:4px;"><span style="width:9px;height:9px;border-radius:2px;background:${districtColors[d]};display:inline-block;"></span>${esc(d)}</span>`).join("");
+    } else {
+      legendBar.innerHTML = `<span><strong style="color:#38bdf8;">━</strong> Canal/River</span> <span><strong style="color:#d4b483;">━</strong> Avenue/Road</span> <span><strong style="color:#e2e8f0;">╬</strong> Bridge</span> <span><strong style="color:#94a3b8;">▓</strong> City Wall</span> <span><strong style="color:#fbbf24;">⛩</strong> Gate</span> <span><strong style="color:#c08457;">╤</strong> Wharf</span> <span><strong style="color:#f59e0b;">●</strong> Place</span> <span><strong style="color:#38bdf8;">◆</strong> Landmark</span>`;
+    }
+  }
+
+  const baseCs = g.width >= 60 ? 18 : (g.width >= 32 ? 24 : (g.width > 22 ? 28 : 34));
+  const zoom = STATE.atlasZoom || 1.0;
+  const cs = Math.max(12, Math.round(baseCs * zoom));
+  const pad = 28;
+  const svgW = pad * 2 + g.width * cs;
+  const svgH = pad * 2 + g.height * cs;
+
   let svg = `<svg id="atlasGridSvg" width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" style="display:block; user-select:none;">`;
+  svg += `<defs><filter id="softGlow"><feGaussianBlur stdDeviation="1.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
   svg += `<rect x="0" y="0" width="${svgW}" height="${svgH}" fill="#0a0f18"/>`;
-  // Compass labels
   svg += `<text x="${svgW/2}" y="16" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="700">▲ NORTH (y=0)</text>`;
   svg += `<text x="${svgW/2}" y="${svgH-7}" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="700">▼ SOUTH</text>`;
   svg += `<text x="9" y="${svgH/2}" fill="#94a3b8" font-size="11" font-weight="700">W</text>`;
   svg += `<text x="${svgW-16}" y="${svgH/2}" fill="#94a3b8" font-size="11" font-weight="700">E</text>`;
 
-  // Layer 1: Base terrain tiles (seamless unless Grid toggle is checked)
+  // Layer 1: Seamless base land biome tiles (linear rivers/canals/roads inherit surrounding land so curved ribbons sit cleanly!)
+  const isBuildingTile = (x, y) => {
+    if (x < 0 || y < 0 || x >= g.width || y >= g.height) return false;
+    const t = cellTerrain(x, y);
+    return t === "building" || (g.scale_kind === "tactical" && t === "urban");
+  };
   for (let y = 0; y < g.height; y++) {
     for (let x = 0; x < g.width; x++) {
       const px = pad + x * cs;
       const py = pad + y * cs;
       const c = cellMap[x + "," + y];
-      const t = String(c ? c.terrain : g.default_terrain).toLowerCase();
-      const fill = terrainColor(t);
-      const opacity = c ? (c.fog_status === "unexplored" ? 0.36 : c.fog_status === "glimpsed" ? 0.72 : 0.96) : 0.38;
+      const t = cellTerrain(x, y);
+      const isLinearWater = (t.includes("river") || t.includes("canal") || t.includes("stream"))
+        || (t.includes("water") && connectedDirs(x, y, isWater).length <= 3);
+      let fill = (isLinearWater || t.includes("road"))
+        ? sampleLandFill(x, y, g.default_terrain)
+        : terrainColor(t);
+      if (isBuildingTile(x, y)) fill = "#4b3f57";
+      const opacity = c ? (c.fog_status === "unexplored" ? 0.34 : c.fog_status === "glimpsed" ? 0.78 : 0.96) : 0.34;
       const stroke = showGrid ? "#1e293b" : fill;
-      const sw = showGrid ? 0.6 : 0.5;
+      const sw = showGrid ? 0.55 : 0.6;
       svg += `<rect x="${px}" y="${py}" width="${cs}" height="${cs}" fill="${fill}" fill-opacity="${opacity}" stroke="${stroke}" stroke-width="${sw}" style="cursor:pointer;" onmouseenter="onAtlasCellHover(${x},${y})" onclick="onAtlasCellClick(${x},${y})"/>`;
 
-      // Subtle organic cartographic textures
-      if (cs >= 18) {
+      // Subtle organic terrain textures
+      if (cs >= 16 && !isLinearWater) {
         const cx = px + cs / 2, cy = py + cs / 2;
         if (t.includes("forest")) {
           const r = cs * 0.16;
-          svg += `<path d="M${cx - r*1.1},${cy + r} L${cx - r*0.5},${cy - r*0.9} L${cx + r*0.1},${cy + r} Z M${cx + r*0.1},${cy + r*1.2} L${cx + r*0.75},${cy - r*0.5} L${cx + r*1.4},${cy + r*1.2} Z" fill="#0f2f1c" opacity="0.65" pointer-events="none"/>`;
+          svg += `<path d="M${cx - r*1.1},${cy + r} L${cx - r*0.5},${cy - r*0.9} L${cx + r*0.1},${cy + r} Z M${cx + r*0.1},${cy + r*1.2} L${cx + r*0.75},${cy - r*0.5} L${cx + r*1.4},${cy + r*1.2} Z" fill="#0d2918" opacity="0.62" pointer-events="none"/>`;
+        } else if (t.includes("garden") || t.includes("park")) {
+          svg += `<circle cx="${cx - cs*0.18}" cy="${cy - cs*0.1}" r="${cs*0.14}" fill="#14532d" opacity="0.65" pointer-events="none"/><circle cx="${cx + cs*0.18}" cy="${cy + cs*0.12}" r="${cs*0.12}" fill="#166534" opacity="0.65" pointer-events="none"/>`;
+        } else if (t.includes("farmland")) {
+          svg += `<path d="M${px+3},${py+cs*0.32} L${px+cs-3},${py+cs*0.32} M${px+3},${py+cs*0.64} L${px+cs-3},${py+cs*0.64}" stroke="#597343" stroke-width="0.9" opacity="0.45" pointer-events="none"/>`;
         } else if (t.includes("mountain")) {
           const r = cs * 0.28;
           svg += `<path d="M${cx - r},${cy + r*0.7} L${cx - r*0.15},${cy - r*0.85} L${cx + r*0.55},${cy + r*0.7} M${cx + r*0.1},${cy + r*0.7} L${cx + r*0.65},${cy - r*0.4} L${cx + r*1.1},${cy + r*0.7}" fill="none" stroke="#9ca3af" stroke-width="1.2" opacity="0.55" pointer-events="none"/>`;
-        } else if (t.includes("swamp")) {
-          svg += `<path d="M${px+cs*0.25},${py+cs*0.65} Q${px+cs*0.4},${py+cs*0.5} ${px+cs*0.55},${py+cs*0.65} M${px+cs*0.5},${py+cs*0.45} Q${px+cs*0.65},${py+cs*0.32} ${px+cs*0.8},${py+cs*0.45}" fill="none" stroke="#86efac" stroke-width="1" opacity="0.38" pointer-events="none"/>`;
+        } else if (t.includes("swamp") || t.includes("marsh")) {
+          svg += `<path d="M${px+cs*0.22},${py+cs*0.65} Q${px+cs*0.4},${py+cs*0.5} ${px+cs*0.55},${py+cs*0.65} M${px+cs*0.5},${py+cs*0.45} Q${px+cs*0.65},${py+cs*0.32} ${px+cs*0.8},${py+cs*0.45}" fill="none" stroke="#86efac" stroke-width="1" opacity="0.38" pointer-events="none"/>`;
+        } else if (isBuildingTile(x, y)) {
+          // Crisp architectural eaves border along edges facing open yard/roads so building footprints read cleanly!
+          const bEdges = [];
+          if (!isBuildingTile(x, y - 1)) bEdges.push(`M${px+0.5},${py+1} L${px+cs-0.5},${py+1}`);
+          if (!isBuildingTile(x, y + 1)) bEdges.push(`M${px+0.5},${py+cs-1} L${px+cs-0.5},${py+cs-1}`);
+          if (!isBuildingTile(x - 1, y)) bEdges.push(`M${px+1},${py+0.5} L${px+1},${py+cs-0.5}`);
+          if (!isBuildingTile(x + 1, y)) bEdges.push(`M${px+cs-1},${py+0.5} L${px+cs-1},${py+cs-0.5}`);
+          if (bEdges.length) {
+            svg += `<path d="${bEdges.join(" ")}" fill="none" stroke="#cbb2d8" stroke-width="1.4" opacity="0.72" pointer-events="none"/>`;
+          }
+          // Subtle tiled roof hatch
+          svg += `<line x1="${px+3}" y1="${py+cs*0.5}" x2="${px+cs-3}" y2="${py+cs*0.5}" stroke="#261f30" stroke-width="0.9" opacity="0.45" pointer-events="none"/>`;
+        } else if (t.includes("urban") && !t.includes("suburban") && cs >= 18) {
+          // Subtle architectural city-block roof footprints
+          svg += `<rect x="${px+cs*0.15}" y="${py+cs*0.16}" width="${cs*0.32}" height="${cs*0.26}" fill="#2b2636" opacity="0.42" pointer-events="none"/><rect x="${px+cs*0.54}" y="${py+cs*0.52}" width="${cs*0.30}" height="${cs*0.30}" fill="#2b2636" opacity="0.38" pointer-events="none"/>`;
         } else if (t.includes("ruins")) {
           svg += `<rect x="${cx-cs*0.18}" y="${cy-cs*0.18}" width="${cs*0.36}" height="${cs*0.36}" fill="none" stroke="#fca5a5" stroke-width="1.1" stroke-dasharray="2,2" opacity="0.7" pointer-events="none"/>`;
         }
       }
-      if (c && !c.passable && !t.includes("water")) {
-        svg += `<line x1="${px+3}" y1="${py+3}" x2="${px+cs-3}" y2="${py+cs-3}" stroke="#f87171" stroke-width="1.1" opacity="0.55" pointer-events="none"/>`;
+
+      // Optional Saturation or District Heatmap Overlay directly on land layer
+      if (overlayMode === "__districts__" && c && c.district && districtColors[c.district]) {
+        svg += `<rect x="${px}" y="${py}" width="${cs}" height="${cs}" fill="${districtColors[c.district]}" fill-opacity="0.22" pointer-events="none"/>`;
+      } else if (overlayMode.startsWith("sat:") && c && c.saturation) {
+        const ch = overlayMode.slice(4);
+        if (c.saturation[ch] != null) {
+          svg += `<rect x="${px}" y="${py}" width="${cs}" height="${cs}" fill="${saturationColor(ch, c.saturation[ch])}" pointer-events="none"/>`;
+        }
       }
     }
   }
 
-  // Layer 2: Seamless flowing rivers & waterways (continuous ribbons across orthogonal & bend neighbors!)
-  const riverW = Math.max(6, Math.round(cs * 0.56));
-  const riverHighlightW = Math.max(2, Math.round(cs * 0.16));
+  // Layer 2: Seamless Waterways & Multi-Cell Water Pools (1-cell ribbons + solid 2x2 pool/wide-channel fills!)
+  const waterStyle = {
+    river:  { bankCol: "#0c2538", bankW: Math.max(8, cs * 0.68), bodyCol: "#1c6ea4", bodyW: Math.max(6, cs * 0.54), hiCol: "#bae6fd", hiW: Math.max(1.5, cs * 0.13) },
+    canal:  { bankCol: "#64748b", bankW: Math.max(7, cs * 0.64), bodyCol: "#156389", bodyW: Math.max(5, cs * 0.48), hiCol: "#7dd3fc", hiW: Math.max(1.3, cs * 0.11) },
+    stream: { bankCol: "#0f2f44", bankW: Math.max(4.5, cs * 0.36), bodyCol: "#257db0", bodyW: Math.max(3, cs * 0.24), hiCol: "#bae6fd", hiW: Math.max(1, cs * 0.07) }
+  };
+  const waterBucket = (x, y) => {
+    const kind = waterKind(x, y);
+    return kind === "canal" ? "canal" : (kind === "stream" ? "stream" : "river");
+  };
+  const inWaterQuad = (x, y) => {
+    for (const [ox, oy] of [[0,0],[-1,0],[0,-1],[-1,-1]]) {
+      const qx = x + ox, qy = y + oy;
+      if (isWater(qx, qy) && isWater(qx+1, qy) && isWater(qx, qy+1) && isWater(qx+1, qy+1)) return true;
+    }
+    return false;
+  };
+  const waterBankSvg = { river: [], canal: [], stream: [] };
+  const waterBodySvg = { river: [], canal: [], stream: [] };
+  const waterHiSvg   = { river: [], canal: [], stream: [] };
+  const wPaths       = { river: [], canal: [], stream: [] };
+
+  // 2a. Detect 2x2 water quads and fill them as continuous pools / wide channels (no internal seams or spaghetti!)
+  for (let y = 0; y < g.height - 1; y++) {
+    for (let x = 0; x < g.width - 1; x++) {
+      if (isWater(x, y) && isWater(x+1, y) && isWater(x, y+1) && isWater(x+1, y+1)) {
+        const b = waterBucket(x, y);
+        const st = waterStyle[b];
+        const x0 = pad + x * cs + cs / 2;
+        const y0 = pad + y * cs + cs / 2;
+        waterBankSvg[b].push(`<rect x="${(x0 - st.bankW/2).toFixed(1)}" y="${(y0 - st.bankW/2).toFixed(1)}" width="${(cs + st.bankW).toFixed(1)}" height="${(cs + st.bankW).toFixed(1)}" rx="${(st.bankW*0.35).toFixed(1)}" fill="${st.bankCol}"/>`);
+        waterBodySvg[b].push(`<rect x="${(x0 - st.bodyW/2).toFixed(1)}" y="${(y0 - st.bodyW/2).toFixed(1)}" width="${(cs + st.bodyW).toFixed(1)}" height="${(cs + st.bodyW).toFixed(1)}" rx="${(st.bodyW*0.35).toFixed(1)}" fill="${st.bodyCol}"/>`);
+      }
+    }
+  }
+  // 2a-bis. Smooth diagonal fillet bevels on stepped wide-water bends (no boxy 90-degree notch on 1-row canal shifts!)
+  for (let y = 0; y < g.height - 1; y++) {
+    for (let x = 0; x < g.width - 1; x++) {
+      const w00 = isWater(x, y), w10 = isWater(x+1, y), w01 = isWater(x, y+1), w11 = isWater(x+1, y+1);
+      const cnt = (w00?1:0) + (w10?1:0) + (w01?1:0) + (w11?1:0);
+      if (cnt === 3) {
+        // Inner concave corner where 3 of 4 cells are water -> add smooth diagonal bridge between the two adjacent water cells
+        const b = w00 ? waterBucket(x, y) : waterBucket(x+1, y+1);
+        const cx0 = pad + x * cs + cs / 2, cy0 = pad + y * cs + cs / 2;
+        const cx1 = cx0 + cs, cy1 = cy0 + cs;
+        if (!w00) wPaths[b].push(`M${cx1.toFixed(1)},${cy0.toFixed(1)} L${cx0.toFixed(1)},${cy1.toFixed(1)}`);
+        else if (!w10) wPaths[b].push(`M${cx0.toFixed(1)},${cy0.toFixed(1)} L${cx1.toFixed(1)},${cy1.toFixed(1)}`);
+        else if (!w01) wPaths[b].push(`M${cx0.toFixed(1)},${cy0.toFixed(1)} L${cx1.toFixed(1)},${cy1.toFixed(1)}`);
+        else if (!w11) wPaths[b].push(`M${cx1.toFixed(1)},${cy0.toFixed(1)} L${cx0.toFixed(1)},${cy1.toFixed(1)}`);
+      }
+    }
+  }
+  // 2b. Connect all water cells smoothly (1-cell streams/canals use Bezier ribbons; pool-edge cells join cleanly into quads)
   for (let y = 0; y < g.height; y++) {
     for (let x = 0; x < g.width; x++) {
       if (!isWater(x, y)) continue;
       const cx = pad + x * cs + cs / 2;
       const cy = pad + y * cs + cs / 2;
-      const dirs = [[1,0],[0,1]];
-      dirs.forEach(([dx, dy]) => {
-        if (isWater(x + dx, y + dy)) {
-          const nx = pad + (x + dx) * cs + cs / 2;
-          const ny = pad + (y + dy) * cs + cs / 2;
-          svg += `<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="#1d6fa5" stroke-width="${riverW}" stroke-linecap="round" opacity="0.88" pointer-events="none"/>`;
-          svg += `<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="#7dd3fc" stroke-width="${riverHighlightW}" stroke-linecap="round" opacity="0.32" pointer-events="none"/>`;
+      const dirs = connectedDirs(x, y, isWater);
+      const b = waterBucket(x, y);
+      const st = waterStyle[b];
+      const quadMember = inWaterQuad(x, y);
+      if (!dirs.length) {
+        const r = Math.max(4, cs * 0.28);
+        waterBankSvg[b].push(`<circle cx="${cx}" cy="${cy}" r="${(r+1.5).toFixed(1)}" fill="${st.bankCol}"/>`);
+        waterBodySvg[b].push(`<circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="${st.bodyCol}"/>`);
+      } else if (!quadMember) {
+        const p = buildSmoothCellPath(cx, cy, cs, dirs);
+        wPaths[b].push(p);
+      } else {
+        // Connect quad cells to any orthogonal water neighbor not sharing a 2x2 quad (seals stepped bends & feeder junctions cleanly!)
+        [[1,0],[0,1]].forEach(([dx, dy]) => {
+          if (!isWater(x + dx, y + dy)) return;
+          const sharesQuad = dx === 1
+            ? ((isWater(x, y-1) && isWater(x+1, y-1)) || (isWater(x, y+1) && isWater(x+1, y+1)))
+            : ((isWater(x-1, y) && isWater(x-1, y+1)) || (isWater(x+1, y) && isWater(x+1, y+1)));
+          if (!sharesQuad) {
+            wPaths[b].push(`M${cx.toFixed(1)},${cy.toFixed(1)} L${(cx + dx*cs).toFixed(1)},${(cy + dy*cs).toFixed(1)}`);
+          }
+        });
+        [[-1,0],[0,-1]].forEach(([dx, dy]) => {
+          if (isWater(x + dx, y + dy) && !inWaterQuad(x + dx, y + dy)) {
+            wPaths[b].push(`M${cx.toFixed(1)},${cy.toFixed(1)} L${(cx + dx*cs*0.5).toFixed(1)},${(cy + dy*cs*0.5).toFixed(1)}`);
+          }
+        });
+        // Subtle calm horizontal water ripple in pool/wide-canal interiors
+        if ((x + y) % 2 === 0 && cs >= 18) {
+          waterHiSvg[b].push(`M${(cx - cs*0.24).toFixed(1)},${cy.toFixed(1)} Q${cx.toFixed(1)},${(cy - 1.5).toFixed(1)} ${(cx + cs*0.24).toFixed(1)},${cy.toFixed(1)}`);
         }
-      });
+      }
     }
   }
+  // Pass 1: ALL water banks in unified <g> (zero overlap seam striping!), Pass 2: ALL water bodies in unified <g>, Pass 3: shimmer
+  ["river", "canal", "stream"].forEach(k => {
+    const st = waterStyle[k];
+    if (waterBankSvg[k].length || wPaths[k].length) {
+      svg += `<g opacity="0.9" pointer-events="none">`;
+      if (waterBankSvg[k].length) svg += waterBankSvg[k].join("");
+      if (wPaths[k].length) {
+        svg += `<path d="${wPaths[k].join(" ")}" fill="none" stroke="${st.bankCol}" stroke-width="${st.bankW.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+      svg += `</g>`;
+    }
+  });
+  ["river", "canal", "stream"].forEach(k => {
+    const st = waterStyle[k];
+    if (waterBodySvg[k].length || wPaths[k].length) {
+      svg += `<g opacity="0.96" pointer-events="none">`;
+      if (waterBodySvg[k].length) svg += waterBodySvg[k].join("");
+      if (wPaths[k].length) {
+        svg += `<path d="${wPaths[k].join(" ")}" fill="none" stroke="${st.bodyCol}" stroke-width="${st.bodyW.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+      svg += `</g>`;
+    }
+    if (wPaths[k].length) {
+      svg += `<path d="${wPaths[k].join(" ")}" fill="none" stroke="${st.hiCol}" stroke-width="${st.hiW.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="${Math.round(cs*0.4)},${Math.round(cs*0.35)}" opacity="0.28" pointer-events="none"/>`;
+    }
+    if (waterHiSvg[k].length) {
+      svg += `<path d="${waterHiSvg[k].join(" ")}" fill="none" stroke="${st.hiCol}" stroke-width="${st.hiW.toFixed(1)}" stroke-linecap="round" opacity="0.32" pointer-events="none"/>`;
+    }
+  });
 
-  // Layer 3: Continuous winding roads + bridges over water
-  const roadW = Math.max(3, Math.round(cs * 0.22));
+  // Layer 3: Smooth Hierarchical Roads & Wide Multi-Cell Avenues (1-cell ribbons + solid 2x2 avenue fills in unified <g>!)
+  const inRoadQuad = (x, y) => {
+    for (const [ox, oy] of [[0,0],[-1,0],[0,-1],[-1,-1]]) {
+      const qx = x + ox, qy = y + oy;
+      if (isRoad(qx, qy) && isRoad(qx+1, qy) && isRoad(qx, qy+1) && isRoad(qx+1, qy+1)) return true;
+    }
+    return false;
+  };
+  const roadPaths = { minor: [], standard: [], major: [] };
+  const roadQuadCase = { minor: [], standard: [], major: [] };
+  const roadQuadFill = { minor: [], standard: [], major: [] };
+  const roadStyleMap = {
+    minor:    { caseCol: "#1f1b16", caseW: Math.max(2.6, cs * 0.16), fillCol: "#9c8563", fillW: Math.max(1.5, cs * 0.09), centerCol: null },
+    standard: { caseCol: "#241d15", caseW: Math.max(4.4, cs * 0.26), fillCol: "#c4a574", fillW: Math.max(2.6, cs * 0.16), centerCol: null },
+    major:    { caseCol: "#1c1712", caseW: Math.max(6.4, cs * 0.36), fillCol: "#dcc08e", fillW: Math.max(4.2, cs * 0.24), centerCol: "#fef3c7" }
+  };
+  for (let y = 0; y < g.height - 1; y++) {
+    for (let x = 0; x < g.width - 1; x++) {
+      if (isRoad(x, y) && isRoad(x+1, y) && isRoad(x, y+1) && isRoad(x+1, y+1)) {
+        const tier = roadTier(x, y);
+        const st = roadStyleMap[tier];
+        const x0 = pad + x * cs + cs / 2;
+        const y0 = pad + y * cs + cs / 2;
+        roadQuadCase[tier].push(`<rect x="${(x0 - st.caseW/2).toFixed(1)}" y="${(y0 - st.caseW/2).toFixed(1)}" width="${(cs + st.caseW).toFixed(1)}" height="${(cs + st.caseW).toFixed(1)}" rx="2" fill="${st.caseCol}"/>`);
+        roadQuadFill[tier].push(`<rect x="${(x0 - st.fillW/2).toFixed(1)}" y="${(y0 - st.fillW/2).toFixed(1)}" width="${(cs + st.fillW).toFixed(1)}" height="${(cs + st.fillW).toFixed(1)}" rx="1.5" fill="${st.fillCol}"/>`);
+      }
+    }
+  }
   for (let y = 0; y < g.height; y++) {
     for (let x = 0; x < g.width; x++) {
       if (!isRoad(x, y)) continue;
       const cx = pad + x * cs + cs / 2;
       const cy = pad + y * cs + cs / 2;
-      [[1,0],[0,1]].forEach(([dx, dy]) => {
-        if (isRoad(x + dx, y + dy)) {
-          const nx = pad + (x + dx) * cs + cs / 2;
-          const ny = pad + (y + dy) * cs + cs / 2;
-          svg += `<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="#c2a16b" stroke-width="${roadW}" stroke-linecap="round" opacity="0.72" pointer-events="none"/>`;
+      const dirs = connectedDirs(x, y, isRoad);
+      if (!dirs.length) continue;
+      const tier = roadTier(x, y);
+      if (!inRoadQuad(x, y)) {
+        roadPaths[tier].push(buildSmoothCellPath(cx, cy, cs, dirs));
+      } else {
+        [[1,0],[0,1]].forEach(([dx, dy]) => {
+          if (!isRoad(x + dx, y + dy)) return;
+          const sharesQuad = dx === 1
+            ? ((isRoad(x, y-1) && isRoad(x+1, y-1)) || (isRoad(x, y+1) && isRoad(x+1, y+1)))
+            : ((isRoad(x-1, y) && isRoad(x-1, y+1)) || (isRoad(x+1, y) && isRoad(x+1, y+1)));
+          if (!sharesQuad) {
+            roadPaths[tier].push(`M${cx.toFixed(1)},${cy.toFixed(1)} L${(cx + dx*cs).toFixed(1)},${(cy + dy*cs).toFixed(1)}`);
+          }
+        });
+        [[-1,0],[0,-1]].forEach(([dx, dy]) => {
+          if (isRoad(x + dx, y + dy) && !inRoadQuad(x + dx, y + dy)) {
+            roadPaths[tier].push(`M${cx.toFixed(1)},${cy.toFixed(1)} L${(cx + dx*cs*0.5).toFixed(1)},${(cy + dy*cs*0.5).toFixed(1)}`);
+          }
+        });
+      }
+    }
+  }
+  // Pass 1: all road casings in unified <g>, Pass 2: all road fills in unified <g> (zero banding!)
+  ["minor", "standard", "major"].forEach(tier => {
+    const st = roadStyleMap[tier];
+    if (roadQuadCase[tier].length || roadPaths[tier].length) {
+      svg += `<g opacity="0.88" pointer-events="none">`;
+      if (roadQuadCase[tier].length) svg += roadQuadCase[tier].join("");
+      if (roadPaths[tier].length) {
+        svg += `<path d="${roadPaths[tier].join(" ")}" fill="none" stroke="${st.caseCol}" stroke-width="${st.caseW.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+      svg += `</g>`;
+    }
+  });
+  ["minor", "standard", "major"].forEach(tier => {
+    const st = roadStyleMap[tier];
+    if (roadQuadFill[tier].length || roadPaths[tier].length) {
+      svg += `<g opacity="0.94" pointer-events="none">`;
+      if (roadQuadFill[tier].length) svg += roadQuadFill[tier].join("");
+      if (roadPaths[tier].length) {
+        svg += `<path d="${roadPaths[tier].join(" ")}" fill="none" stroke="${st.fillCol}" stroke-width="${st.fillW.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
+      svg += `</g>`;
+      if (st.centerCol && roadPaths[tier].length) {
+        svg += `<path d="${roadPaths[tier].join(" ")}" fill="none" stroke="${st.centerCol}" stroke-width="0.9" stroke-linecap="round" stroke-dasharray="3,4" opacity="0.42" pointer-events="none"/>`;
+      }
+    }
+  });
+
+  // Layer 4: Key Architectural Infrastructure (City Walls, Bridges, Gates, Wharves, Civic Glyphs!)
+  if (showInfra) {
+    // 4a. Continuous fortified masonry walls
+    const wallPaths = [];
+    for (let y = 0; y < g.height; y++) {
+      for (let x = 0; x < g.width; x++) {
+        if (!isWall(x, y)) continue;
+        const cx = pad + x * cs + cs / 2;
+        const cy = pad + y * cs + cs / 2;
+        [[1,0],[0,1]].forEach(([dx, dy]) => {
+          if (isWall(x + dx, y + dy)) {
+            wallPaths.push(`M${cx.toFixed(1)},${cy.toFixed(1)} L${(cx + dx*cs).toFixed(1)},${(cy + dy*cs).toFixed(1)}`);
+          }
+        });
+      }
+    }
+    if (wallPaths.length) {
+      const wd = wallPaths.join(" ");
+      svg += `<path d="${wd}" fill="none" stroke="#1e293b" stroke-width="${Math.max(5.5, cs * 0.34).toFixed(1)}" stroke-linecap="square" pointer-events="none"/>`;
+      svg += `<path d="${wd}" fill="none" stroke="#94a3b8" stroke-width="${Math.max(3.2, cs * 0.20).toFixed(1)}" stroke-linecap="square" pointer-events="none"/>`;
+      svg += `<path d="${wd}" fill="none" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="2,3" opacity="0.65" pointer-events="none"/>`;
+    }
+
+    // 4b. Bridges (merged per contiguous span so 2-wide bridges draw ONE clean wide deck!), Gates, Wharves, Civic Glyphs
+    const isBridgeCell = (bx, by) => {
+      const bc = cellMap[bx + "," + by];
+      return !!bc && hasAnyFeat(bc, ["stone_bridge", "bridge", "drawbridge", "aqueduct"]);
+    };
+    const bridgeVisited = new Set();
+    for (let y = 0; y < g.height; y++) {
+      for (let x = 0; x < g.width; x++) {
+        const c = cellMap[x + "," + y];
+        if (!c || !c.features || !c.features.length) continue;
+        const fs = featSet(c);
+        const px = pad + x * cs, py = pad + y * cs;
+        const cx = px + cs / 2, cy = py + cs / 2;
+
+        // Bridges: flood-fill contiguous bridge cells into ONE unified wide deck with outer stone/timber railings!
+        if ((fs.has("stone_bridge") || fs.has("bridge") || fs.has("drawbridge") || fs.has("aqueduct")) && !bridgeVisited.has(x + "," + y)) {
+          const stack = [[x, y]];
+          let minX = x, maxX = x, minY = y, maxY = y;
+          let isStone = fs.has("stone_bridge") || fs.has("aqueduct");
+          while (stack.length) {
+            const [bx, by] = stack.pop();
+            const bk = bx + "," + by;
+            if (bridgeVisited.has(bk) || !isBridgeCell(bx, by)) continue;
+            bridgeVisited.add(bk);
+            if (bx < minX) minX = bx;
+            if (bx > maxX) maxX = bx;
+            if (by < minY) minY = by;
+            if (by > maxY) maxY = by;
+            const bc = cellMap[bk];
+            if (hasAnyFeat(bc, ["stone_bridge", "aqueduct"])) isStone = true;
+            [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dx, dy]) => stack.push([bx + dx, by + dy]));
+          }
+          const spanCols = maxX - minX + 1;
+          const spanRows = maxY - minY + 1;
+          const roadVert = isRoad(minX, minY - 1) || isRoad(minX, maxY + 1) || isRoad(maxX, minY - 1) || isRoad(maxX, maxY + 1);
+          const roadHoriz = isRoad(minX - 1, minY) || isRoad(maxX + 1, minY) || isRoad(minX - 1, maxY) || isRoad(maxX + 1, maxY);
+          const isNS = roadVert && !roadHoriz ? true : (roadHoriz && !roadVert ? false : (spanRows >= spanCols));
+          const deckCol = isStone ? "#e2e8f0" : "#c89666";
+          const railCol = isStone ? "#475569" : "#6b4423";
+          const bx0 = pad + minX * cs + (isNS ? cs * 0.14 : -2);
+          const by0 = pad + minY * cs + (isNS ? -2 : cs * 0.14);
+          const bw = spanCols * cs - (isNS ? cs * 0.28 : -4);
+          const bh = spanRows * cs - (isNS ? -4 : cs * 0.28);
+          svg += `<g pointer-events="none">`;
+          svg += `<rect x="${(bx0+1.5).toFixed(1)}" y="${(by0+1.5).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="#090d14" opacity="0.45"/>`;
+          svg += `<rect x="${bx0.toFixed(1)}" y="${by0.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5" fill="${deckCol}" stroke="${railCol}" stroke-width="2"/>`;
+          if (isNS) {
+            svg += `<line x1="${(bx0+2).toFixed(1)}" y1="${by0.toFixed(1)}" x2="${(bx0+2).toFixed(1)}" y2="${(by0+bh).toFixed(1)}" stroke="#f8fafc" stroke-width="1.3" opacity="0.85"/>`;
+            svg += `<line x1="${(bx0+bw-2).toFixed(1)}" y1="${by0.toFixed(1)}" x2="${(bx0+bw-2).toFixed(1)}" y2="${(by0+bh).toFixed(1)}" stroke="#f8fafc" stroke-width="1.3" opacity="0.85"/>`;
+            for (let pyPlank = by0 + 6; pyPlank < by0 + bh - 4; pyPlank += 6) {
+              svg += `<line x1="${(bx0+3).toFixed(1)}" y1="${pyPlank.toFixed(1)}" x2="${(bx0+bw-3).toFixed(1)}" y2="${pyPlank.toFixed(1)}" stroke="${railCol}" stroke-width="0.7" opacity="0.35"/>`;
+            }
+          } else {
+            svg += `<line x1="${bx0.toFixed(1)}" y1="${(by0+2).toFixed(1)}" x2="${(bx0+bw).toFixed(1)}" y2="${(by0+2).toFixed(1)}" stroke="#f8fafc" stroke-width="1.3" opacity="0.85"/>`;
+            svg += `<line x1="${bx0.toFixed(1)}" y1="${(by0+bh-2).toFixed(1)}" x2="${(bx0+bw).toFixed(1)}" y2="${(by0+bh-2).toFixed(1)}" stroke="#f8fafc" stroke-width="1.3" opacity="0.85"/>`;
+            for (let pxPlank = bx0 + 6; pxPlank < bx0 + bw - 4; pxPlank += 6) {
+              svg += `<line x1="${pxPlank.toFixed(1)}" y1="${(by0+3).toFixed(1)}" x2="${pxPlank.toFixed(1)}" y2="${(by0+bh-3).toFixed(1)}" stroke="${railCol}" stroke-width="0.7" opacity="0.35"/>`;
+            }
+          }
+          svg += `</g>`;
+        } else if (fs.has("ferry") || fs.has("ford")) {
+          svg += `<circle cx="${cx}" cy="${cy}" r="${(cs*0.24).toFixed(1)}" fill="none" stroke="#fde68a" stroke-width="1.4" stroke-dasharray="2.5,2" pointer-events="none"/>`;
         }
-      });
+
+        // City Gates & Water Gates
+        if (fs.has("gate") || fs.has("water_gate")) {
+          const isWG = fs.has("water_gate");
+          const gCol = isWG ? "#38bdf8" : "#f59e0b";
+          const s = Math.max(4.5, cs * 0.28);
+          svg += `<rect x="${(cx-s).toFixed(1)}" y="${(cy-s*0.85).toFixed(1)}" width="${(s*2).toFixed(1)}" height="${(s*1.7).toFixed(1)}" rx="2" fill="#1e293b" stroke="${gCol}" stroke-width="1.6" pointer-events="none"/>`;
+          svg += `<rect x="${(cx-s*0.42).toFixed(1)}" y="${(cy-s*0.45).toFixed(1)}" width="${(s*0.84).toFixed(1)}" height="${(s*0.9).toFixed(1)}" fill="${gCol}" opacity="0.85" pointer-events="none"/>`;
+        }
+
+        // Corner Watchtower / Bastion
+        if (fs.has("watchtower") || fs.has("bastion")) {
+          const s = Math.max(3.8, cs * 0.22);
+          svg += `<rect x="${(cx-s).toFixed(1)}" y="${(cy-s).toFixed(1)}" width="${(s*2).toFixed(1)}" height="${(s*2).toFixed(1)}" fill="#cbd5e1" stroke="#0f172a" stroke-width="1.3" pointer-events="none"/>`;
+        }
+
+        // Wharves & Docks (timber jetty fingers pointing toward adjacent water!)
+        if (fs.has("wharf") || fs.has("dock") || fs.has("pier")) {
+          let wdx = 0, wdy = 1;
+          for (const [dx, dy] of [[0,1],[0,-1],[1,0],[-1,0]]) {
+            if (isWater(x + dx, y + dy)) { wdx = dx; wdy = dy; break; }
+          }
+          const x2 = cx + wdx * cs * 0.44, y2 = cy + wdy * cs * 0.44;
+          svg += `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#d97706" stroke-width="${Math.max(2.5, cs*0.16).toFixed(1)}" stroke-linecap="butt" pointer-events="none"/>`;
+          svg += `<rect x="${(cx-cs*0.24).toFixed(1)}" y="${(cy-cs*0.20).toFixed(1)}" width="${(cs*0.48).toFixed(1)}" height="${(cs*0.40).toFixed(1)}" fill="#92400e" stroke="#fde68a" stroke-width="0.9" opacity="0.9" pointer-events="none"/>`;
+        }
+
+        // Civic / Commercial / Garden / Warehouse subtle icons
+        if (fs.has("yamen") || fs.has("palace")) {
+          const r = cs * 0.28;
+          svg += `<path d="M${cx-r},${cy+r*0.5} L${cx-r},${cy-r*0.2} L${cx},${cy-r*0.85} L${cx+r},${cy-r*0.2} L${cx+r},${cy+r*0.5} Z" fill="#dc2626" stroke="#fde68a" stroke-width="1.1" opacity="0.9" pointer-events="none"/>`;
+        } else if (fs.has("market") || fs.has("plaza")) {
+          svg += `<rect x="${(px+cs*0.2).toFixed(1)}" y="${(py+cs*0.2).toFixed(1)}" width="${(cs*0.6).toFixed(1)}" height="${(cs*0.6).toFixed(1)}" rx="2" fill="none" stroke="#fbbf24" stroke-width="1.1" stroke-dasharray="2,2" opacity="0.72" pointer-events="none"/>`;
+        } else if (fs.has("warehouse")) {
+          svg += `<rect x="${(px+cs*0.22).toFixed(1)}" y="${(py+cs*0.28).toFixed(1)}" width="${(cs*0.56).toFixed(1)}" height="${(cs*0.44).toFixed(1)}" fill="#78716c" stroke="#d6d3d1" stroke-width="0.9" opacity="0.82" pointer-events="none"/>`;
+        } else if (fs.has("temple") || fs.has("shrine") || fs.has("academy")) {
+          const r = cs * 0.24;
+          svg += `<polygon points="${cx},${cy-r} ${cx+r},${cy+r*0.7} ${cx-r},${cy+r*0.7}" fill="#a78bfa" stroke="#f8fafc" stroke-width="0.9" opacity="0.88" pointer-events="none"/>`;
+        }
+      }
     }
   }
 
-  // Layer 4: TravelRoute trade-network overlay (optional toggle)
+  // Layer 5: TravelRoute trade-network overlay
   if (showRoutes) {
     routes.forEach(r => {
       const x1 = pad + r.x1 * cs + cs / 2;
@@ -5572,55 +6959,161 @@ function renderAtlasGrid() {
     });
   }
 
-  // Layer 5: Selected cell highlight + Faction territory border + Place/Landmark markers
+  // Layer 6: Selected cell highlight, faction borders, Place & Landmark markers (deduplicated per place_id!)
   const labelQueue = [];
+  const waterLabelBuckets = {};
+  const placeCellCounts = {};
+  const placeHasLabeledAnchor = {};
+  cells.forEach(c => {
+    if (c.place_id) {
+      placeCellCounts[c.place_id] = (placeCellCounts[c.place_id] || 0) + 1;
+      if (c.label || c.landmark_name) placeHasLabeledAnchor[c.place_id] = true;
+    }
+  });
+  const drawnPlaceFallback = new Set();
   for (let y = 0; y < g.height; y++) {
     for (let x = 0; x < g.width; x++) {
       const c = cellMap[x + "," + y];
-      const px = pad + x * cs;
-      const py = pad + y * cs;
-      const cx = px + cs / 2;
-      const cy = py + cs / 2;
+      const px = pad + x * cs, py = pad + y * cs;
+      const cx = px + cs / 2, cy = py + cs / 2;
       const isSel = STATE.selectedCell && STATE.selectedCell.gridId === g.id && STATE.selectedCell.x === x && STATE.selectedCell.y === y;
       if (isSel) {
         svg += `<rect x="${px+1}" y="${py+1}" width="${cs-2}" height="${cs-2}" fill="none" stroke="#f59e0b" stroke-width="2.6" rx="2" pointer-events="none"/>`;
       } else if (c && c.faction_control) {
-        svg += `<rect x="${px+1}" y="${py+1}" width="${cs-2}" height="${cs-2}" fill="none" stroke="#a78bfa" stroke-width="1.3" opacity="0.7" pointer-events="none"/>`;
+        svg += `<rect x="${px+1}" y="${py+1}" width="${cs-2}" height="${cs-2}" fill="none" stroke="#a78bfa" stroke-width="1.2" opacity="0.55" pointer-events="none"/>`;
       }
-      if (c && c.place_id) {
-        const mr = Math.max(5.5, cs * 0.24);
-        svg += `<circle cx="${cx}" cy="${cy}" r="${mr}" fill="#f59e0b" stroke="#0c0f16" stroke-width="1.8" pointer-events="none"/>`;
-        labelQueue.push({ x: cx, y: cy + mr + 10, text: c.label || c.place_id, kind: "place" });
-      } else if (c && (c.landmark_name || c.label)) {
-        const mr = Math.max(4.5, cs * 0.2);
-        svg += `<polygon points="${cx},${cy-mr} ${cx+mr},${cy} ${cx},${cy+mr} ${cx-mr},${cy}" fill="#38bdf8" stroke="#0c0f16" stroke-width="1.4" pointer-events="none"/>`;
-        labelQueue.push({ x: cx, y: cy + mr + 10, text: c.label || c.landmark_name, kind: "landmark" });
+      if (!c) continue;
+      const isMultiCellPlace = c.place_id && placeCellCounts[c.place_id] > 1;
+      if (c.place_id && (!isMultiCellPlace || c.label || c.landmark_name || (!placeHasLabeledAnchor[c.place_id] && !drawnPlaceFallback.has(c.place_id)))) {
+        if (!c.label && !c.landmark_name) drawnPlaceFallback.add(c.place_id);
+        const isBuildingLabel = g.scale_kind === "tactical" && isMultiCellPlace;
+        if (isBuildingLabel) {
+          // On tactical compound maps, use a subtle diamond/dot so plot squares stay readable instead of giant orange pins!
+          const mr = Math.max(3.2, cs * 0.13);
+          svg += `<circle cx="${cx}" cy="${cy}" r="${mr}" fill="#f59e0b" stroke="#0c0f16" stroke-width="1.2" pointer-events="none"/>`;
+          labelQueue.push({ x: cx, y: cy + mr + 9, text: c.label || c.landmark_name, kind: "landmark", priority: 2 });
+        } else {
+          const mr = Math.max(5.0, cs * 0.22);
+          svg += `<circle cx="${cx}" cy="${cy}" r="${mr}" fill="#f59e0b" stroke="#0c0f16" stroke-width="1.8" pointer-events="none"/>`;
+          labelQueue.push({ x: cx, y: cy + mr + 10, text: c.label || c.place_id, kind: "place", priority: 3 });
+        }
+      } else if (!c.place_id && (c.landmark_name || c.label)) {
+        const txt = c.label || c.landmark_name;
+        const isPureWaterLabel = isWater(x, y) && !hasAnyFeat(c, ["bridge", "stone_bridge", "drawbridge", "water_gate", "wharf", "dock", "ferry", "ford"]);
+        if (isPureWaterLabel) {
+          // Group repeated waterway names so we draw ONE elegant italic water label instead of 60 pills!
+          const key = txt.trim().toLowerCase();
+          if (!waterLabelBuckets[key]) waterLabelBuckets[key] = { text: txt, sx: 0, sy: 0, n: 0 };
+          waterLabelBuckets[key].sx += cx;
+          waterLabelBuckets[key].sy += cy;
+          waterLabelBuckets[key].n += 1;
+        } else {
+          const isBridgeOrGate = hasAnyFeat(c, ["bridge", "stone_bridge", "gate", "water_gate"]);
+          if (!isBridgeOrGate) {
+            const mr = Math.max(3.2, cs * 0.15);
+            svg += `<polygon points="${cx},${cy-mr} ${cx+mr},${cy} ${cx},${cy+mr} ${cx-mr},${cy}" fill="#38bdf8" stroke="#0c0f16" stroke-width="1.2" pointer-events="none"/>`;
+          }
+          labelQueue.push({ x: cx, y: cy + Math.max(10, cs * 0.42), text: txt, kind: isBridgeOrGate ? "infra" : "landmark", priority: isBridgeOrGate ? 1 : 2 });
+        }
       }
     }
   }
 
-  // Layer 6: Live Character & Traveling Prominent NPC pins
-  pins.forEach((p, i) => {
-    const offX = ((i % 3) - 1) * 7;
-    const offY = (Math.floor(i / 3) % 2) * -8 - 8;
-    const cx = pad + p.x * cs + cs / 2 + offX;
-    const cy = pad + p.y * cs + cs / 2 + offY;
-    const col = p.kind === "pc" ? "#34d399" : (p.status === "in_transit" ? "#fbbf24" : "#c084fc");
-    if (p.kind === "pc") {
-      svg += `<circle cx="${cx}" cy="${cy}" r="8.5" fill="none" stroke="#34d399" stroke-width="1.5" opacity="0.75" pointer-events="none"/>`;
-    }
-    svg += `<circle cx="${cx}" cy="${cy}" r="5" fill="${col}" stroke="#0c0f16" stroke-width="1.4" style="cursor:pointer;" onclick="onAtlasCellClick(${p.x},${p.y})"><title>${esc(p.name)} (${esc(p.status)}${p.eta ? " • ETA " + esc(p.eta) : ""})</title></circle>`;
+  // Watercourse italic watermarks (1 per waterway name)
+  Object.values(waterLabelBuckets).forEach(b => {
+    const wx = b.sx / b.n, wy = b.sy / b.n;
+    svg += `<text x="${wx.toFixed(1)}" y="${wy.toFixed(1)}" text-anchor="middle" fill="#bae6fd" stroke="#090d14" stroke-width="3" paint-order="stroke" font-size="10.5" font-style="italic" font-weight="700" opacity="0.88" pointer-events="none">${esc(b.text)}</text>`;
   });
 
-  // Layer 7: Crisp pill labels on top so text is never obscured by terrain tiles!
+  // District watermark labels when District Overlay is active
+  if (overlayMode === "__districts__") {
+    Object.entries(districtStats).forEach(([dName, st]) => {
+      const dx = pad + (st.sx / st.n) * cs + cs / 2;
+      const dy = pad + (st.sy / st.n) * cs + cs / 2;
+      svg += `<text x="${dx.toFixed(1)}" y="${dy.toFixed(1)}" text-anchor="middle" fill="${districtColors[dName]}" stroke="#090d14" stroke-width="3.4" paint-order="stroke" font-size="11.5" font-weight="800" opacity="0.95" pointer-events="none">${esc(dName)}</text>`;
+    });
+  }
+
+  // Layer 7: Live Character, Wandering/Roaming & Traveling Prominent NPC pins (grouped per cell so solo pins center cleanly!)
+  const pinBuckets = {};
+  pins.forEach(p => {
+    const key = Math.round(p.x) + "," + Math.round(p.y);
+    if (!pinBuckets[key]) pinBuckets[key] = [];
+    pinBuckets[key].push(p);
+  });
+  const pinInitials = (name) => {
+    const clean = String(name || "?").replace(/\([^)]*\)/g, "").replace(/^(Doctor|Dr\.|Elder|Master|Capt\.|Captain|Steward|Mistress|Hallmaster|Clerk|Examiner|Innkeeper)\s+/i, "").trim();
+    const parts = clean.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return clean.slice(0, 2).toUpperCase() || "?";
+  };
+  Object.values(pinBuckets).forEach(group => {
+    const n = group.length;
+    group.forEach((p, idx) => {
+      let offX = 0, offY = 0;
+      if (n > 1) {
+        const angle = (idx / n) * Math.PI * 2 - Math.PI / 2;
+        const rad = n <= 3 ? 6.5 : 8.5;
+        offX = Math.cos(angle) * rad;
+        offY = Math.sin(angle) * rad;
+      }
+      const cx = pad + p.x * cs + cs / 2 + offX;
+      const cy = pad + p.y * cs + cs / 2 + offY;
+      const col = p.kind === "pc"
+        ? "#10b981"
+        : (p.status === "in_transit"
+            ? "#f59e0b"
+            : (p.status === "roaming_wild"
+                ? "#0ea5e9"
+                : (p.status === "visiting" ? "#d946ef" : "#9333ea")));
+      const ringCol = p.kind === "pc" ? "#34d399" : "#e9d5ff";
+      if (p.kind === "pc") {
+        svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9.5" fill="none" stroke="#34d399" stroke-width="1.6" opacity="0.9" pointer-events="none"/>`;
+      } else if (p.status === "roaming_wild" || p.status === "in_transit") {
+        svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="8.8" fill="none" stroke="${col}" stroke-width="1.3" stroke-dasharray="2.5,2" opacity="0.85" pointer-events="none"/>`;
+      }
+      const tipParts = [p.name, p.cell_label || "", p.status || "present"].filter(Boolean);
+      if (p.covert) tipParts.push("covert");
+      if (p.purpose) tipParts.push(p.purpose);
+      if (p.eta) tipParts.push("ETA " + p.eta);
+      if (p.excursion_note) tipParts.push(p.excursion_note);
+      const rPin = p.kind === "pc" ? 7 : 6.2;
+      svg += `<g style="cursor:pointer;" onclick="onAtlasCellClick(${Math.round(p.x)},${Math.round(p.y)})"><title>${esc(tipParts.join(" • "))}</title>`;
+      svg += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rPin}" fill="${col}" stroke="${ringCol}" stroke-width="1.3"/>`;
+      svg += `<text x="${cx.toFixed(1)}" y="${(cy + 2.6).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="7.2" font-weight="800" pointer-events="none">${esc(pinInitials(p.name))}</text>`;
+      svg += `</g>`;
+    });
+  });
+
+  // Layer 8: Crisp de-cluttered pill labels with simple collision nudging (Places > Landmarks > Infra)
+  labelQueue.sort((a, b) => b.priority - a.priority);
+  const placedBoxes = [];
+  const seenLabels = new Set();
+  const overlaps = (b1, b2) => !(b1.x2 < b2.x1 || b1.x1 > b2.x2 || b1.y2 < b2.y1 || b1.y1 > b2.y2);
   labelQueue.forEach(item => {
-    const lbl = String(item.text || "").slice(0, 22);
-    const estW = Math.max(36, lbl.length * 5.8 + 10);
+    const normKey = String(item.text || "").trim().toLowerCase();
+    if (!normKey || seenLabels.has(normKey)) return;
+    seenLabels.add(normKey);
+    const lbl = String(item.text || "").slice(0, 26);
+    const estW = Math.max(38, lbl.length * 5.6 + 10);
     const lx = Math.max(pad + estW/2, Math.min(svgW - pad - estW/2, item.x));
-    const ly = Math.min(svgH - 16, item.y);
-    const borderCol = item.kind === "place" ? "#f59e0b" : "#38bdf8";
-    svg += `<rect x="${lx - estW/2}" y="${ly - 10}" width="${estW}" height="14" rx="4" fill="#090d14" fill-opacity="0.86" stroke="${borderCol}" stroke-width="0.8" pointer-events="none"/>`;
-    svg += `<text x="${lx}" y="${ly}" text-anchor="middle" fill="#f8fafc" font-size="9.5" font-weight="600" pointer-events="none">${esc(lbl)}</text>`;
+    let ly = Math.min(svgH - 16, item.y);
+    let box = { x1: lx - estW/2 - 2, y1: ly - 11, x2: lx + estW/2 + 2, y2: ly + 4 };
+    if (placedBoxes.some(pb => overlaps(box, pb))) {
+      // Try above marker instead of below
+      const altY = Math.max(26, item.y - 24);
+      const altBox = { x1: lx - estW/2 - 2, y1: altY - 11, x2: lx + estW/2 + 2, y2: altY + 4 };
+      if (!placedBoxes.some(pb => overlaps(altBox, pb))) {
+        ly = altY; box = altBox;
+      } else if (item.priority < 3) {
+        return; // keep map legible instead of stacking overlapping minor pills
+      }
+    }
+    placedBoxes.push(box);
+    const borderCol = item.kind === "place" ? "#f59e0b" : (item.kind === "infra" ? "#94a3b8" : "#38bdf8");
+    const textCol = item.kind === "infra" ? "#e2e8f0" : "#f8fafc";
+    svg += `<rect x="${(lx - estW/2).toFixed(1)}" y="${(ly - 10).toFixed(1)}" width="${estW.toFixed(1)}" height="14" rx="4" fill="#090d14" fill-opacity="0.88" stroke="${borderCol}" stroke-width="0.9" pointer-events="none"/>`;
+    svg += `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" fill="${textCol}" font-size="9.5" font-weight="600" pointer-events="none">${esc(lbl)}</text>`;
   });
 
   svg += `</svg>`;
@@ -5648,6 +7141,9 @@ async function onAtlasCellClick(x, y) {
       elevation: existing.elevation,
       passable: existing.passable,
       hazards: existing.hazards,
+      features: existing.features || [],
+      district: existing.district || "",
+      saturation: existing.saturation || {},
       notes: existing.notes,
       gm_notes: existing.gm_notes
     } : {});
@@ -5679,7 +7175,7 @@ async function renderCellInspector(x, y) {
   const g = snap.grid;
   const c = (snap.cells || []).find(item => item.x === x && item.y === y) || {
     x, y, terrain: g.default_terrain, elevation: 0, label: "", place_id: "", landmark_name: "",
-    faction_control: "", fog_status: "unexplored", passable: true, hazards: [], notes: "", gm_notes: ""
+    faction_control: "", fog_status: "unexplored", passable: true, hazards: [], features: [], district: "", saturation: {}, notes: "", gm_notes: ""
   };
   const places = STATE.atlasOverview?.places || [];
   const factions = STATE.atlasOverview?.factions || [];
@@ -5687,7 +7183,7 @@ async function renderCellInspector(x, y) {
   const linkedPlace = c.place_id ? places.find(p => p.id === c.place_id) : null;
   const linkedFac = c.faction_control ? factions.find(f => f.id === c.faction_control) : null;
   const childGrid = c.place_id ? allGrids.find(gr => gr.parent_place_id === c.place_id && gr.id !== g.id) : null;
-  const cellPins = (snap.character_pins || []).filter(p => p.x === x && p.y === y);
+  const cellPins = (snap.character_pins || []).filter(p => Math.round(p.x) === x && Math.round(p.y) === y);
 
   const titleText = c.label || c.landmark_name || (linkedPlace ? linkedPlace.name : `(${x}, ${y}) ${c.terrain}`);
   const fogCol = c.fog_status === "charted" ? "#34d399" : (c.fog_status === "surveyed" ? "#38bdf8" : (c.fog_status === "glimpsed" ? "#fbbf24" : "#94a3b8"));
@@ -5712,11 +7208,28 @@ async function renderCellInspector(x, y) {
       </div>
       <div class="row" style="flex-wrap:wrap; gap:6px; margin-top:8px;">
         <span class="pill" style="background:${tCol}; color:#f8fafc; border-color:rgba(255,255,255,0.2);">${esc(c.terrain)}</span>
+        ${c.district ? `<span class="pill" style="border-color:#a78bfa; color:#ddd6fe;">⬡ ${esc(c.district)}</span>` : ""}
         <span class="pill">Elev: ${c.elevation ?? 0} m</span>
         <span class="pill">${c.passable !== false ? "Passable" : "Impassable"}</span>
         ${linkedFac ? `<span class="pill" style="border-color:#a78bfa; color:#ddd6fe;">⚑ ${esc(linkedFac.name)}</span>` : ""}
       </div>
+      ${(c.features && c.features.length) ? `<div class="row" style="flex-wrap:wrap; gap:5px; margin-top:6px;">${c.features.map(f => `<span class="pill" style="border-color:#fbbf24; color:#fde68a; font-size:10.5px;">⚙ ${esc(f.replace(/_/g, " "))}</span>`).join("")}</div>` : ""}
     </div>
+
+    ${(c.saturation && Object.keys(c.saturation).length) ? `
+      <div style="background:rgba(15,23,42,0.55); border:1px solid var(--border); border-radius:6px; padding:8px; margin-bottom:10px; font-size:11.5px;">
+        <div class="muted" style="font-weight:600; margin-bottom:5px;">Spatial Saturation Metrics (0–100)</div>
+        ${Object.entries(c.saturation).map(([k, v]) => `
+          <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+            <span style="width:92px; color:#cbd5e1; text-transform:capitalize;">${esc(k.replace(/_/g, " "))}</span>
+            <div style="flex:1; height:7px; background:#0f172a; border-radius:4px; overflow:hidden; border:1px solid rgba(255,255,255,0.08);">
+              <div style="width:${Math.max(0, Math.min(100, v))}%; height:100%; background:${saturationColor(k, Math.max(45, v))};"></div>
+            </div>
+            <span class="mono" style="width:26px; text-align:right; color:#f8fafc;">${v}</span>
+          </div>
+        `).join("")}
+      </div>
+    ` : ""}
 
     ${linkedPlace ? `
       <div style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.35); border-radius:6px; padding:9px; margin-bottom:10px; font-size:12px;">
@@ -5731,9 +7244,15 @@ async function renderCellInspector(x, y) {
 
     ${cellPins.length ? `
       <div style="margin-bottom:10px; font-size:12px;">
-        <div class="muted" style="font-weight:600; margin-bottom:4px;">Present Here (${cellPins.length})</div>
+        <div class="muted" style="font-weight:600; margin-bottom:4px;">Characters Currently Present (${cellPins.length})</div>
         <div class="row" style="flex-wrap:wrap; gap:5px;">
-          ${cellPins.map(p => `<span class="pill" style="border-color:${p.kind==="pc"?"#34d399":"#c084fc"};">${esc(p.name)}${p.status==="in_transit"?" (En Route)":""}</span>`).join("")}
+          ${cellPins.map(p => {
+            const pCol = p.kind === "pc" ? "#34d399" : (p.status === "roaming_wild" ? "#38bdf8" : (p.status === "in_transit" ? "#fbbf24" : (p.status === "visiting" ? "#e879f9" : "#c084fc")));
+            const tag = p.status === "in_transit" ? "En Route" : (p.status === "roaming_wild" ? "Roaming Wild" : (p.status === "visiting" ? "Visiting" : ""));
+            const extra = [tag, p.covert ? "🔒" : "", p.purpose || ""].filter(Boolean).join(" • ");
+            const title = [p.name, p.status, p.excursion_note, p.sub_location ? ("at " + p.sub_location) : "", p.eta ? ("ETA " + p.eta) : ""].filter(Boolean).join(" — ");
+            return `<a class="pill" style="border-color:${pCol}; cursor:pointer; text-decoration:none;" title="${esc(title)}" onclick="if(typeof jumpToChar==='function')jumpToChar('${esc(p.character_id)}')">${esc(p.name)}${extra ? ` <span class="muted">(${esc(extra)})</span>` : ""}</a>`;
+          }).join("")}
         </div>
       </div>
     ` : ""}
@@ -5784,6 +7303,9 @@ async function renderCellInspector(x, y) {
           <label style="width:75px;">Elev.<input id="ac_elev" type="number" value="${c.elevation ?? 0}" style="width:100%;" /></label>
           <label style="width:88px;">Passable<select id="ac_pass" style="width:100%;"><option value="true" ${c.passable!==false?"selected":""}>Yes</option><option value="false" ${c.passable===false?"selected":""}>No</option></select></label>
         </div>
+        <label>District / Ward<input id="ac_district" value="${esc(c.district || "")}" placeholder="e.g. Dragon Bridge Commercial Ward" style="width:100%;" /></label>
+        <label>Infrastructure Features (comma-separated)<input id="ac_features" value="${esc((c.features || []).join(", "))}" placeholder="stone_bridge, avenue, gate, city_wall, wharf..." style="width:100%;" /></label>
+        <label>Saturation (key:0-100 pairs)<input id="ac_sat" value="${esc(Object.entries(c.saturation || {}).map(([k,v]) => k+":"+v).join(", "))}" placeholder="prosperity:85, density:90, security:75, spiritual_qi:40" style="width:100%;" /></label>
         <label>Hazards (comma-separated)<input id="ac_haz" value="${esc((c.hazards || []).join(", "))}" placeholder="Miasma, Ambush..." style="width:100%;" /></label>
         <label>Public Notes<textarea id="ac_notes" rows="3" style="width:100%;">${esc(c.notes || "")}</textarea></label>
         <label>GM Secret Notes<textarea id="ac_gm" rows="2" style="width:100%;">${esc(c.gm_notes || "")}</textarea></label>
@@ -5819,6 +7341,9 @@ async function saveAtlasCell(x, y) {
       fog_status: document.getElementById("ac_fog").value,
       elevation: Number(document.getElementById("ac_elev").value) || 0,
       passable: document.getElementById("ac_pass").value === "true",
+      district: (document.getElementById("ac_district")?.value || "").trim(),
+      features: (document.getElementById("ac_features")?.value || "").split(",").map(s => s.trim()).filter(Boolean),
+      saturation: Object.fromEntries((document.getElementById("ac_sat")?.value || "").split(",").map(p => p.split(":").map(x => x.trim())).filter(a => a.length === 2 && a[0] && !isNaN(Number(a[1]))).map(([k, v]) => [k, Math.max(0, Math.min(100, Math.round(Number(v))))])),
       hazards: document.getElementById("ac_haz").value.split(",").map(s => s.trim()).filter(Boolean),
       notes: document.getElementById("ac_notes").value.trim(),
       gm_notes: document.getElementById("ac_gm").value.trim(),

@@ -1513,6 +1513,9 @@ fn execute_tool_with_policy_inner(
                     fog_status,
                     passable: true,
                     hazards: Vec::new(),
+                    features: Vec::new(),
+                    district: String::new(),
+                    saturation: std::collections::BTreeMap::new(),
                     notes: String::new(),
                     gm_notes: String::new(),
                     updated_at_world_time: String::new(),
@@ -2720,6 +2723,10 @@ fn execute_tool_with_policy_inner(
             Ok(json!({ "event_seq": ev.seq, "summary": ev.summary }))
         }
 
+        "adjust_bond" => engine.adjust_bond(&args),
+
+        "adjust_character_emotion" => engine.adjust_character_emotion(&args),
+
         "manage_clock" => {
             let action = req_str(&args, "action")?;
             match action.to_lowercase().as_str() {
@@ -2767,8 +2774,26 @@ fn execute_tool_with_policy_inner(
                     let (c, ev) = update_clock_fields(engine, req)?;
                     Ok(json!({ "event_seq": ev.seq, "summary": ev.summary, "clock": c }))
                 }
+                "delete" | "remove" => {
+                    let cid = opt_str(&args, "clock_id")
+                        .or_else(|| opt_str(&args, "id"))
+                        .ok_or_else(|| anyhow!("Missing 'clock_id' (or 'id') for clock deletion"))?;
+                    let reason = opt_str(&args, "reason")
+                        .unwrap_or_else(|| "Clock deleted via manage_clock".to_string());
+                    let res = delete_entity(
+                        engine,
+                        DeleteEntityRequest {
+                            register: "clock".to_string(),
+                            entity_id: cid,
+                            remove_backing_file: false,
+                            cleanup_relations: true,
+                            reason,
+                        },
+                    )?;
+                    Ok(serde_json::to_value(res)?)
+                }
                 other => Err(anyhow!(
-                    "Unknown clock action '{other}'; expected 'create', 'tick', 'update', or 'list'"
+                    "Unknown clock action '{other}'; expected 'create', 'tick', 'update', 'delete', or 'list'"
                 )),
             }
         }
@@ -3665,7 +3690,17 @@ fn execute_tool_with_policy_inner(
                         .get("include_gm_secrets")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(true);
-                    engine.get_map_grid_snapshot(&gid, center, radius, include_gm)
+                    let compact_if_large = args
+                        .get("compact")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    engine.get_map_grid_snapshot_ex(
+                        &gid,
+                        center,
+                        radius,
+                        include_gm,
+                        compact_if_large,
+                    )
                 }
                 "set_cell" => {
                     let gid = req_str(&args, "grid_id").or_else(|_| req_str(&args, "id"))?;
@@ -5292,11 +5327,11 @@ fn legacy_base_tool_definitions() -> Vec<Value> {
         },
         {
             "name": "manage_clock",
-            "description": "Create, tick, or list Progress Clocks (quests, threats, faction schemes, rituals, travel legs, training arcs).",
+            "description": "Create, tick, update, delete, or list Progress Clocks (quests, threats, faction schemes, rituals, travel legs, training arcs).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["create", "tick", "update", "list"] },
+                    "action": { "type": "string", "enum": ["create", "tick", "update", "delete", "list"] },
                     "clock_id": { "type": "string" },
                     "name": { "type": "string" },
                     "kind": { "type": "string", "description": "quest, threat, faction, ritual, travel, training" },
@@ -7040,6 +7075,25 @@ fn opt_i64_vec(args: &Value, key: &str) -> Vec<i64> {
 }
 
 fn parse_map_cell(grid_id: &str, x: i32, y: i32, obj: &Value) -> crate::world_sim::MapGridCell {
+    let features: Vec<String> = opt_str_vec(obj, "features")
+        .into_iter()
+        .map(|s| s.trim().to_ascii_lowercase().replace(' ', "_"))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut saturation = std::collections::BTreeMap::new();
+    if let Some(map_obj) = obj.get("saturation").and_then(|v| v.as_object()) {
+        for (k, v) in map_obj {
+            let nk = k.trim().to_ascii_lowercase().replace(' ', "_");
+            if nk.is_empty() {
+                continue;
+            }
+            if let Some(n) = v.as_u64() {
+                saturation.insert(nk, n.min(100) as u8);
+            } else if let Some(f) = v.as_f64() {
+                saturation.insert(nk, f.round().clamp(0.0, 100.0) as u8);
+            }
+        }
+    }
     crate::world_sim::MapGridCell {
         grid_id: grid_id.to_string(),
         x,
@@ -7053,6 +7107,9 @@ fn parse_map_cell(grid_id: &str, x: i32, y: i32, obj: &Value) -> crate::world_si
         fog_status: opt_str(obj, "fog_status").unwrap_or_else(|| "charted".to_string()),
         passable: obj.get("passable").and_then(|v| v.as_bool()).unwrap_or(true),
         hazards: opt_str_vec(obj, "hazards"),
+        features,
+        district: opt_str(obj, "district").unwrap_or_default(),
+        saturation,
         notes: opt_str(obj, "notes").unwrap_or_default(),
         gm_notes: opt_str(obj, "gm_notes").unwrap_or_default(),
         updated_at_world_time: String::new(),
@@ -7132,8 +7189,102 @@ fn execute_manage_signals(engine: &CampaignEngine, args: Value) -> Result<Value>
             let saved = engine.emit_signal(sig)?;
             Ok(json!({ "signal": saved }))
         }
+        "direct" | "set_directive" | "add_directive" | "upsert_directive" | "director" => {
+            let title = opt_str(&args, "title")
+                .ok_or_else(|| anyhow!("Missing 'title' for Director's Channel directive"))?;
+            let summary = opt_str(&args, "directive")
+                .or_else(|| opt_str(&args, "instructions"))
+                .or_else(|| opt_str(&args, "summary"))
+                .unwrap_or_default();
+            if summary.trim().is_empty() {
+                return Err(anyhow!(
+                    "Missing 'directive' (or 'instructions'/'summary') text for Director's Channel directive"
+                ));
+            }
+            let raw_id = opt_str(&args, "signal_id")
+                .or_else(|| opt_str(&args, "id"))
+                .unwrap_or_else(|| format!("dir-{}", slugify(&title)));
+            let id = slugify(&raw_id);
+            let raw_priority = opt_str(&args, "priority")
+                .or_else(|| opt_str(&args, "severity"))
+                .unwrap_or_else(|| "critical".to_string())
+                .to_ascii_lowercase();
+            let severity = match raw_priority.as_str() {
+                "critical" | "urgent" | "mandatory" => "critical",
+                "warning" | "high" | "important" => "warning",
+                _ => "info",
+            }
+            .to_string();
+            let status = match opt_str(&args, "status")
+                .unwrap_or_else(|| "active".to_string())
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "paused" | "pause" => "paused",
+                "resolved" | "resolve" => "resolved",
+                "acknowledged" | "ack" => "acknowledged",
+                _ => "active",
+            }
+            .to_string();
+            let mut suggested_actions = opt_str_vec(&args, "suggested_actions");
+            if suggested_actions.is_empty() {
+                suggested_actions = opt_str_vec(&args, "checklist");
+            }
+            let entity_ids: Vec<String> = opt_str_vec(&args, "entity_ids")
+                .into_iter()
+                .map(|e| slugify(&e))
+                .collect();
+            let location_id = opt_str(&args, "location_id")
+                .or_else(|| opt_str(&args, "place_id"))
+                .map(|p| slugify(&p));
+            let sig = crate::signals::EngineSignal {
+                id: id.clone(),
+                dedup_key: format!("director:{id}"),
+                code: "DIRECTOR_DIRECTIVE".to_string(),
+                severity,
+                category: "director".to_string(),
+                title,
+                summary,
+                entity_ids,
+                location_id,
+                suggested_actions,
+                visibility: "gm_secret".to_string(),
+                status,
+                source_event_seq: None,
+                created_at_world_time: String::new(),
+                updated_at_world_time: String::new(),
+            };
+            let saved = engine.emit_signal(sig)?;
+            Ok(json!({ "directive": saved, "signal": saved }))
+        }
+        "list_directives" | "directives" => {
+            let status_filter = opt_str(&args, "status").map(|s| s.to_ascii_lowercase());
+            let mut directives = engine.list_director_directives()?;
+            if let Some(ref sf) = status_filter {
+                if sf != "all" && !sf.is_empty() {
+                    directives.retain(|d| d.status.eq_ignore_ascii_case(sf));
+                }
+            }
+            Ok(json!({ "count": directives.len(), "directives": directives }))
+        }
+        "pause" | "pause_directive" => {
+            let sid = opt_str(&args, "signal_id")
+                .or_else(|| opt_str(&args, "id"))
+                .or_else(|| opt_str(&args, "dedup_key"))
+                .ok_or_else(|| anyhow!("Missing 'signal_id' (or 'id' / 'dedup_key')"))?;
+            let updated = engine.update_signal(&sid, "paused")?;
+            Ok(json!({ "paused": updated.is_some(), "signal": updated }))
+        }
+        "resume" | "reactivate" | "reopen" | "resume_directive" => {
+            let sid = opt_str(&args, "signal_id")
+                .or_else(|| opt_str(&args, "id"))
+                .or_else(|| opt_str(&args, "dedup_key"))
+                .ok_or_else(|| anyhow!("Missing 'signal_id' (or 'id' / 'dedup_key')"))?;
+            let updated = engine.update_signal(&sid, "active")?;
+            Ok(json!({ "resumed": updated.is_some(), "signal": updated }))
+        }
         other => Err(anyhow!(
-            "Unknown signal action '{other}'. Expected list, acknowledge, resolve, emit, or delete."
+            "Unknown signal action '{other}'. Expected list, direct, list_directives, pause, resume, acknowledge, resolve, emit, or delete."
         )),
     }
 }
@@ -7239,11 +7390,39 @@ fn execute_domain_scene(
             }
             execute_manage_signals(engine, a)
         }
+        "direct" | "set_directive" | "add_directive" | "upsert_directive" => {
+            let mut a = args;
+            if let Some(o) = a.as_object_mut() {
+                o.insert("op".to_string(), json!("direct"));
+            }
+            execute_manage_signals(engine, a)
+        }
+        "list_directives" | "directives" => {
+            let mut a = args;
+            if let Some(o) = a.as_object_mut() {
+                o.insert("op".to_string(), json!("list_directives"));
+            }
+            execute_manage_signals(engine, a)
+        }
+        "pause_directive" => {
+            let mut a = args;
+            if let Some(o) = a.as_object_mut() {
+                o.insert("op".to_string(), json!("pause"));
+            }
+            execute_manage_signals(engine, a)
+        }
+        "resume_directive" => {
+            let mut a = args;
+            if let Some(o) = a.as_object_mut() {
+                o.insert("op".to_string(), json!("resume"));
+            }
+            execute_manage_signals(engine, a)
+        }
         "start_session" | "start_new_session" => {
             execute_tool_with_policy(engine, "start_new_session", args, allow_local_file_import)
         }
         other => Err(anyhow!(
-            "Unknown scene action '{other}'. Expected context, status, signals, ack_signal, resolve_signal, emit_signal, or start_session."
+            "Unknown scene action '{other}'. Expected context, status, signals, direct, list_directives, pause_directive, resume_directive, ack_signal, resolve_signal, emit_signal, or start_session."
         )),
     }
 }
@@ -7646,6 +7825,12 @@ fn execute_domain_character(
             args,
             allow_local_file_import,
         ),
+        "emotion" | "adjust_emotion" | "adjust_character_emotion" => execute_tool_with_policy(
+            engine,
+            "adjust_character_emotion",
+            args,
+            allow_local_file_import,
+        ),
         "condition" | "update_condition" | "update_character_condition" => {
             let mapped = with_sub_action_as_action(args, Some("add"));
             execute_tool_with_policy(
@@ -7923,6 +8108,9 @@ fn execute_domain_society(
         "remove_relation" => {
             execute_tool_with_policy(engine, "remove_relation", args, allow_local_file_import)
         }
+        "adjust_bond" | "bond" => {
+            execute_tool_with_policy(engine, "adjust_bond", args, allow_local_file_import)
+        }
         "record_knowledge" => {
             execute_tool_with_policy(engine, "record_knowledge", args, allow_local_file_import)
         }
@@ -8108,11 +8296,11 @@ fn unified_domain_only_definitions() -> Vec<Value> {
     let arr = json!([
         {
             "name": "scene",
-            "description": "Active campaign & scene hub: status, perspective-safe scene context (`## Engine Alarms & Active Directives`), Engine Signals, start_session, or `op='help'` for schema.",
+            "description": "Active campaign & scene hub: status, perspective-safe scene context (`## Director's Channel` & `## Engine Alarms & Active Directives`), Director's Channel GM directives (`direct`, `list_directives`, `pause_directive`, `resume_directive`), Engine Signals, start_session, or `op='help'` for schema.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "op": { "type": "string", "enum": ["context", "status", "signals", "ack_signal", "resolve_signal", "emit_signal", "start_session", "help"], "default": "context" },
+                    "op": { "type": "string", "enum": ["context", "status", "signals", "direct", "list_directives", "pause_directive", "resume_directive", "ack_signal", "resolve_signal", "emit_signal", "start_session", "help"], "default": "context" },
                     "place_id": { "type": "string" },
                     "character_ids": { "type": "array", "items": { "type": "string" } },
                     "scene_text": { "type": "string" },
@@ -8122,6 +8310,9 @@ fn unified_domain_only_definitions() -> Vec<Value> {
                     "max_chars": { "type": "integer" },
                     "signal_id": { "type": "string" },
                     "title": { "type": "string" },
+                    "directive": { "type": "string", "description": "GM-secret showrunner instruction for op='direct'." },
+                    "priority": { "type": "string", "enum": ["critical", "warning", "info"] },
+                    "checklist": { "type": "array", "items": { "type": "string" } },
                     "summary": { "type": "string" }
                 }
             }
@@ -8316,6 +8507,10 @@ fn unified_domain_only_definitions() -> Vec<Value> {
                     "fog_status": { "type": "string", "enum": ["unexplored", "rumored", "surveyed", "charted"] },
                     "passable": { "type": "boolean" },
                     "hazards": { "type": "array", "items": { "type": "string" } },
+                    "features": { "type": "array", "items": { "type": "string" } },
+                    "district": { "type": "string" },
+                    "saturation": { "type": "object", "additionalProperties": { "type": "integer" } },
+                    "compact": { "type": "boolean" },
                     "cells": { "type": "array", "items": { "type": "object" } },
                     "center_x": { "type": "integer" },
                     "center_y": { "type": "integer" },
@@ -8470,12 +8665,19 @@ fn unified_domain_only_definitions() -> Vec<Value> {
         },
         {
             "name": "manage_signals",
-            "description": "Manage active Chronicle Engine Signals & Alarms (list, acknowledge, resolve, emit, delete).",
+            "description": "Manage Chronicle Director's Channel GM Directives (`direct`, `list_directives`, `pause`, `resume`) and Engine Signals/Alarms (`list`, `acknowledge`, `resolve`, `emit`, `delete`). Director directives are always `gm_secret` and injected at the very top of `get_scene_context(perspective='gm')`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "op": { "type": "string", "enum": ["list", "acknowledge", "resolve", "emit", "delete"], "default": "list" },
+                    "op": { "type": "string", "enum": ["list", "direct", "list_directives", "pause", "resume", "acknowledge", "resolve", "emit", "delete"], "default": "list" },
                     "signal_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "directive": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["critical", "warning", "info"] },
+                    "entity_ids": { "type": "array", "items": { "type": "string" } },
+                    "location_id": { "type": "string" },
+                    "checklist": { "type": "array", "items": { "type": "string" } },
+                    "status": { "type": "string", "enum": ["all", "active", "paused", "acknowledged", "resolved"] },
                     "perspective": { "type": "string" },
                     "place_id": { "type": "string" },
                     "character_ids": { "type": "array", "items": { "type": "string" } }

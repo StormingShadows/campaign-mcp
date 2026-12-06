@@ -2896,6 +2896,9 @@ pub struct UpdateClockRequest {
     pub status: Option<String>,
     pub description: Option<String>,
     pub related_ids: Option<Vec<String>>,
+    pub cadence_hours: Option<u64>,
+    pub auto_reset: Option<bool>,
+    pub consequence_on_fill: Option<String>,
     #[serde(default)]
     pub reason: String,
 }
@@ -2940,6 +2943,18 @@ pub fn update_clock_fields(
     if let Some(v) = req.related_ids {
         cl.related_ids = dedupe_slugs(v);
         changed.push("related_ids".to_string());
+    }
+    if let Some(h) = req.cadence_hours {
+        cl.cadence_hours = if h > 0 { Some(h) } else { None };
+        changed.push("cadence_hours".to_string());
+    }
+    if let Some(v) = req.auto_reset {
+        cl.auto_reset = v;
+        changed.push("auto_reset".to_string());
+    }
+    if let Some(v) = req.consequence_on_fill {
+        cl.consequence_on_fill = v;
+        changed.push("consequence_on_fill".to_string());
     }
     if changed.is_empty() {
         bail!("No fields provided to update on clock '{id}'");

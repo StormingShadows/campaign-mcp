@@ -1,10 +1,11 @@
 use crate::autonomy::{
     ActorAutonomyBrief, ActorBelief, ActorKnowledgeBrief, AutonomyCommitRequest, AutonomyDossier,
-    CharacterJob, CharacterOutfit, CharacterProficiency, CharacterProfileExt, CharacterTitle,
-    CharacterTrait, FactionMember, FactionRecord, GridPosition, KnowledgeClaim,
+    BondImpression, CharacterJob, CharacterOutfit, CharacterProficiency, CharacterProfileExt,
+    CharacterTitle, CharacterTrait, FactionMember, FactionRecord, GridPosition, KnowledgeClaim,
     KnowledgeRecordView, KnowledgeSearchFilter, NpcEngagement, NpcMobilityProfile, NpcTripState,
-    PhysicalMarker, StatTrainingEntry, StructuredGoal, TravelConveyance,
+    PhysicalMarker, RelationshipDimensions, StatTrainingEntry, StructuredGoal, TravelConveyance,
 };
+use crate::signals::EngineSignal;
 use crate::compiler::{compile_all_docs, prune_orphaned_docs, CompileReport};
 use crate::context::{assemble_scene_context, SceneContextPacket, SceneContextRequest};
 use crate::db::CampaignDb;
@@ -231,8 +232,12 @@ impl CampaignEngine {
             )?;
             // Auto-tick any time-cadence ProgressClocks & standing CharacterRoutines
             if new_total_hours > prev_total_hours {
+                let elapsed_h = (new_total_hours - prev_total_hours) as i64;
                 let _ = self.tick_auto_clocks(prev_total_hours, new_total_hours, &now_str);
                 let _ = self.tick_character_routines(prev_total_hours, new_total_hours, &now_str);
+                if elapsed_h >= 2 {
+                    let _ = self.settle_emotions_over_time(elapsed_h, &now_str);
+                }
             }
             // Automatically advance any active/prominent NPC trips & visiting schedules when >= 4 hours pass
             if tick_npc && minutes >= 240 {
@@ -3020,6 +3025,474 @@ impl CampaignEngine {
         )?;
         self.maybe_compile()?;
         Ok(ev)
+    }
+
+    // -------------------------------------------------------------------------
+    // NPC Emotional State & Gradually Developing Bonds
+    // -------------------------------------------------------------------------
+
+    /// Settles acute transient emotions (anger, anxiety, embarrassment, etc.) on character profiles
+    /// and directed acute anger on interpersonal relations as time passes.
+    pub fn settle_emotions_over_time(&self, elapsed_hours: i64, now_str: &str) -> Result<usize> {
+        if elapsed_hours < 2 {
+            return Ok(0);
+        }
+        let mut updated = 0usize;
+        if let Ok(chars) = self.db.list_character_baselines() {
+            for ch in chars {
+                if let Ok(mut prof) = self.get_character_profile(&ch.id) {
+                    if prof.emotional_state.settle_hours(elapsed_hours, now_str) {
+                        prof.updated_at_world_time = now_str.to_string();
+                        let _ = self.db.upsert_character_profile(&prof);
+                        updated += 1;
+                    }
+                }
+            }
+        }
+        if let Ok(rels) = self.db.list_all_relations() {
+            for mut rel in rels {
+                if rel.dimensions.settle_hours(elapsed_hours) {
+                    rel.updated_at_world_time = now_str.to_string();
+                    let _ = self.db.upsert_relation(&rel);
+                    updated += 1;
+                }
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Adjusts an NPC (or PC) character's live personal EmotionalState (mood, acute anger/warmth/anxiety/etc.).
+    pub fn adjust_character_emotion(&self, args: &serde_json::Value) -> Result<serde_json::Value> {
+        let raw_cid = args
+            .get("character_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("adjust_character_emotion requires 'character_id'"))?;
+        let cid = resolve_character_id(&self.db, raw_cid)?;
+        let proj = self.get_character(&cid, None)?;
+        let mut prof = self.get_character_profile(&cid).unwrap_or_else(|_| {
+            let mut p = CharacterProfileExt::default();
+            p.character_id = cid.clone();
+            p
+        });
+        let now_str = self.db.get_campaign_meta()?.clock.format_short();
+        let reason = args
+            .get("reason")
+            .or_else(|| args.get("notes"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let source_eid = args
+            .get("source_entity_id")
+            .or_else(|| args.get("target_id"))
+            .and_then(|v| v.as_str())
+            .map(slugify)
+            .filter(|s| !s.is_empty());
+
+        if let Some(m) = args.get("dominant_mood").and_then(|v| v.as_str()) {
+            prof.emotional_state.dominant_mood = if m.trim().eq_ignore_ascii_case("auto") {
+                String::new()
+            } else {
+                m.trim().to_string()
+            };
+        }
+        if let Some(rate) = args.get("cool_rate_per_day").and_then(|v| v.as_i64()) {
+            prof.emotional_state.cool_rate_per_day = rate.clamp(2, 50);
+        }
+
+        let mut changes = serde_json::Map::new();
+        // Optional single-emotion shorthand: emotion + delta
+        if let (Some(em), Some(d)) = (
+            args.get("emotion").and_then(|v| v.as_str()),
+            args.get("delta").and_then(|v| v.as_i64()),
+        ) {
+            let (b, a) = prof
+                .emotional_state
+                .apply_delta(em, d, &now_str, source_eid.clone(), &reason);
+            changes.insert(em.to_lowercase(), serde_json::json!({ "before": b, "after": a, "delta": a - b }));
+        }
+        // Batch deltas map: { "anger": +15, "warmth": -5, ... }
+        if let Some(map) = args.get("deltas").and_then(|v| v.as_object()) {
+            for (k, val) in map {
+                if let Some(d) = val.as_i64() {
+                    let (b, a) = prof.emotional_state.apply_delta(
+                        k,
+                        d,
+                        &now_str,
+                        source_eid.clone(),
+                        &reason,
+                    );
+                    changes.insert(k.to_lowercase(), serde_json::json!({ "before": b, "after": a, "delta": a - b }));
+                }
+            }
+        }
+        // Exact set map: { "anger": 30, "warmth": 45, ... }
+        if let Some(map) = args.get("set").and_then(|v| v.as_object()) {
+            for (k, val) in map {
+                if let Some(target_v) = val.as_i64() {
+                    let cur = match k.trim().to_lowercase().replace('-', "_").as_str() {
+                        "anger" | "irritation" | "annoyance" | "rage" => prof.emotional_state.anger,
+                        "warmth" | "fondness" | "happiness" | "joy" => prof.emotional_state.warmth,
+                        "anxiety" | "nervousness" | "fear" | "unease" => prof.emotional_state.anxiety,
+                        "embarrassment" | "fluster" | "shame" => prof.emotional_state.embarrassment,
+                        "melancholy" | "sadness" | "grief" => prof.emotional_state.melancholy,
+                        "pride" | "composure" => prof.emotional_state.pride,
+                        other => *prof.emotional_state.custom_emotions.get(other).unwrap_or(&0),
+                    };
+                    let (b, a) = prof.emotional_state.apply_delta(
+                        k,
+                        target_v.clamp(0, 100) - cur,
+                        &now_str,
+                        source_eid.clone(),
+                        &reason,
+                    );
+                    changes.insert(k.to_lowercase(), serde_json::json!({ "before": b, "after": a, "delta": a - b }));
+                }
+            }
+        }
+
+        prof.updated_at_world_time = now_str.clone();
+        self.db.upsert_character_profile(&prof)?;
+        let mood = prof.emotional_state.derived_mood();
+        let compact = prof.emotional_state.format_compact();
+
+        let summary = format!(
+            "Emotional shift for {}: {}{}",
+            proj.baseline.name,
+            compact,
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(" — {reason}")
+            }
+        );
+        let ev = self.db.append_event_causal(
+            proj.current.current_location.clone(),
+            vec![cid.clone()],
+            summary.clone(),
+            EventPayload::CharacterProfileUpdated {
+                character_id: cid.clone(),
+                fields_updated: vec!["emotional_state".to_string()],
+            },
+            EventCausalMeta {
+                actor_id: Some(cid.clone()),
+                causal_event_ids: vec![],
+                visibility: "gm_secret".to_string(),
+            },
+        )?;
+        self.maybe_compile()?;
+
+        Ok(serde_json::json!({
+            "character_id": cid,
+            "name": proj.baseline.name,
+            "dominant_mood": mood,
+            "compact": compact,
+            "changes": changes,
+            "emotional_state": prof.emotional_state,
+            "event_seq": ev.seq,
+            "summary": summary
+        }))
+    }
+
+    /// Incrementally develops or shifts a directed (or mutual) interpersonal bond between two entities,
+    /// applying optional high-tier inertia for gradual bond growth, tracking bond history, emitting
+    /// milestone/emotion-spike signals, and cascading acute shifts into the NPC's personal EmotionalState.
+    pub fn adjust_bond(&self, args: &serde_json::Value) -> Result<serde_json::Value> {
+        let raw_src = args
+            .get("source_id")
+            .or_else(|| args.get("character_id"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("adjust_bond requires 'source_id' (or 'character_id')"))?;
+        let raw_tgt = args
+            .get("target_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("adjust_bond requires 'target_id'"))?;
+        let src_id = resolve_character_id(&self.db, raw_src).unwrap_or_else(|_| slugify(raw_src));
+        let tgt_id = resolve_character_id(&self.db, raw_tgt).unwrap_or_else(|_| slugify(raw_tgt));
+        let req_rel_type = args
+            .get("relation_type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        // Find an existing directed relation source -> target (matching relation_type if given), or create one
+        let existing_rels = self.db.list_relations_for_entity(&src_id)?;
+        let mut rel = existing_rels
+            .into_iter()
+            .find(|r| {
+                r.source_id == src_id
+                    && r.target_id == tgt_id
+                    && req_rel_type.map(|rt| r.relation_type == rt).unwrap_or(true)
+            })
+            .unwrap_or_else(|| GraphRelation {
+                source_id: src_id.clone(),
+                source_kind: args
+                    .get("source_kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("character")
+                    .to_string(),
+                relation_type: req_rel_type.unwrap_or("acquaintance").to_string(),
+                target_id: tgt_id.clone(),
+                target_kind: args
+                    .get("target_kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("character")
+                    .to_string(),
+                strength: None,
+                notes: String::new(),
+                updated_at_world_time: String::new(),
+                dimensions: RelationshipDimensions::default(),
+                direction: args
+                    .get("direction")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("directed")
+                    .to_string(),
+                visibility: args
+                    .get("visibility")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("gm_secret")
+                    .to_string(),
+                origin_event_id: None,
+                obligations: vec![],
+            });
+
+        if let Some(vis) = args.get("visibility").and_then(|v| v.as_str()) {
+            if !vis.trim().is_empty() {
+                rel.visibility = vis.trim().to_string();
+            }
+        }
+        if let Some(notes) = args.get("notes").and_then(|v| v.as_str()) {
+            if !notes.trim().is_empty() {
+                rel.notes = notes.trim().to_string();
+            }
+        }
+        if let Some(stage_ov) = args.get("bond_stage").and_then(|v| v.as_str()) {
+            rel.dimensions.bond_stage = if stage_ov.trim().is_empty() || stage_ov.trim().eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                Some(stage_ov.trim().to_string())
+            };
+        }
+
+        let prev_stage = rel.dimensions.compute_bond_stage();
+        let prev_anger = rel.dimensions.anger.unwrap_or(0);
+        let gradual = args
+            .get("gradual")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let also_shift_mood = args
+            .get("also_shift_mood")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let reason = args
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let mut applied_deltas: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+        let mut axis_report = serde_json::Map::new();
+
+        // Support single-axis shorthand: axis + delta
+        if let (Some(ax), Some(d)) = (
+            args.get("axis").and_then(|v| v.as_str()),
+            args.get("delta").and_then(|v| v.as_i64()),
+        ) {
+            if let Some((b, a)) = rel.dimensions.apply_axis_delta(ax, d, gradual) {
+                applied_deltas.insert(ax.trim().to_lowercase(), a - b);
+                axis_report.insert(
+                    ax.trim().to_lowercase(),
+                    serde_json::json!({ "before": b, "after": a, "requested_delta": d, "effective_delta": a - b }),
+                );
+            } else {
+                return Err(anyhow!(
+                    "Unknown emotional/bond axis '{ax}'. Accepted: trust, respect, affection, warmth, intimacy, gratitude, protectiveness, dependence, anger, resentment, suspicion, fear, jealousy, guilt"
+                ));
+            }
+        }
+        // Support batch deltas map
+        if let Some(map) = args.get("deltas").and_then(|v| v.as_object()) {
+            for (k, val) in map {
+                if let Some(d) = val.as_i64() {
+                    if let Some((b, a)) = rel.dimensions.apply_axis_delta(k, d, gradual) {
+                        applied_deltas.insert(k.trim().to_lowercase(), a - b);
+                        axis_report.insert(
+                            k.trim().to_lowercase(),
+                            serde_json::json!({ "before": b, "after": a, "requested_delta": d, "effective_delta": a - b }),
+                        );
+                    } else {
+                        return Err(anyhow!(
+                            "Unknown emotional/bond axis '{k}'. Accepted: trust, respect, affection, warmth, intimacy, gratitude, protectiveness, dependence, anger, resentment, suspicion, fear, jealousy, guilt"
+                        ));
+                    }
+                }
+            }
+        }
+        // Support exact set map
+        if let Some(map) = args.get("set").and_then(|v| v.as_object()) {
+            for (k, val) in map {
+                if let Some(v) = val.as_i64() {
+                    let before = rel.dimensions.get_axis(k).unwrap_or(0);
+                    if rel.dimensions.set_axis(k, v) {
+                        let after = rel.dimensions.get_axis(k).unwrap_or(0);
+                        applied_deltas.insert(k.trim().to_lowercase(), after - before);
+                        axis_report.insert(
+                            k.trim().to_lowercase(),
+                            serde_json::json!({ "before": before, "after": after, "effective_delta": after - before }),
+                        );
+                    } else {
+                        return Err(anyhow!(
+                            "Unknown emotional/bond axis '{k}'. Accepted: trust, respect, affection, warmth, intimacy, gratitude, protectiveness, dependence, anger, resentment, suspicion, fear, jealousy, guilt"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let now_str = self.db.get_campaign_meta()?.clock.format_short();
+        let new_stage = rel.dimensions.compute_bond_stage();
+        let new_anger = rel.dimensions.anger.unwrap_or(0);
+
+        // Append impression history
+        if !applied_deltas.is_empty() || !reason.is_empty() {
+            rel.dimensions.bond_history.push(BondImpression {
+                world_time: now_str.clone(),
+                deltas: applied_deltas.clone(),
+                reason: reason.clone(),
+                stage_after: new_stage.clone(),
+            });
+            if rel.dimensions.bond_history.len() > 12 {
+                let drop_n = rel.dimensions.bond_history.len() - 12;
+                rel.dimensions.bond_history.drain(0..drop_n);
+            }
+        }
+
+        // Persist relation & event
+        let ev = self.upsert_relation(rel.clone())?;
+
+        // 1st-order cascade: ripple acute directed shifts into source character's personal EmotionalState
+        let mut cascades: Vec<String> = Vec::new();
+        if also_shift_mood && rel.source_kind == "character" {
+            if let Ok(mut prof) = self.get_character_profile(&src_id) {
+                let mut mood_changed = false;
+                for (ax, eff) in &applied_deltas {
+                    if *eff == 0 {
+                        continue;
+                    }
+                    let ripple = match ax.as_str() {
+                        "anger" => Some(("anger", *eff)),
+                        "warmth" => Some(("warmth", (*eff as f64 * 0.7).round() as i64)),
+                        "affection" if *eff > 0 => Some(("warmth", (*eff as f64 * 0.5).round() as i64)),
+                        "fear" | "suspicion" if *eff > 0 => Some(("anxiety", (*eff as f64 * 0.5).round() as i64)),
+                        "guilt" if *eff > 0 => Some(("melancholy", (*eff as f64 * 0.5).round() as i64)),
+                        "jealousy" if *eff > 0 => Some(("jealousy", *eff)),
+                        _ => None,
+                    };
+                    if let Some((em, rd)) = ripple {
+                        if rd != 0 {
+                            prof.emotional_state.apply_delta(
+                                em,
+                                rd,
+                                &now_str,
+                                Some(tgt_id.clone()),
+                                &reason,
+                            );
+                            mood_changed = true;
+                        }
+                    }
+                }
+                if mood_changed {
+                    prof.updated_at_world_time = now_str.clone();
+                    let _ = self.db.upsert_character_profile(&prof);
+                    cascades.push(format!(
+                        "Cascaded mood shift to {} -> {}",
+                        src_id,
+                        prof.emotional_state.format_compact()
+                    ));
+                }
+            }
+        }
+
+        // Emit milestone or acute emotion-spike engine signals (gm_secret)
+        let milestone_crossed = prev_stage != new_stage;
+        if milestone_crossed {
+            let _ = self.emit_signal(EngineSignal {
+                id: format!("bond-milestone-{}-{}-{}", src_id, tgt_id, ev.seq),
+                dedup_key: format!("bond_milestone:{}:{}:{}", src_id, tgt_id, slugify(&new_stage)),
+                category: "narrative".to_string(),
+                severity: "info".to_string(),
+                code: "BOND_MILESTONE".to_string(),
+                title: format!("Bond Shift: {} → {} ({})", src_id, tgt_id, new_stage),
+                summary: format!(
+                    "{}'s bond toward {} evolved from '{}' to '{}' ({}){}",
+                    src_id,
+                    tgt_id,
+                    prev_stage,
+                    new_stage,
+                    rel.dimensions.format_compact(),
+                    if reason.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {reason}")
+                    }
+                ),
+                entity_ids: vec![src_id.clone(), tgt_id.clone()],
+                location_id: None,
+                source_event_seq: Some(ev.seq),
+                created_at_world_time: now_str.clone(),
+                updated_at_world_time: now_str.clone(),
+                status: "active".to_string(),
+                visibility: "gm_secret".to_string(),
+                suggested_actions: vec![],
+            });
+            cascades.push(format!("Bond stage milestone: {prev_stage} -> {new_stage}"));
+        }
+        if new_anger >= 65 && prev_anger < 65 {
+            let _ = self.emit_signal(EngineSignal {
+                id: format!("emotion-spike-anger-{}-{}-{}", src_id, tgt_id, ev.seq),
+                dedup_key: format!("emotion_spike:anger:{}:{}", src_id, tgt_id),
+                category: "narrative".to_string(),
+                severity: "warning".to_string(),
+                code: "EMOTION_SPIKE".to_string(),
+                title: format!("Acute Anger Spike: {} toward {} (anger: {})", src_id, tgt_id, new_anger),
+                summary: format!(
+                    "{}'s directed anger toward {} reached {}/100. If left unresolved over time, anger at this level will seep into lasting resentment.{}",
+                    src_id,
+                    tgt_id,
+                    new_anger,
+                    if reason.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" Trigger: {reason}")
+                    }
+                ),
+                entity_ids: vec![src_id.clone(), tgt_id.clone()],
+                location_id: None,
+                source_event_seq: Some(ev.seq),
+                created_at_world_time: now_str.clone(),
+                updated_at_world_time: now_str.clone(),
+                status: "active".to_string(),
+                visibility: "gm_secret".to_string(),
+                suggested_actions: vec![],
+            });
+            cascades.push(format!("Emitted EMOTION_SPIKE signal (anger: {new_anger})"));
+        }
+
+        Ok(serde_json::json!({
+            "source_id": src_id,
+            "target_id": tgt_id,
+            "relation_type": rel.relation_type,
+            "previous_stage": prev_stage,
+            "bond_stage": new_stage,
+            "milestone_crossed": milestone_crossed,
+            "gradual_inertia": gradual,
+            "changes": axis_report,
+            "dimensions": rel.dimensions,
+            "compact": rel.dimensions.format_compact(),
+            "event_seq": ev.seq,
+            "_cascades": cascades
+        }))
     }
 
     // -------------------------------------------------------------------------
@@ -12587,6 +13060,17 @@ impl CampaignEngine {
         radius: Option<i32>,
         include_gm_secrets: bool,
     ) -> Result<serde_json::Value> {
+        self.get_map_grid_snapshot_ex(grid_id, center, radius, include_gm_secrets, false)
+    }
+
+    pub fn get_map_grid_snapshot_ex(
+        &self,
+        grid_id: &str,
+        center: Option<(i32, i32)>,
+        radius: Option<i32>,
+        include_gm_secrets: bool,
+        compact_if_large: bool,
+    ) -> Result<serde_json::Value> {
         let gid = slugify(grid_id);
         let grid = self
             .db
@@ -12620,6 +13104,9 @@ impl CampaignEngine {
             }
         }
 
+        let (terrain_counts, feature_counts, saturation_channels, districts, key_cells) =
+            crate::world_sim::summarize_grid_metadata(&raw_cells, include_gm_secrets);
+
         let neighborhood_lines = if let Some((cx, cy)) = center {
             format_grid_neighborhood_lines(&grid, &raw_cells, cx, cy, include_gm_secrets)
         } else {
@@ -12646,53 +13133,237 @@ impl CampaignEngine {
             })
             .collect();
 
-        // Map live character & traveling NPC pins onto cell coordinates
+        // Map live character, wandering/roaming, and traveling NPC pins onto cell coordinates
+        let now_h = self.db.get_campaign_meta()?.clock.total_hours() as i64;
+        let primary_civic_anchor: Option<(i32, i32)> = if grid.parent_place_id.is_some() {
+            raw_cells
+                .iter()
+                .find(|c| {
+                    c.place_id.is_some()
+                        && c.features
+                            .iter()
+                            .any(|f| matches!(f.as_str(), "yamen" | "plaza" | "palace"))
+                })
+                .map(|c| (c.x, c.y))
+                .or_else(|| place_coords.values().next().copied())
+        } else {
+            None
+        };
+        let all_grids = self.db.list_map_grids().unwrap_or_default();
+        let resolve_place_on_grid = |pid: &str| -> Option<(i32, i32, bool)> {
+            if let Some(&xy) = place_coords.get(pid) {
+                return Some((xy.0, xy.1, false));
+            }
+            let mut cur = pid.to_string();
+            for _ in 0..4 {
+                let parent = all_places
+                    .get(&cur)
+                    .and_then(|p| p.baseline.parent_place.as_ref())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| slugify(s));
+                let Some(next) = parent else {
+                    break;
+                };
+                if let Some(&xy) = place_coords.get(&next) {
+                    return Some((xy.0, xy.1, true));
+                }
+                cur = next;
+            }
+            let settled =
+                self.resolve_place_parent_settlement(pid, &all_places, &routes_all, &all_grids);
+            if settled != pid {
+                if let Some(&xy) = place_coords.get(&settled) {
+                    return Some((xy.0, xy.1, true));
+                }
+            }
+            None
+        };
+
         let all_chars = load_all_character_projections(&self.db, None)?;
         let mut pins: Vec<serde_json::Value> = Vec::new();
         for (cid, cp) in &all_chars {
             let prof = self.get_character_profile(cid).ok();
-            let in_transit_trip = prof.as_ref().and_then(|p| {
-                if p.mobility.current_status == "in_transit" {
-                    p.mobility.active_trip.as_ref()
-                } else {
-                    None
-                }
-            });
-            if let Some(tr) = in_transit_trip {
-                if let (Some(&(x1, y1)), Some(&(x2, y2))) = (
-                    place_coords.get(&tr.origin_place_id),
-                    place_coords.get(&tr.destination_place_id),
-                ) {
-                    pins.push(serde_json::json!({
-                        "character_id": cid,
-                        "name": cp.baseline.name,
-                        "kind": cp.baseline.kind,
-                        "status": "in_transit",
-                        "x": (x1 as f64 + x2 as f64) / 2.0,
-                        "y": (y1 as f64 + y2 as f64) / 2.0,
-                        "origin": tr.origin_place_id,
-                        "destination": tr.destination_place_id,
-                        "purpose": tr.purpose,
-                        "eta": tr.eta_world_time
-                    }));
-                    continue;
+            let is_covert = prof
+                .as_ref()
+                .map(|p| p.mobility.is_covert())
+                .unwrap_or(false);
+            if !include_gm_secrets && is_covert {
+                continue;
+            }
+            let mob_status = prof
+                .as_ref()
+                .map(|p| p.mobility.current_status.as_str())
+                .unwrap_or("present");
+            let active_trip = prof.as_ref().and_then(|p| p.mobility.active_trip.as_ref());
+            let grid_pos_here = prof
+                .as_ref()
+                .and_then(|p| p.mobility.current_grid_pos.as_ref())
+                .filter(|gp| slugify(&gp.grid_id) == gid);
+            let excursion_note = prof
+                .as_ref()
+                .and_then(|p| p.mobility.current_excursion_note.as_deref())
+                .unwrap_or("");
+
+            // 1. In-transit NPCs (supports both named-place routes and wilderness grid_pos endpoints!)
+            if mob_status == "in_transit" {
+                if let Some(tr) = active_trip {
+                    let start_xy = resolve_place_on_grid(&tr.origin_place_id)
+                        .map(|(x, y, _)| (x, y))
+                        .or_else(|| grid_pos_here.map(|gp| (gp.x, gp.y)));
+                    let end_xy = tr
+                        .target_grid_pos
+                        .as_ref()
+                        .filter(|gp| slugify(&gp.grid_id) == gid)
+                        .map(|gp| (gp.x, gp.y))
+                        .or_else(|| {
+                            resolve_place_on_grid(&tr.destination_place_id)
+                                .map(|(x, y, _)| (x, y))
+                        });
+                    if let (Some((x1, y1)), Some((x2, y2))) = (start_xy, end_xy) {
+                        let span = (tr.eta_total_hours - tr.departed_total_hours).max(1) as f64;
+                        let frac = ((now_h - tr.departed_total_hours) as f64 / span).clamp(0.15, 0.85);
+                        pins.push(serde_json::json!({
+                            "character_id": cid,
+                            "name": cp.baseline.name,
+                            "kind": cp.baseline.kind,
+                            "status": "in_transit",
+                            "covert": is_covert,
+                            "x": x1 as f64 + (x2 as f64 - x1 as f64) * frac,
+                            "y": y1 as f64 + (y2 as f64 - y1 as f64) * frac,
+                            "origin": tr.origin_place_id,
+                            "destination": tr.destination_place_id,
+                            "purpose": tr.purpose,
+                            "eta": tr.eta_world_time
+                        }));
+                        continue;
+                    } else if let Some((gx, gy)) = end_xy.or(start_xy) {
+                        pins.push(serde_json::json!({
+                            "character_id": cid,
+                            "name": cp.baseline.name,
+                            "kind": cp.baseline.kind,
+                            "status": "in_transit",
+                            "covert": is_covert,
+                            "x": gx as f64,
+                            "y": gy as f64,
+                            "origin": tr.origin_place_id,
+                            "destination": tr.destination_place_id,
+                            "purpose": tr.purpose,
+                            "eta": tr.eta_world_time
+                        }));
+                        continue;
+                    }
                 }
             }
-            if let Some(ref loc) = cp.current.current_location {
-                if let Some(&(px, py)) = place_coords.get(loc) {
+
+            // 2. Wild-roaming NPCs: always show at their live roaming grid_pos (never ghosted at old home!)
+            if mob_status == "roaming_wild" {
+                if let Some(gp) = grid_pos_here {
                     pins.push(serde_json::json!({
                         "character_id": cid,
                         "name": cp.baseline.name,
                         "kind": cp.baseline.kind,
-                        "status": prof
-                            .as_ref()
-                            .map(|p| p.mobility.current_status.as_str())
-                            .unwrap_or("present"),
-                        "x": px as f64,
-                        "y": py as f64,
-                        "place_id": loc
+                        "status": "roaming_wild",
+                        "covert": is_covert,
+                        "x": gp.x as f64,
+                        "y": gp.y as f64,
+                        "terrain": gp.terrain,
+                        "cell_label": gp.label,
+                        "purpose": active_trip.map(|t| t.purpose.as_str()).unwrap_or("wandering"),
+                        "excursion_note": excursion_note
                     }));
                 }
+                continue;
+            }
+
+            // 3. Present / Visiting / At-Home characters:
+            //    explicit current_grid_pos on this grid (when character's location belongs to this grid)
+            //    -> exact place match -> explicit current_grid_pos -> parent_place roll-up -> settlement civic anchor
+            if let Some(ref loc) = cp.current.current_location {
+                let loc_on_this_grid = place_coords.contains_key(loc)
+                    || grid.parent_place_id.as_deref() == Some(loc.as_str())
+                    || resolve_place_on_grid(loc).is_some();
+                if let Some(gp) = grid_pos_here.filter(|_| loc_on_this_grid) {
+                    pins.push(serde_json::json!({
+                        "character_id": cid,
+                        "name": cp.baseline.name,
+                        "kind": cp.baseline.kind,
+                        "status": mob_status,
+                        "covert": is_covert,
+                        "x": gp.x as f64,
+                        "y": gp.y as f64,
+                        "place_id": loc,
+                        "cell_label": gp.label,
+                        "purpose": active_trip.map(|t| t.purpose.as_str()).unwrap_or(""),
+                        "excursion_note": excursion_note
+                    }));
+                } else if let Some(&(px, py)) = place_coords.get(loc) {
+                    pins.push(serde_json::json!({
+                        "character_id": cid,
+                        "name": cp.baseline.name,
+                        "kind": cp.baseline.kind,
+                        "status": mob_status,
+                        "covert": is_covert,
+                        "x": px as f64,
+                        "y": py as f64,
+                        "place_id": loc,
+                        "purpose": active_trip.map(|t| t.purpose.as_str()).unwrap_or(""),
+                        "excursion_note": excursion_note
+                    }));
+                } else if let Some(gp) = grid_pos_here {
+                    pins.push(serde_json::json!({
+                        "character_id": cid,
+                        "name": cp.baseline.name,
+                        "kind": cp.baseline.kind,
+                        "status": mob_status,
+                        "covert": is_covert,
+                        "x": gp.x as f64,
+                        "y": gp.y as f64,
+                        "place_id": loc,
+                        "cell_label": gp.label,
+                        "purpose": active_trip.map(|t| t.purpose.as_str()).unwrap_or(""),
+                        "excursion_note": excursion_note
+                    }));
+                } else if let Some((px, py, true)) = resolve_place_on_grid(loc) {
+                    pins.push(serde_json::json!({
+                        "character_id": cid,
+                        "name": cp.baseline.name,
+                        "kind": cp.baseline.kind,
+                        "status": mob_status,
+                        "covert": is_covert,
+                        "x": px as f64,
+                        "y": py as f64,
+                        "place_id": loc,
+                        "sub_location": loc,
+                        "purpose": active_trip.map(|t| t.purpose.as_str()).unwrap_or("")
+                    }));
+                } else if grid.parent_place_id.as_deref() == Some(loc.as_str()) {
+                    if let Some((px, py)) = primary_civic_anchor {
+                        pins.push(serde_json::json!({
+                            "character_id": cid,
+                            "name": cp.baseline.name,
+                            "kind": cp.baseline.kind,
+                            "status": mob_status,
+                            "covert": is_covert,
+                            "x": px as f64,
+                            "y": py as f64,
+                            "place_id": loc,
+                            "broad_location": true,
+                            "purpose": active_trip.map(|t| t.purpose.as_str()).unwrap_or("")
+                        }));
+                    }
+                }
+            } else if let Some(gp) = grid_pos_here {
+                pins.push(serde_json::json!({
+                    "character_id": cid,
+                    "name": cp.baseline.name,
+                    "kind": cp.baseline.kind,
+                    "status": mob_status,
+                    "covert": is_covert,
+                    "x": gp.x as f64,
+                    "y": gp.y as f64,
+                    "cell_label": gp.label,
+                    "excursion_note": excursion_note
+                }));
             }
         }
 
@@ -12707,9 +13378,34 @@ impl CampaignEngine {
             })
             .collect();
 
+        let use_compact = compact_if_large && center.is_none() && cells_out.len() > 160;
+        if use_compact {
+            return Ok(serde_json::json!({
+                "grid": grid,
+                "compact_mode": true,
+                "cell_count": cells_out.len(),
+                "terrain_counts": terrain_counts,
+                "feature_counts": feature_counts,
+                "saturation_channels": saturation_channels,
+                "districts": districts,
+                "key_cell_count": key_cells.len(),
+                "key_cells": key_cells,
+                "placed_places": placed_places,
+                "routes": grid_routes,
+                "character_pins": pins,
+                "neighborhood_summary": neighborhood_lines,
+                "tip": "Compact context mode returned district bounds, saturation averages, and key landmarks/bridges/gates without dumping bare terrain cells. Pass center_x, center_y, radius (e.g. radius=4) to inspect local tile-by-tile terrain, or compact=false for all raw cells."
+            }));
+        }
+
         Ok(serde_json::json!({
             "grid": grid,
+            "compact_mode": false,
             "cell_count": cells_out.len(),
+            "terrain_counts": terrain_counts,
+            "feature_counts": feature_counts,
+            "saturation_channels": saturation_channels,
+            "districts": districts,
             "cells": cells_out,
             "placed_places": placed_places,
             "routes": grid_routes,
@@ -12924,6 +13620,9 @@ impl CampaignEngine {
                     fog_status: "charted".to_string(),
                     passable: true,
                     hazards: vec![],
+                    features: vec![],
+                    district: String::new(),
+                    saturation: std::collections::BTreeMap::new(),
                     notes: pp.baseline.place_type.clone(),
                     gm_notes: String::new(),
                     updated_at_world_time: String::new(),
@@ -13028,6 +13727,33 @@ impl CampaignEngine {
         ))
     }
 
+    pub fn list_director_directives(&self) -> Result<Vec<crate::signals::EngineSignal>> {
+        let all = self.db.list_signals(None)?;
+        let mut dirs: Vec<crate::signals::EngineSignal> = all
+            .into_iter()
+            .filter(|s| s.category.eq_ignore_ascii_case("director"))
+            .collect();
+        let status_rank = |st: &str| match st {
+            "active" => 3u8,
+            "paused" => 2u8,
+            "acknowledged" => 1u8,
+            _ => 0u8,
+        };
+        let sev_rank = |sv: &str| match sv {
+            "critical" => 3u8,
+            "warning" => 2u8,
+            _ => 1u8,
+        };
+        dirs.sort_by(|a, b| {
+            status_rank(&b.status)
+                .cmp(&status_rank(&a.status))
+                .then_with(|| sev_rank(&b.severity).cmp(&sev_rank(&a.severity)))
+                .then_with(|| b.updated_at_world_time.cmp(&a.updated_at_world_time))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(dirs)
+    }
+
     pub fn update_signal(
         &self,
         id_or_dedup: &str,
@@ -13041,8 +13767,9 @@ impl CampaignEngine {
         let new_status = match act.as_str() {
             "ack" | "acknowledge" | "acknowledged" => "acknowledged",
             "resolve" | "resolved" | "dismiss" => "resolved",
-            "reopen" | "active" => "active",
-            other => bail!("Unknown signal status/action '{other}'. Expected acknowledge, resolve, active, or delete."),
+            "pause" | "paused" => "paused",
+            "resume" | "reactivate" | "reopen" | "active" => "active",
+            other => bail!("Unknown signal status/action '{other}'. Expected acknowledge, resolve, pause, active/resume, or delete."),
         };
         let now_str = self
             .db

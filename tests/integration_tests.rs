@@ -7265,3 +7265,290 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
 
     assert!(engine.db().verify_event_chain_detailed().unwrap().valid);
 }
+
+#[test]
+fn test_directors_channel_clock_delete_and_admin_endpoints() {
+    let dir = TempDir::new().unwrap();
+    let engine = CampaignEngine::open(dir.path()).unwrap();
+    engine
+        .init_campaign("Director Channel Test", "Test campaign", "Custom", None)
+        .unwrap();
+
+    // 1. Issue a GM directive via `scene(op="direct")` (MCP Director's Channel)
+    let dir_res = execute_tool(
+        &engine,
+        "scene",
+        json!({
+            "op": "direct",
+            "id": "dir-calibration-gate-1",
+            "title": "Trigger Calibration Gate 1",
+            "directive": "Apply Cold-Marrow Ache (-2) and have Xue Xuanwei send a courier notice.",
+            "priority": "critical",
+            "checklist": ["Apply Cold-Marrow Ache (-2)", "Send courier notice from Caiyun Pavilion"]
+        }),
+    )
+    .unwrap();
+    assert_eq!(dir_res["directive"]["id"], "dir-calibration-gate-1");
+    assert_eq!(dir_res["directive"]["category"], "director");
+    assert_eq!(dir_res["directive"]["visibility"], "gm_secret");
+    assert_eq!(dir_res["directive"]["status"], "active");
+
+    // 2. Verify GM POV injects Director's Channel at the top of scene context
+    let gm_ctx = execute_tool(
+        &engine,
+        "get_scene_context",
+        json!({ "perspective": "gm", "format": "markdown" }),
+    )
+    .unwrap();
+    let gm_md = gm_ctx.as_str().unwrap();
+    assert!(
+        gm_md.contains("## Director's Channel — Mandatory GM Directives (1)"),
+        "GM context must include Director's Channel header; got:\n{gm_md}"
+    );
+    assert!(gm_md.contains("Trigger Calibration Gate 1"));
+    assert!(gm_md.contains("Cold-Marrow Ache (-2)"));
+
+    // 3. Verify hard epistemic firewall: Player POV has 0 Director's Channel leaks
+    let pl_ctx = execute_tool(
+        &engine,
+        "get_scene_context",
+        json!({ "perspective": "player", "format": "markdown" }),
+    )
+    .unwrap();
+    let pl_md = pl_ctx.as_str().unwrap();
+    assert!(
+        !pl_md.contains("Director's Channel")
+            && !pl_md.contains("Trigger Calibration Gate 1")
+            && !pl_md.contains("Cold-Marrow Ache"),
+        "Player POV must NEVER leak Director's Channel directives; got:\n{pl_md}"
+    );
+
+    // 4. Pause & Resume directive lifecycle + list_directives
+    let paused = execute_tool(
+        &engine,
+        "manage_signals",
+        json!({ "op": "pause", "signal_id": "dir-calibration-gate-1" }),
+    )
+    .unwrap();
+    assert_eq!(paused["paused"], true);
+    assert_eq!(paused["signal"]["status"], "paused");
+
+    let gm_ctx_paused = execute_tool(
+        &engine,
+        "get_scene_context",
+        json!({ "perspective": "gm", "format": "markdown" }),
+    )
+    .unwrap();
+    assert!(
+        !gm_ctx_paused
+            .as_str()
+            .unwrap()
+            .contains("Trigger Calibration Gate 1"),
+        "Paused directive should not appear in active GM scene context"
+    );
+
+    let all_dirs = execute_tool(
+        &engine,
+        "manage_signals",
+        json!({ "op": "list_directives", "status": "all" }),
+    )
+    .unwrap();
+    assert_eq!(all_dirs["count"], 1);
+    assert_eq!(all_dirs["directives"][0]["status"], "paused");
+
+    let resumed = execute_tool(
+        &engine,
+        "manage_signals",
+        json!({ "op": "resume", "signal_id": "dir-calibration-gate-1" }),
+    )
+    .unwrap();
+    assert_eq!(resumed["resumed"], true);
+    assert_eq!(resumed["signal"]["status"], "active");
+
+    // 5. Clock deletion via `manage_clock(action="delete")`
+    execute_tool(
+        &engine,
+        "manage_clock",
+        json!({
+            "action": "create",
+            "clock_id": "stale-rent-clock",
+            "name": "Stale Inn Rent",
+            "kind": "threat",
+            "segments": 4
+        }),
+    )
+    .unwrap();
+    let before_list = execute_tool(&engine, "manage_clock", json!({ "action": "list" })).unwrap();
+    assert_eq!(before_list["clocks"].as_array().unwrap().len(), 1);
+
+    let del_res = execute_tool(
+        &engine,
+        "manage_clock",
+        json!({
+            "action": "delete",
+            "clock_id": "stale-rent-clock",
+            "reason": "Obsolete rent clock removed"
+        }),
+    )
+    .unwrap();
+    assert_eq!(del_res["deleted"], true);
+
+    let after_list = execute_tool(&engine, "manage_clock", json!({ "action": "list" })).unwrap();
+    assert_eq!(after_list["clocks"].as_array().unwrap().len(), 0);
+
+    // 6. Backup creation + GET /api/backups & GET /api/directives web endpoints
+    execute_tool(
+        &engine,
+        "backup_campaign",
+        json!({ "label": "test-snap" }),
+    )
+    .unwrap();
+
+    let (st_dir, ct_dir, body_dir) = dispatch_http(&engine, "GET", "/api/directives", b"");
+    assert_eq!(st_dir, 200);
+    assert!(ct_dir.contains("application/json"));
+    let dir_json: serde_json::Value = serde_json::from_slice(&body_dir).unwrap();
+    assert_eq!(dir_json["count"], 1);
+    assert_eq!(dir_json["directives"][0]["id"], "dir-calibration-gate-1");
+
+    let (st_bak, ct_bak, body_bak) = dispatch_http(&engine, "GET", "/api/backups", b"");
+    assert_eq!(st_bak, 200);
+    assert!(ct_bak.contains("application/json"));
+    let bak_json: serde_json::Value = serde_json::from_slice(&body_bak).unwrap();
+    assert!(bak_json["count"].as_u64().unwrap() >= 1);
+    assert!(bak_json["backups"][0]["filename"]
+        .as_str()
+        .unwrap()
+        .contains("test-snap"));
+}
+
+#[test]
+fn test_npc_emotional_aspects_and_gradual_bonds() {
+    let tmp = TempDir::new().unwrap();
+    let mut engine = CampaignEngine::open(tmp.path()).unwrap();
+    seed_test_fixture(&mut engine);
+
+    // 1. Develop a gradual bond via society(op="adjust_bond") with mixed respect/warmth + irritation
+    let step1 = execute_tool(
+        &engine,
+        "society",
+        json!({
+            "op": "adjust_bond",
+            "source_id": "archivist-bren",
+            "target_id": "aria-vale",
+            "relation_type": "mentor",
+            "deltas": { "respect": 38, "warmth": 28, "trust": 24, "affection": 18 },
+            "reason": "Spotless copy work and disciplined evening practice"
+        }),
+    )
+    .unwrap();
+    assert_eq!(step1["bond_stage"], "Cordial / Familiar");
+    assert_eq!(step1["milestone_crossed"], true);
+
+    // 2. Acute directed anger spike cascades into Bren's personal mood & updates stage qualifier
+    let step2 = execute_tool(
+        &engine,
+        "adjust_bond",
+        json!({
+            "source_id": "archivist-bren",
+            "target_id": "aria-vale",
+            "relation_type": "mentor",
+            "deltas": { "anger": 70 },
+            "reason": "Aria talked back during apothecary drill"
+        }),
+    )
+    .unwrap();
+    assert!(step2["bond_stage"]
+        .as_str()
+        .unwrap()
+        .contains("Currently Irritated"));
+
+    // Personal emotional state cascaded automatically!
+    let prof = engine.get_character_profile("archivist-bren").unwrap();
+    assert_eq!(prof.emotional_state.anger, 70);
+    assert_eq!(prof.emotional_state.derived_mood(), "Furious");
+
+    // 3. Gradual inertia damps high-tier slow-burn affection gains (65 + 20 -> damped < 85)
+    execute_tool(
+        &engine,
+        "adjust_bond",
+        json!({
+            "source_id": "archivist-bren",
+            "target_id": "aria-vale",
+            "relation_type": "mentor",
+            "set": { "affection": 65 },
+            "reason": "Seed high-tier test"
+        }),
+    )
+    .unwrap();
+    let damped = execute_tool(
+        &engine,
+        "adjust_bond",
+        json!({
+            "source_id": "archivist-bren",
+            "target_id": "aria-vale",
+            "relation_type": "mentor",
+            "axis": "affection",
+            "delta": 20,
+            "gradual": true,
+            "reason": "Quiet kindness during rainstorm"
+        }),
+    )
+    .unwrap();
+    let new_aff = damped["dimensions"]["affection"].as_i64().unwrap();
+    assert!(new_aff > 65 && new_aff < 85, "High-tier gradual inertia should damp +20 (got {new_aff})");
+
+    // 4. Advance time by 24h -> acute anger settles, severe unresolved anger bleeds into resentment,
+    //    while persistent affection remains intact!
+    execute_tool(
+        &engine,
+        "advance_time",
+        json!({ "minutes": 1440, "reason": "Full day passes without apology" }),
+    )
+    .unwrap();
+    let prof_after = engine.get_character_profile("archivist-bren").unwrap();
+    assert!(prof_after.emotional_state.anger < 70, "Personal anger should settle over 24h");
+    let rels_after = engine.db().list_relations_for_entity("archivist-bren").unwrap();
+    let rel_after = rels_after
+        .iter()
+        .find(|r| r.source_id == "archivist-bren" && r.target_id == "aria-vale")
+        .unwrap();
+    assert!(rel_after.dimensions.anger.unwrap_or(0) < 70, "Directed anger should settle over 24h");
+    assert!(rel_after.dimensions.resentment.unwrap_or(0) >= 1, "Unresolved severe anger should leave slight resentment");
+    assert_eq!(rel_after.dimensions.affection.unwrap_or(0), new_aff, "Deep affection should not evaporate overnight");
+
+    // 5. Epistemic isolation: GM scene context surfaces mood & bond stage; Player POV strips them!
+    let gm_ctx = execute_tool(
+        &engine,
+        "get_scene_context",
+        json!({ "location_id": "glass-hollow", "perspective": "gm" }),
+    )
+    .unwrap();
+    let gm_secrets = gm_ctx["gm_only_secrets"].to_string();
+    assert!(gm_secrets.contains("NPC Mood (`archivist-bren`)") || gm_secrets.contains("Stage:"));
+
+    let pc_ctx = execute_tool(
+        &engine,
+        "get_scene_context",
+        json!({ "location_id": "glass-hollow", "perspective": "player" }),
+    )
+    .unwrap();
+    assert!(pc_ctx["gm_only_secrets"].as_array().map(|a| a.is_empty()).unwrap_or(true));
+
+    // 6. Web API endpoints work cleanly
+    let (st_em, _, body_em) = dispatch_http(
+        &engine,
+        "POST",
+        "/api/characters/emotion",
+        br#"{"character_id":"archivist-bren","emotion":"embarrassment","delta":30,"reason":"Caught humming"}"#,
+    );
+    assert_eq!(st_em, 200);
+    let em_json: serde_json::Value = serde_json::from_slice(&body_em).unwrap();
+    assert_eq!(em_json["emotional_state"]["embarrassment"], 30);
+
+    let (st_ch, _, body_ch) = dispatch_http(&engine, "GET", "/api/characters/archivist-bren", b"");
+    assert_eq!(st_ch, 200);
+    let ch_json: serde_json::Value = serde_json::from_slice(&body_ch).unwrap();
+    assert!(ch_json["derived_mood"].as_str().is_some());
+    assert!(ch_json["bond_stages"].as_array().unwrap().len() >= 1);
+}

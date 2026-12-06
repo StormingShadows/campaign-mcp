@@ -567,12 +567,18 @@ pub fn assemble_scene_context(
                     }
                 } else if !rel.dimensions.is_empty() || rel.visibility == "gm_secret" {
                     let dim_txt = rel.dimensions.format_compact();
+                    let stage_txt = if !rel.dimensions.is_empty() {
+                        format!(" | Stage: {}", rel.dimensions.compute_bond_stage())
+                    } else {
+                        String::new()
+                    };
                     gm_only_secrets.push(format!(
-                        "Hidden relation: {} -[{}]-> {} [{}]{}",
+                        "Hidden relation: {} -[{}]-> {} [{}{}]{}",
                         rel.source_id,
                         rel.relation_type,
                         rel.target_id,
                         rel.visibility,
+                        stage_txt,
                         if dim_txt.is_empty() {
                             String::new()
                         } else {
@@ -938,9 +944,15 @@ pub fn assemble_scene_context(
                 }
             }
         }
-        // Surface character private secrets only in GM eyes-only block
+        // Surface character private secrets & live emotional state only in GM eyes-only block
         for cid in &present_char_ids {
             if let Ok(Some(ext)) = db.get_character_profile(cid) {
+                if !ext.emotional_state.is_default() {
+                    gm_only_secrets.push(format!(
+                        "NPC Mood (`{cid}`): {}",
+                        ext.emotional_state.format_compact()
+                    ));
+                }
                 for sec in ext.secrets {
                     gm_only_secrets.push(format!("Character secret (`{cid}`): {sec}"));
                 }

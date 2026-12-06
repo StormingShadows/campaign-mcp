@@ -94,6 +94,9 @@ pub struct CharacterProfileExt {
     pub stress: i64,
     #[serde(default = "default_morale")]
     pub morale: i64,
+    /// Structured live emotional state (acute mood, transient emotions, and recent triggers).
+    #[serde(default, skip_serializing_if = "EmotionalState::is_default")]
+    pub emotional_state: EmotionalState,
     #[serde(default)]
     pub current_plans: Vec<String>,
     // Social
@@ -1153,11 +1156,302 @@ pub struct ActorKnowledgeBrief {
 }
 
 // ============================================================================
-// 3. Multi-Dimensional Hidden Relationships
+// 2b. NPC Personal Emotional State (Acute Mood, Transient Emotions & Triggers)
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct EmotionalTrigger {
+    #[serde(default)]
+    pub world_time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_entity_id: Option<String>,
+    pub emotion: String,
+    pub delta: i64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmotionalState {
+    /// Dominant live mood label (auto-derived if empty or "auto").
+    #[serde(default)]
+    pub dominant_mood: String,
+    /// Acute anger / irritation (0..=100, settles over time).
+    #[serde(default)]
+    pub anger: i64,
+    /// Acute warmth / fondness / pleasantness (0..=100, settles gently).
+    #[serde(default)]
+    pub warmth: i64,
+    /// Acute anxiety / unease / tension (0..=100, settles over time).
+    #[serde(default)]
+    pub anxiety: i64,
+    /// Acute embarrassment / fluster (0..=100, settles quickly).
+    #[serde(default)]
+    pub embarrassment: i64,
+    /// Acute melancholy / sorrow / heaviness (0..=100, settles slowly).
+    #[serde(default)]
+    pub melancholy: i64,
+    /// Acute pride / wounded pride / composure swell (0..=100).
+    #[serde(default)]
+    pub pride: i64,
+    /// Extensible named emotions (e.g. curiosity, amusement, guilt, awe, jealousy).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_emotions: BTreeMap<String, i64>,
+    /// Points per 24h that acute emotions cool down toward baseline (default 12).
+    #[serde(default = "default_cool_rate")]
+    pub cool_rate_per_day: i64,
+    /// Recent emotional impressions/triggers (capped to 12 most recent).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_triggers: Vec<EmotionalTrigger>,
+    #[serde(default)]
+    pub updated_at_world_time: String,
+}
+
+fn default_cool_rate() -> i64 {
+    12
+}
+
+impl Default for EmotionalState {
+    fn default() -> Self {
+        Self {
+            dominant_mood: String::new(),
+            anger: 0,
+            warmth: 0,
+            anxiety: 0,
+            embarrassment: 0,
+            melancholy: 0,
+            pride: 0,
+            custom_emotions: BTreeMap::new(),
+            cool_rate_per_day: default_cool_rate(),
+            recent_triggers: Vec::new(),
+            updated_at_world_time: String::new(),
+        }
+    }
+}
+
+impl EmotionalState {
+    pub fn is_default(&self) -> bool {
+        self.dominant_mood.is_empty()
+            && self.anger == 0
+            && self.warmth == 0
+            && self.anxiety == 0
+            && self.embarrassment == 0
+            && self.melancholy == 0
+            && self.pride == 0
+            && self.custom_emotions.is_empty()
+            && self.recent_triggers.is_empty()
+    }
+
+    pub fn derived_mood(&self) -> String {
+        let custom_override = self.dominant_mood.trim();
+        if !custom_override.is_empty() && !custom_override.eq_ignore_ascii_case("auto") {
+            return custom_override.to_string();
+        }
+        if self.anger >= 70 {
+            return "Furious".to_string();
+        }
+        if self.anger >= 45 {
+            return if self.warmth >= 30 {
+                "Conflicted & Angry".to_string()
+            } else {
+                "Angry".to_string()
+            };
+        }
+        if self.embarrassment >= 55 {
+            return "Flustered".to_string();
+        }
+        if self.anxiety >= 60 {
+            return "Anxious".to_string();
+        }
+        if self.melancholy >= 55 {
+            return "Melancholic".to_string();
+        }
+        if self.anger >= 22 {
+            return if self.warmth >= 25 {
+                "Exasperated (Softening)".to_string()
+            } else {
+                "Irritated".to_string()
+            };
+        }
+        if self.warmth >= 60 {
+            return "Deeply Warm".to_string();
+        }
+        if self.warmth >= 30 {
+            return "Warm & Pleased".to_string();
+        }
+        if self.embarrassment >= 25 {
+            return "Self-Conscious".to_string();
+        }
+        if self.anxiety >= 28 {
+            return "Wary / Tense".to_string();
+        }
+        if self.melancholy >= 25 {
+            return "Wistful".to_string();
+        }
+        if self.pride >= 45 {
+            return "Proud & Poised".to_string();
+        }
+        if self.warmth >= 12 {
+            return "Mildly Pleased".to_string();
+        }
+        "Composed".to_string()
+    }
+
+    pub fn apply_delta(
+        &mut self,
+        emotion: &str,
+        delta: i64,
+        world_time: &str,
+        source_entity_id: Option<String>,
+        reason: &str,
+    ) -> (i64, i64) {
+        let key = emotion.trim().to_lowercase().replace('-', "_");
+        let (before, after) = match key.as_str() {
+            "anger" | "irritation" | "annoyance" | "rage" => {
+                let b = self.anger;
+                self.anger = (b + delta).clamp(0, 100);
+                (b, self.anger)
+            }
+            "warmth" | "fondness" | "happiness" | "joy" | "contentment" => {
+                let b = self.warmth;
+                self.warmth = (b + delta).clamp(0, 100);
+                (b, self.warmth)
+            }
+            "anxiety" | "nervousness" | "fear" | "unease" | "tension" => {
+                let b = self.anxiety;
+                self.anxiety = (b + delta).clamp(0, 100);
+                (b, self.anxiety)
+            }
+            "embarrassment" | "fluster" | "shame" => {
+                let b = self.embarrassment;
+                self.embarrassment = (b + delta).clamp(0, 100);
+                (b, self.embarrassment)
+            }
+            "melancholy" | "sadness" | "grief" | "sorrow" => {
+                let b = self.melancholy;
+                self.melancholy = (b + delta).clamp(0, 100);
+                (b, self.melancholy)
+            }
+            "pride" | "composure" => {
+                let b = self.pride;
+                self.pride = (b + delta).clamp(0, 100);
+                (b, self.pride)
+            }
+            other => {
+                let entry = self.custom_emotions.entry(other.to_string()).or_insert(0);
+                let b = *entry;
+                *entry = (b + delta).clamp(0, 100);
+                (b, *entry)
+            }
+        };
+        if after != before && (!reason.trim().is_empty() || delta.abs() >= 3) {
+            self.recent_triggers.push(EmotionalTrigger {
+                world_time: world_time.to_string(),
+                source_entity_id,
+                emotion: key,
+                delta: after - before,
+                reason: reason.trim().to_string(),
+            });
+            if self.recent_triggers.len() > 12 {
+                let drop_n = self.recent_triggers.len() - 12;
+                self.recent_triggers.drain(0..drop_n);
+            }
+        }
+        self.updated_at_world_time = world_time.to_string();
+        (before, after)
+    }
+
+    /// Gently settles acute transient emotions toward baseline over elapsed hours.
+    /// Returns true if any emotion changed.
+    pub fn settle_hours(&mut self, elapsed_hours: i64, world_time: &str) -> bool {
+        if elapsed_hours <= 0 || self.is_default() {
+            return false;
+        }
+        let rate = self.cool_rate_per_day.max(4) as f64;
+        let base_drop = ((elapsed_hours as f64 / 24.0) * rate).floor() as i64;
+        let fast_drop = ((elapsed_hours as f64 / 24.0) * (rate * 1.6)).floor() as i64;
+        let slow_drop = ((elapsed_hours as f64 / 24.0) * (rate * 0.5)).floor() as i64;
+        if base_drop <= 0 && fast_drop <= 0 && slow_drop <= 0 {
+            return false;
+        }
+        let mut changed = false;
+        let decay = |v: &mut i64, d: i64, ch: &mut bool| {
+            if *v > 0 && d > 0 {
+                let next = (*v - d).max(0);
+                if next != *v {
+                    *v = next;
+                    *ch = true;
+                }
+            }
+        };
+        decay(&mut self.anger, base_drop, &mut changed);
+        decay(&mut self.anxiety, base_drop, &mut changed);
+        decay(&mut self.embarrassment, fast_drop, &mut changed);
+        decay(&mut self.melancholy, slow_drop, &mut changed);
+        decay(&mut self.warmth, slow_drop, &mut changed);
+        decay(&mut self.pride, slow_drop, &mut changed);
+        for v in self.custom_emotions.values_mut() {
+            decay(v, slow_drop, &mut changed);
+        }
+        self.custom_emotions.retain(|_, v| *v > 0);
+        if changed {
+            self.updated_at_world_time = world_time.to_string();
+        }
+        changed
+    }
+
+    pub fn format_compact(&self) -> String {
+        let mut parts = Vec::new();
+        if self.warmth > 0 {
+            parts.push(format!("warmth:{}", self.warmth));
+        }
+        if self.anger > 0 {
+            parts.push(format!("anger:{}", self.anger));
+        }
+        if self.anxiety > 0 {
+            parts.push(format!("anxiety:{}", self.anxiety));
+        }
+        if self.embarrassment > 0 {
+            parts.push(format!("embarrassment:{}", self.embarrassment));
+        }
+        if self.melancholy > 0 {
+            parts.push(format!("melancholy:{}", self.melancholy));
+        }
+        if self.pride > 0 {
+            parts.push(format!("pride:{}", self.pride));
+        }
+        for (k, v) in &self.custom_emotions {
+            if *v > 0 {
+                parts.push(format!("{k}:{v}"));
+            }
+        }
+        if parts.is_empty() {
+            self.derived_mood()
+        } else {
+            format!("{} ({})", self.derived_mood(), parts.join(", "))
+        }
+    }
+}
+
+// ============================================================================
+// 3. Multi-Dimensional Hidden Relationships & Gradually Developing Bonds
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct BondImpression {
+    #[serde(default)]
+    pub world_time: String,
+    #[serde(default)]
+    pub deltas: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub stage_after: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct RelationshipDimensions {
+    // --- Core persistent relational axes (0..=100) ---
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1170,6 +1464,37 @@ pub struct RelationshipDimensions {
     pub resentment: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependence: Option<i64>,
+    // --- Full-range emotional & gradual bond axes (0..=100) ---
+    /// Directed acute anger/irritation toward this target (decays over time; severe unresolved anger bleeds into resentment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anger: Option<i64>,
+    /// Directed day-to-day ease, friendliness & comfort (often precedes deep affection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmth: Option<i64>,
+    /// Felt gratitude & appreciation for help, favors, healing, or loyalty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gratitude: Option<i64>,
+    /// Watchfulness, doubt, or sense of concealed motives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspicion: Option<i64>,
+    /// Slow-burn emotional closeness, vulnerability, and shared inner circle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intimacy: Option<i64>,
+    /// Envy, possessiveness, or competitive sting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jealousy: Option<i64>,
+    /// Remorse or sense of having wronged the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guilt: Option<i64>,
+    /// Instinctive urge to shield, mentor, or look out for the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protectiveness: Option<i64>,
+    /// Optional explicit bond stage label override (otherwise computed dynamically).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond_stage: Option<String>,
+    /// Chronological emotional impression log tracking how this bond developed (capped to 12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bond_history: Vec<BondImpression>,
 }
 
 impl RelationshipDimensions {
@@ -1180,27 +1505,207 @@ impl RelationshipDimensions {
             && self.fear.is_none()
             && self.resentment.is_none()
             && self.dependence.is_none()
+            && self.anger.is_none()
+            && self.warmth.is_none()
+            && self.gratitude.is_none()
+            && self.suspicion.is_none()
+            && self.intimacy.is_none()
+            && self.jealousy.is_none()
+            && self.guilt.is_none()
+            && self.protectiveness.is_none()
+            && self.bond_stage.is_none()
+            && self.bond_history.is_empty()
+    }
+
+    pub fn get_axis(&self, axis: &str) -> Option<i64> {
+        match axis.trim().to_lowercase().replace('-', "_").as_str() {
+            "trust" => self.trust,
+            "respect" => self.respect,
+            "affection" => self.affection,
+            "fear" => self.fear,
+            "resentment" => self.resentment,
+            "dependence" => self.dependence,
+            "anger" => self.anger,
+            "warmth" => self.warmth,
+            "gratitude" => self.gratitude,
+            "suspicion" => self.suspicion,
+            "intimacy" => self.intimacy,
+            "jealousy" => self.jealousy,
+            "guilt" => self.guilt,
+            "protectiveness" => self.protectiveness,
+            _ => None,
+        }
+    }
+
+    pub fn set_axis(&mut self, axis: &str, value: i64) -> bool {
+        let v = value.clamp(0, 100);
+        match axis.trim().to_lowercase().replace('-', "_").as_str() {
+            "trust" => self.trust = Some(v),
+            "respect" => self.respect = Some(v),
+            "affection" => self.affection = Some(v),
+            "fear" => self.fear = Some(v),
+            "resentment" => self.resentment = Some(v),
+            "dependence" => self.dependence = Some(v),
+            "anger" => self.anger = Some(v),
+            "warmth" => self.warmth = Some(v),
+            "gratitude" => self.gratitude = Some(v),
+            "suspicion" => self.suspicion = Some(v),
+            "intimacy" => self.intimacy = Some(v),
+            "jealousy" => self.jealousy = Some(v),
+            "guilt" => self.guilt = Some(v),
+            "protectiveness" => self.protectiveness = Some(v),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Applies an incremental delta to an emotional/bond axis with optional high-tier inertia
+    /// so deep bonds (affection, trust, intimacy, respect, protectiveness) develop gradually!
+    pub fn apply_axis_delta(&mut self, axis: &str, raw_delta: i64, gradual: bool) -> Option<(i64, i64)> {
+        let key = axis.trim().to_lowercase().replace('-', "_");
+        let cur = self.get_axis(&key).unwrap_or(0);
+        let is_slow_burn = matches!(
+            key.as_str(),
+            "affection" | "trust" | "intimacy" | "respect" | "protectiveness"
+        );
+        let effective_delta = if gradual && is_slow_burn && raw_delta > 0 {
+            // Gentle diminishing returns at high tiers so deep bonds feel earned over seasons
+            let mult = if cur >= 80 {
+                0.45
+            } else if cur >= 60 {
+                0.65
+            } else if cur >= 40 {
+                0.85
+            } else {
+                1.0
+            };
+            let scaled = ((raw_delta as f64) * mult).round() as i64;
+            scaled.max(1).min(raw_delta)
+        } else {
+            raw_delta
+        };
+        let next = (cur + effective_delta).clamp(0, 100);
+        if !self.set_axis(&key, next) {
+            return None;
+        }
+        Some((cur, next))
+    }
+
+    /// Computes a nuanced, human-readable Bond Stage reflecting both positive attachment
+    /// and complex tensions (e.g. "Respectful but Guarded", "Fond yet Irritated").
+    pub fn compute_bond_stage(&self) -> String {
+        if let Some(ref ov) = self.bond_stage {
+            let t = ov.trim();
+            if !t.is_empty() && !t.eq_ignore_ascii_case("auto") {
+                return t.to_string();
+            }
+        }
+        let trust = self.trust.unwrap_or(0);
+        let respect = self.respect.unwrap_or(0);
+        let affection = self.affection.unwrap_or(0);
+        let warmth = self.warmth.unwrap_or(0);
+        let intimacy = self.intimacy.unwrap_or(0);
+        let gratitude = self.gratitude.unwrap_or(0);
+        let protect = self.protectiveness.unwrap_or(0);
+        let resentment = self.resentment.unwrap_or(0);
+        let anger = self.anger.unwrap_or(0);
+        let suspicion = self.suspicion.unwrap_or(0);
+        let fear = self.fear.unwrap_or(0);
+
+        let pos_depth = (affection * 3 + trust * 3 + intimacy * 2 + warmth + respect + protect) / 11;
+        let neg_weight = (resentment * 3 + anger * 2 + suspicion * 2 + fear) / 8;
+
+        // Primary stage
+        let base = if resentment >= 65 || (neg_weight >= 55 && pos_depth < 25) {
+            "Bitter / Hostile"
+        } else if resentment >= 40 || (anger >= 50 && pos_depth < 30) {
+            "Antagonistic"
+        } else if pos_depth >= 78 && intimacy >= 65 && affection >= 70 {
+            "Devoted"
+        } else if pos_depth >= 62 && (affection >= 55 || intimacy >= 50) {
+            "Deeply Bonded"
+        } else if pos_depth >= 48 || (trust >= 55 && respect >= 50) {
+            "Trusted Confidant"
+        } else if pos_depth >= 34 || (warmth >= 40 && trust >= 30) {
+            "Warm Companion"
+        } else if pos_depth >= 22 || respect >= 35 || warmth >= 25 || gratitude >= 35 {
+            "Cordial / Familiar"
+        } else if neg_weight >= 22 || suspicion >= 35 {
+            "Wary / Guarded"
+        } else if trust >= 10 || respect >= 15 || warmth >= 10 || affection >= 10 {
+            "Guarded Acquaintance"
+        } else {
+            "Stranger"
+        };
+
+        // Nuanced mixed-emotion qualifiers
+        if anger >= 35 && (affection >= 25 || warmth >= 25 || respect >= 35) {
+            return format!("{base} (Currently Irritated)");
+        }
+        if suspicion >= 35 && (respect >= 35 || trust >= 25 || affection >= 25) {
+            return format!("{base} (Yet Watchful)");
+        }
+        if protect >= 45 && affection >= 25 && intimacy < 50 {
+            return format!("{base} (Protective)");
+        }
+        if gratitude >= 45 && trust < 35 {
+            return format!("{base} (Indebted)");
+        }
+        base.to_string()
+    }
+
+    /// Settles directed acute `anger` over elapsed hours; severe unresolved anger (>= 60)
+    /// bleeds a tiny lasting residue into `resentment` unless buffered by high affection/trust.
+    pub fn settle_hours(&mut self, elapsed_hours: i64) -> bool {
+        if elapsed_hours <= 0 {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(cur_anger) = self.anger {
+            if cur_anger > 0 {
+                let drop = ((elapsed_hours as f64 / 24.0) * 10.0).floor() as i64;
+                if drop > 0 {
+                    // Unresolved severe anger bleeds +1..+2 into resentment if bond isn't deeply warm
+                    if cur_anger >= 60 && elapsed_hours >= 12 {
+                        let buffer = (self.affection.unwrap_or(0) + self.trust.unwrap_or(0)) / 2;
+                        if buffer < 55 {
+                            let bleed = if cur_anger >= 80 { 2 } else { 1 };
+                            let next_res = (self.resentment.unwrap_or(0) + bleed).clamp(0, 100);
+                            self.resentment = Some(next_res);
+                        }
+                    }
+                    let next_anger = (cur_anger - drop).max(0);
+                    if next_anger != cur_anger {
+                        self.anger = if next_anger == 0 { None } else { Some(next_anger) };
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
     }
 
     pub fn format_compact(&self) -> String {
         let mut parts = Vec::new();
-        if let Some(v) = self.trust {
-            parts.push(format!("trust:{v}"));
-        }
-        if let Some(v) = self.respect {
-            parts.push(format!("respect:{v}"));
-        }
-        if let Some(v) = self.affection {
-            parts.push(format!("affection:{v}"));
-        }
-        if let Some(v) = self.fear {
-            parts.push(format!("fear:{v}"));
-        }
-        if let Some(v) = self.resentment {
-            parts.push(format!("resentment:{v}"));
-        }
-        if let Some(v) = self.dependence {
-            parts.push(format!("dependence:{v}"));
+        for (name, val) in [
+            ("trust", self.trust),
+            ("respect", self.respect),
+            ("affection", self.affection),
+            ("warmth", self.warmth),
+            ("intimacy", self.intimacy),
+            ("gratitude", self.gratitude),
+            ("protectiveness", self.protectiveness),
+            ("dependence", self.dependence),
+            ("anger", self.anger),
+            ("resentment", self.resentment),
+            ("suspicion", self.suspicion),
+            ("fear", self.fear),
+            ("jealousy", self.jealousy),
+            ("guilt", self.guilt),
+        ] {
+            if let Some(v) = val {
+                parts.push(format!("{name}:{v}"));
+            }
         }
         parts.join(", ")
     }

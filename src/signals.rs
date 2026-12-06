@@ -153,7 +153,17 @@ pub fn evaluate_live_signals(
             }
             continue;
         }
-        if sig.status == "active" && matches_focus(&sig.entity_ids, sig.location_id.as_deref(), &sig.severity) {
+        if sig.status == "paused" {
+            continue;
+        }
+        let is_director = sig.category.eq_ignore_ascii_case("director");
+        let director_global_or_critical = is_director
+            && ((sig.entity_ids.is_empty() && sig.location_id.is_none())
+                || sig.severity.eq_ignore_ascii_case("critical"));
+        if sig.status == "active"
+            && (director_global_or_critical
+                || matches_focus(&sig.entity_ids, sig.location_id.as_deref(), &sig.severity))
+        {
             let key = if sig.dedup_key.is_empty() {
                 sig.id.clone()
             } else {
@@ -908,8 +918,11 @@ pub fn evaluate_live_signals(
 
     let mut out: Vec<EngineSignal> = by_dedup.into_values().collect();
     out.sort_by(|a, b| {
-        severity_rank(&b.severity)
-            .cmp(&severity_rank(&a.severity))
+        let a_dir = u8::from(a.category.eq_ignore_ascii_case("director"));
+        let b_dir = u8::from(b.category.eq_ignore_ascii_case("director"));
+        b_dir
+            .cmp(&a_dir)
+            .then_with(|| severity_rank(&b.severity).cmp(&severity_rank(&a.severity)))
             .then_with(|| b.source_event_seq.unwrap_or(0).cmp(&a.source_event_seq.unwrap_or(0)))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -956,32 +969,81 @@ pub fn render_signals_markdown(signals: &[EngineSignal]) -> String {
         return String::new();
     }
     let mut out = String::new();
-    let _ = writeln!(out, "## Engine Alarms & Active Directives ({})", signals.len());
-    let _ = writeln!(
-        out,
-        "> *(Ledger advisories for the GM — you hold full narrative authority to invoke, time, adapt, or override any story hook.)*"
-    );
-    for s in signals {
-        let badge = match s.severity.as_str() {
-            "critical" => "[CRITICAL]",
-            "warning" => "[WARNING]",
-            _ => "[INFO]",
-        };
-        let sec_badge = if s.visibility.eq_ignore_ascii_case("gm_secret") {
-            " [GM SECRET — DO NOT DISCLOSE]"
-        } else {
-            ""
-        };
-        let _ = write!(
+    let (director_directives, engine_alarms): (Vec<&EngineSignal>, Vec<&EngineSignal>) = signals
+        .iter()
+        .partition(|s| s.category.eq_ignore_ascii_case("director"));
+
+    if !director_directives.is_empty() {
+        let _ = writeln!(
             out,
-            "- **{badge}{sec_badge} `{}` — {}:** {}",
-            s.code, s.title, s.summary
+            "## Director's Channel — Mandatory GM Directives ({})",
+            director_directives.len()
         );
-        if !s.suggested_actions.is_empty() {
-            let _ = write!(out, " *(Next: {})*", s.suggested_actions.join(" ; "));
+        let _ = writeln!(
+            out,
+            "> *(Showrunner / Director channel — GM SECRET, NEVER DISCLOSE TO PLAYER. Honor and weave these directives organically into the scene, then resolve via `manage_signals(op='resolve', signal_id='...')` once fulfilled.)*"
+        );
+        for s in &director_directives {
+            let badge = match s.severity.as_str() {
+                "critical" => "[PRIORITY: CRITICAL]",
+                "warning" => "[PRIORITY: HIGH]",
+                _ => "[PRIORITY: NOTE]",
+            };
+            let _ = write!(
+                out,
+                "- **{badge} [GM SECRET — DO NOT DISCLOSE] `{}` — {}:** {}",
+                s.id, s.title, s.summary
+            );
+            if !s.entity_ids.is_empty() || s.location_id.is_some() {
+                let mut scopes = Vec::new();
+                if let Some(ref loc) = s.location_id {
+                    scopes.push(format!("place:{loc}"));
+                }
+                if !s.entity_ids.is_empty() {
+                    scopes.push(format!("entities:{}", s.entity_ids.join(",")));
+                }
+                let _ = write!(out, " *(Scope: {})*", scopes.join(" | "));
+            }
+            if !s.suggested_actions.is_empty() {
+                let _ = write!(out, " *(Checklist: {})*", s.suggested_actions.join(" ; "));
+            }
+            let _ = writeln!(out);
         }
         let _ = writeln!(out);
     }
-    let _ = writeln!(out);
+
+    if !engine_alarms.is_empty() {
+        let _ = writeln!(
+            out,
+            "## Engine Alarms & Active Directives ({})",
+            engine_alarms.len()
+        );
+        let _ = writeln!(
+            out,
+            "> *(Ledger advisories for the GM — you hold full narrative authority to invoke, time, adapt, or override any story hook.)*"
+        );
+        for s in &engine_alarms {
+            let badge = match s.severity.as_str() {
+                "critical" => "[CRITICAL]",
+                "warning" => "[WARNING]",
+                _ => "[INFO]",
+            };
+            let sec_badge = if s.visibility.eq_ignore_ascii_case("gm_secret") {
+                " [GM SECRET — DO NOT DISCLOSE]"
+            } else {
+                ""
+            };
+            let _ = write!(
+                out,
+                "- **{badge}{sec_badge} `{}` — {}:** {}",
+                s.code, s.title, s.summary
+            );
+            if !s.suggested_actions.is_empty() {
+                let _ = write!(out, " *(Next: {})*", s.suggested_actions.join(" ; "));
+            }
+            let _ = writeln!(out);
+        }
+        let _ = writeln!(out);
+    }
     out
 }

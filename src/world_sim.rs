@@ -1905,6 +1905,18 @@ pub struct MapGridCell {
     pub passable: bool,
     #[serde(default)]
     pub hazards: Vec<String>,
+    /// Overlaid infrastructure & spatial features (e.g. "stone_bridge", "bridge", "canal",
+    /// "avenue", "imperial_road", "city_wall", "gate", "water_gate", "wharf", "dock", "market",
+    /// "plaza", "garden", "yamen", "warehouse", "watchtower", "shrine", "ferry", "ford").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// Optional named district, ward, or zone (e.g. "Dragon Bridge Commercial Ward").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub district: String,
+    /// Genre-agnostic 0..=100 saturation/intensity channels for heatmaps & rich spatial telemetry
+    /// (e.g. "prosperity", "density", "security", "spiritual_qi", "foot_traffic", "underworld").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saturation: BTreeMap<String, u8>,
     #[serde(default)]
     pub notes: String,
     #[serde(default)]
@@ -1984,6 +1996,12 @@ pub fn format_grid_neighborhood_lines(
                 continue;
             }
             let mut desc = c.terrain.clone();
+            if !c.features.is_empty() {
+                desc.push_str(&format!(" ({})", c.features.join(", ")));
+            }
+            if !c.district.is_empty() {
+                desc.push_str(&format!(" {{{}}}", c.district));
+            }
             if let Some(ref pid) = c.place_id {
                 desc.push_str(&format!(" [Place: `{pid}`]"));
             }
@@ -1991,6 +2009,18 @@ pub fn format_grid_neighborhood_lines(
                 desc.push_str(&format!(" [Landmark: {}]", c.landmark_name));
             } else if !c.label.is_empty() {
                 desc.push_str(&format!(" [{}]", c.label));
+            }
+            if !c.saturation.is_empty() {
+                let sat_str: Vec<String> = c
+                    .saturation
+                    .iter()
+                    .filter(|(_, &v)| v >= 50)
+                    .take(3)
+                    .map(|(k, v)| format!("{k}:{v}"))
+                    .collect();
+                if !sat_str.is_empty() {
+                    desc.push_str(&format!(" <{}>", sat_str.join(", ")));
+                }
             }
             if !c.passable {
                 desc.push_str(" (IMPASSABLE)");
@@ -2008,8 +2038,8 @@ pub fn format_grid_neighborhood_lines(
         lines.push(format!("- **Adjacent Cells (3x3):** {}", adj.join(" | ")));
     }
 
-    // 2. Nearest placed cities / landmarks on the same grid (beyond immediate cell)
-    let mut distant: Vec<(f64, String)> = Vec::new();
+    // 2. Nearest placed cities / landmarks on the same grid (beyond immediate cell), deduplicated by name
+    let mut distant: Vec<(f64, String, String)> = Vec::new();
     for c in cells {
         if c.x == cx && c.y == cy {
             continue;
@@ -2027,6 +2057,13 @@ pub fn format_grid_neighborhood_lines(
             continue; // already covered in 3x3 adjacent list
         }
         let bearing = compass_bearing(dx, dy);
+        let dedup_name = if let Some(ref pid) = c.place_id {
+            pid.to_ascii_lowercase()
+        } else if !c.landmark_name.is_empty() {
+            c.landmark_name.trim().to_ascii_lowercase()
+        } else {
+            c.label.trim().to_ascii_lowercase()
+        };
         let name = if let Some(ref pid) = c.place_id {
             if !c.label.is_empty() {
                 format!("{} (`{pid}`)", c.label)
@@ -2040,15 +2077,148 @@ pub fn format_grid_neighborhood_lines(
         };
         distant.push((
             dist,
+            dedup_name,
             format!("{name} at ({},{}) — {:.1} cells {bearing}", c.x, c.y, dist),
         ));
     }
     distant.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal));
-    if !distant.is_empty() {
-        let top: Vec<String> = distant.into_iter().take(6).map(|(_, s)| s).collect();
+    let mut seen_names = BTreeSet::new();
+    let mut top = Vec::new();
+    for (_, dn, formatted) in distant {
+        if seen_names.insert(dn) {
+            top.push(formatted);
+            if top.len() >= 8 {
+                break;
+            }
+        }
+    }
+    if !top.is_empty() {
         lines.push(format!("- **Bearings to Nearby Landmarks/Places:** {}", top.join(" | ")));
     }
     lines
+}
+
+/// Computes compact district summaries, terrain/feature histograms, saturation channel inventory,
+/// and high-signal key cells so large high-resolution maps stay token-efficient for LLM contexts.
+pub fn summarize_grid_metadata(
+    cells: &[MapGridCell],
+    include_gm_secrets: bool,
+) -> (
+    BTreeMap<String, usize>,
+    BTreeMap<String, usize>,
+    Vec<String>,
+    Vec<serde_json::Value>,
+    Vec<MapGridCell>,
+) {
+    let mut terrain_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut feature_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sat_channels: BTreeSet<String> = BTreeSet::new();
+
+    struct DistAcc {
+        count: usize,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        sat_sums: BTreeMap<String, (u64, usize)>,
+    }
+    let mut districts_map: BTreeMap<String, DistAcc> = BTreeMap::new();
+    let mut key_cells: Vec<MapGridCell> = Vec::new();
+    let mut seen_plain_labels: BTreeSet<String> = BTreeSet::new();
+
+    for c in cells {
+        if !include_gm_secrets && c.fog_status.eq_ignore_ascii_case("unexplored") {
+            continue;
+        }
+        *terrain_counts.entry(c.terrain.to_ascii_lowercase()).or_insert(0) += 1;
+        for f in &c.features {
+            *feature_counts.entry(f.to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        for k in c.saturation.keys() {
+            sat_channels.insert(k.clone());
+        }
+        if !c.district.trim().is_empty() {
+            let entry = districts_map.entry(c.district.clone()).or_insert(DistAcc {
+                count: 0,
+                min_x: c.x,
+                max_x: c.x,
+                min_y: c.y,
+                max_y: c.y,
+                sat_sums: BTreeMap::new(),
+            });
+            entry.count += 1;
+            entry.min_x = entry.min_x.min(c.x);
+            entry.max_x = entry.max_x.max(c.x);
+            entry.min_y = entry.min_y.min(c.y);
+            entry.max_y = entry.max_y.max(c.y);
+            for (sk, &sv) in &c.saturation {
+                let s = entry.sat_sums.entry(sk.clone()).or_insert((0, 0));
+                s.0 += sv as u64;
+                s.1 += 1;
+            }
+        }
+
+        let has_major_infra = c.features.iter().any(|f| {
+            matches!(
+                f.to_ascii_lowercase().as_str(),
+                "bridge"
+                    | "stone_bridge"
+                    | "drawbridge"
+                    | "gate"
+                    | "water_gate"
+                    | "wharf"
+                    | "dock"
+                    | "yamen"
+                    | "market"
+                    | "plaza"
+                    | "ferry"
+                    | "ford"
+                    | "temple"
+                    | "shrine"
+                    | "academy"
+                    | "spaceport"
+                    | "watchtower"
+            )
+        });
+        let is_key = c.place_id.is_some()
+            || !c.landmark_name.trim().is_empty()
+            || !c.hazards.is_empty()
+            || has_major_infra
+            || (!c.label.trim().is_empty()
+                && seen_plain_labels.insert(c.label.trim().to_ascii_lowercase()));
+        if is_key {
+            let mut kc = c.clone();
+            if !include_gm_secrets {
+                kc.gm_notes.clear();
+            }
+            key_cells.push(kc);
+        }
+    }
+
+    let districts_out: Vec<serde_json::Value> = districts_map
+        .into_iter()
+        .map(|(name, acc)| {
+            let avg_sat: BTreeMap<String, u64> = acc
+                .sat_sums
+                .into_iter()
+                .map(|(k, (sum, cnt))| (k, (sum + (cnt as u64 / 2)) / cnt.max(1) as u64))
+                .collect();
+            serde_json::json!({
+                "name": name,
+                "cell_count": acc.count,
+                "bounds": [acc.min_x, acc.min_y, acc.max_x, acc.max_y],
+                "avg_saturation": avg_sat
+            })
+        })
+        .collect();
+
+    (
+        terrain_counts,
+        feature_counts,
+        sat_channels.into_iter().collect(),
+        districts_out,
+        key_cells,
+    )
 }
 
 #[cfg(test)]
