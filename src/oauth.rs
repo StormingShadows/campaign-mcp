@@ -1,30 +1,92 @@
+pub(crate) use crate::crypto::constant_time_eq;
+use crate::mcp::ToolScope;
 use rand::Rng;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// In-memory OAuth 2.1 + PKCE + RFC 7591 Dynamic Client Registration store for Chronicle's
+const SUPPORTED_OAUTH_SCOPES: [&str; 2] = ["mcp:tools", "mcp:resources"];
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+fn sha256_hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Validates and normalizes an OAuth 2.1 scope string against `SUPPORTED_OAUTH_SCOPES`.
+/// An empty scope defaults to `"mcp:tools mcp:resources"`. Unknown scopes are rejected (H-1).
+pub fn normalize_oauth_scope(raw: &str) -> std::result::Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("mcp:tools mcp:resources".to_string());
+    }
+    let mut accepted: Vec<&'static str> = Vec::new();
+    for tok in trimmed.split_whitespace() {
+        let Some(&canon) = SUPPORTED_OAUTH_SCOPES.iter().find(|&&s| s == tok) else {
+            return Err(
+                "Unsupported OAuth scope requested. Supported scopes: mcp:tools, mcp:resources",
+            );
+        };
+        if !accepted.contains(&canon) {
+            accepted.push(canon);
+        }
+    }
+    if accepted.is_empty() {
+        return Ok("mcp:tools mcp:resources".to_string());
+    }
+    Ok(accepted.join(" "))
+}
+
+/// Maps a validated OAuth scope string onto Chronicle's `ToolScope` permission model (H-1).
+pub fn oauth_scope_to_tool_scope(scope: &str) -> ToolScope {
+    let tokens: Vec<&str> = scope.split_whitespace().collect();
+    if tokens.contains(&"mcp:tools") {
+        ToolScope::Admin
+    } else if tokens.contains(&"mcp:resources") {
+        ToolScope::Read
+    } else {
+        ToolScope::ReadPublic
+    }
+}
+
+/// OAuth 2.1 + PKCE + RFC 7591 Dynamic Client Registration store for Chronicle's
 /// remote Streamable HTTP MCP server (`/mcp`).
 ///
-/// Designed specifically for web-hosted / tunneled MCP deployments (e.g., Google Colab +
-/// Cloudflare Tunnel / ngrok) connecting to ChatGPT Web/Desktop, Antigravity, or Claude.
+/// Supports optional SQLite persistence (`with_persistence`) so registered clients,
+/// SHA-256-hashed tokens, and brute-force lockout counters survive server restarts (H-2).
 #[derive(Debug)]
 pub struct OAuthStore {
     /// Passphrase/secret required on the interactive `/oauth/authorize` consent page.
     pub admin_secret: String,
+    /// Optional SQLite state file path (stores clients, hashed tokens & lockouts across restarts).
+    persist_path: Option<PathBuf>,
     clients: BTreeMap<String, RegisteredClient>,
     auth_codes: BTreeMap<String, AuthCodeRecord>,
+    /// Keyed by SHA-256 hex hash of the raw access token (never stores raw tokens at rest).
     access_tokens: BTreeMap<String, TokenRecord>,
+    /// Keyed by SHA-256 hex hash of the raw refresh token.
     refresh_tokens: BTreeMap<String, RefreshRecord>,
-    /// Brute-force lockout state for `POST /oauth/authorize`.
+    /// Brute-force lockout state for `POST /oauth/authorize` & `/oauth/ui-login`.
     failed_auth_attempts: u32,
-    auth_locked_until: Option<Instant>,
+    auth_locked_until_ms: Option<i64>,
     /// Failure counter + lockout for `POST /oauth/token` (invalid grants, bad client
     /// credentials, failed PKCE).
     token_failed_attempts: u32,
-    token_locked_until: Option<Instant>,
+    token_locked_until_ms: Option<i64>,
     /// Sliding-window timestamps of recent dynamic client registrations (rate limit).
     register_times: Vec<Instant>,
 }
@@ -46,23 +108,21 @@ struct AuthCodeRecord {
     code_challenge: Option<String>,
     code_challenge_method: String,
     scope: String,
-    expires_at: Instant,
+    expires_at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
 struct TokenRecord {
-    #[allow(dead_code)]
     client_id: String,
-    #[allow(dead_code)]
     scope: String,
-    expires_at: Instant,
+    expires_at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
 struct RefreshRecord {
     client_id: String,
     scope: String,
-    expires_at: Instant,
+    expires_at_ms: i64,
 }
 
 pub struct OAuthHttpResponse {
@@ -75,9 +135,8 @@ pub struct OAuthHttpResponse {
 
 /// A redirect URI is acceptable only if it is a well-formed absolute `https://` URL, or an
 /// `http://` URL on a loopback host (`localhost`, `127.0.0.1`, `[::1]`) for native clients,
-/// and contains no control characters (which would allow response splitting / header
-/// injection through the `Location` header).
-fn redirect_uri_is_acceptable(uri: &str) -> bool {
+/// contains no control characters, and carries no `userinfo@` component (M-3, N-1).
+pub fn redirect_uri_is_acceptable(uri: &str) -> bool {
     if uri.is_empty()
         || uri.len() > 2048
         || uri
@@ -89,6 +148,12 @@ fn redirect_uri_is_acceptable(uri: &str) -> bool {
     let Some((scheme, rest)) = uri.split_once("://") else {
         return false;
     };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Reject empty authority or any userinfo (`user:pass@host`) outright — RFC 8252 loopback
+    // URIs never carry userinfo, and `@` otherwise allows `http://127.0.0.1:443@evil.com`.
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
     let scheme = scheme.to_ascii_lowercase();
     if scheme == "https" {
         return true;
@@ -97,24 +162,240 @@ fn redirect_uri_is_acceptable(uri: &str) -> bool {
         return false;
     }
     // Plain HTTP is only tolerated on loopback (RFC 8252 native-app pattern).
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.split(':').next().unwrap_or("");
-    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6_host, after_close)) = after_open.split_once(']') else {
+            return false;
+        };
+        if !after_close.is_empty() {
+            let Some(port) = after_close.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+        }
+        return ipv6_host == "::1";
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1"
 }
 
 impl OAuthStore {
     pub fn new(admin_secret: String) -> Self {
         Self {
             admin_secret,
+            persist_path: None,
             clients: BTreeMap::new(),
             auth_codes: BTreeMap::new(),
             access_tokens: BTreeMap::new(),
             refresh_tokens: BTreeMap::new(),
             failed_auth_attempts: 0,
-            auth_locked_until: None,
+            auth_locked_until_ms: None,
             token_failed_attempts: 0,
-            token_locked_until: None,
+            token_locked_until_ms: None,
             register_times: Vec::new(),
+        }
+    }
+
+    /// Creates an `OAuthStore` backed by a SQLite file so registered clients, SHA-256-hashed
+    /// access/refresh tokens, and brute-force lockout counters survive server restarts (H-2).
+    pub fn with_persistence(admin_secret: String, db_path: PathBuf) -> Self {
+        let mut store = Self::new(admin_secret);
+        store.persist_path = Some(db_path);
+        if let Err(e) = store.init_and_load_persisted() {
+            eprintln!("[chronicle-oauth] persistence init warning (falling back to memory): {e}");
+        }
+        store
+    }
+
+    fn open_persist_conn(&self) -> Option<Connection> {
+        let path = self.persist_path.as_ref()?;
+        let conn = Connection::open(path).ok()?;
+        let _ = conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS oauth_clients (
+                 client_id TEXT PRIMARY KEY,
+                 client_secret TEXT,
+                 client_name TEXT NOT NULL,
+                 redirect_uris_json TEXT NOT NULL,
+                 token_endpoint_auth_method TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS oauth_access_tokens (
+                 token_hash TEXT PRIMARY KEY,
+                 client_id TEXT NOT NULL,
+                 scope TEXT NOT NULL,
+                 expires_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
+                 token_hash TEXT PRIMARY KEY,
+                 client_id TEXT NOT NULL,
+                 scope TEXT NOT NULL,
+                 expires_at_ms INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS oauth_lockouts (
+                 key TEXT PRIMARY KEY,
+                 failed_attempts INTEGER NOT NULL,
+                 locked_until_ms INTEGER
+             );",
+        );
+        Some(conn)
+    }
+
+    fn init_and_load_persisted(&mut self) -> anyhow::Result<()> {
+        let Some(conn) = self.open_persist_conn() else {
+            return Ok(());
+        };
+        let now = now_epoch_ms();
+        let _ = conn.execute(
+            "DELETE FROM oauth_access_tokens WHERE expires_at_ms <= ?1",
+            params![now],
+        );
+        let _ = conn.execute(
+            "DELETE FROM oauth_refresh_tokens WHERE expires_at_ms <= ?1",
+            params![now],
+        );
+
+        let mut stmt = conn.prepare(
+            "SELECT client_id, client_secret, client_name, redirect_uris_json, token_endpoint_auth_method FROM oauth_clients",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let uris_json: String = r.get(3)?;
+            let redirect_uris: Vec<String> = serde_json::from_str(&uris_json).unwrap_or_default();
+            Ok(RegisteredClient {
+                client_id: r.get(0)?,
+                client_secret: r.get(1)?,
+                client_name: r.get(2)?,
+                redirect_uris,
+                token_endpoint_auth_method: r.get(4)?,
+            })
+        })?;
+        for c in rows.flatten() {
+            self.clients.insert(c.client_id.clone(), c);
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT token_hash, client_id, scope, expires_at_ms FROM oauth_access_tokens WHERE expires_at_ms > ?1",
+        )?;
+        let rows = stmt.query_map(params![now], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                TokenRecord {
+                    client_id: r.get(1)?,
+                    scope: r.get(2)?,
+                    expires_at_ms: r.get(3)?,
+                },
+            ))
+        })?;
+        for (h, rec) in rows.flatten() {
+            self.access_tokens.insert(h, rec);
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT token_hash, client_id, scope, expires_at_ms FROM oauth_refresh_tokens WHERE expires_at_ms > ?1",
+        )?;
+        let rows = stmt.query_map(params![now], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                RefreshRecord {
+                    client_id: r.get(1)?,
+                    scope: r.get(2)?,
+                    expires_at_ms: r.get(3)?,
+                },
+            ))
+        })?;
+        for (h, rec) in rows.flatten() {
+            self.refresh_tokens.insert(h, rec);
+        }
+
+        let mut stmt =
+            conn.prepare("SELECT key, failed_attempts, locked_until_ms FROM oauth_lockouts")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        for (k, attempts, until) in rows.flatten() {
+            let active_until = until.filter(|&u| u > now);
+            if k == "auth" {
+                self.failed_auth_attempts = if active_until.is_some() || until.is_none() {
+                    attempts
+                } else {
+                    0
+                };
+                self.auth_locked_until_ms = active_until;
+            } else if k == "token" {
+                self.token_failed_attempts = if active_until.is_some() || until.is_none() {
+                    attempts
+                } else {
+                    0
+                };
+                self.token_locked_until_ms = active_until;
+            }
+        }
+        Ok(())
+    }
+
+    fn persist_client(&self, reg: &RegisteredClient) {
+        if let Some(conn) = self.open_persist_conn() {
+            let uris_json = serde_json::to_string(&reg.redirect_uris).unwrap_or_else(|_| "[]".to_string());
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO oauth_clients (client_id, client_secret, client_name, redirect_uris_json, token_endpoint_auth_method) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    reg.client_id,
+                    reg.client_secret,
+                    reg.client_name,
+                    uris_json,
+                    reg.token_endpoint_auth_method
+                ],
+            );
+        }
+    }
+
+    fn persist_access_token(&self, token_hash: &str, rec: &TokenRecord) {
+        if let Some(conn) = self.open_persist_conn() {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO oauth_access_tokens (token_hash, client_id, scope, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![token_hash, rec.client_id, rec.scope, rec.expires_at_ms],
+            );
+        }
+    }
+
+    fn persist_refresh_token(&self, token_hash: &str, rec: &RefreshRecord) {
+        if let Some(conn) = self.open_persist_conn() {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO oauth_refresh_tokens (token_hash, client_id, scope, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![token_hash, rec.client_id, rec.scope, rec.expires_at_ms],
+            );
+        }
+    }
+
+    fn delete_persisted_refresh_token(&self, token_hash: &str) {
+        if let Some(conn) = self.open_persist_conn() {
+            let _ = conn.execute(
+                "DELETE FROM oauth_refresh_tokens WHERE token_hash = ?1",
+                params![token_hash],
+            );
+        }
+    }
+
+    fn persist_lockout(&self, key: &str, attempts: u32, locked_until_ms: Option<i64>) {
+        if let Some(conn) = self.open_persist_conn() {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO oauth_lockouts (key, failed_attempts, locked_until_ms) VALUES (?1, ?2, ?3)",
+                params![key, attempts, locked_until_ms],
+            );
         }
     }
 
@@ -125,19 +406,24 @@ impl OAuthStore {
         format!("{prefix}{}", base64url_nopad(&bytes))
     }
 
-    /// Validates whether a Bearer token matches an active, non-expired OAuth access token.
-    pub fn validate_access_token(&mut self, token: &str) -> bool {
-        let now = Instant::now();
-        self.access_tokens.retain(|_, v| v.expires_at > now);
-        self.access_tokens.contains_key(token)
+    /// Validates a Bearer token against active, non-expired OAuth access tokens (hashed at rest)
+    /// and returns `(client_id, ToolScope)` honoring the granted OAuth scope (H-1).
+    pub fn validate_access_token(&mut self, token: &str) -> Option<(String, ToolScope)> {
+        let now = now_epoch_ms();
+        self.access_tokens.retain(|_, v| v.expires_at_ms > now);
+        let hash = sha256_hex(token);
+        self.access_tokens
+            .get(&hash)
+            .map(|rec| (rec.client_id.clone(), oauth_scope_to_tool_scope(&rec.scope)))
     }
 
     /// Fails the token endpoint and counts the failure towards the brute-force lockout.
     fn token_fail(&mut self, error: &str, description: &str) -> OAuthHttpResponse {
         self.token_failed_attempts += 1;
         if self.token_failed_attempts >= 10 {
-            self.token_locked_until = Some(Instant::now() + Duration::from_secs(60));
+            self.token_locked_until_ms = Some(now_epoch_ms() + 60_000);
         }
+        self.persist_lockout("token", self.token_failed_attempts, self.token_locked_until_ms);
         json_resp(
             401,
             "Unauthorized",
@@ -270,6 +556,7 @@ impl OAuthStore {
             redirect_uris: redirect_uris.clone(),
             token_endpoint_auth_method: auth_method.clone(),
         };
+        self.persist_client(&reg);
         self.clients.insert(client_id.clone(), reg);
 
         let mut resp = json!({
@@ -297,10 +584,17 @@ impl OAuthStore {
             .cloned()
             .unwrap_or_else(|| "code".to_string());
         let state = query.get("state").cloned().unwrap_or_default();
-        let scope = query
-            .get("scope")
-            .cloned()
-            .unwrap_or_else(|| "mcp:tools mcp:resources".to_string());
+        let raw_scope = query.get("scope").cloned().unwrap_or_default();
+        let scope = match normalize_oauth_scope(&raw_scope) {
+            Ok(s) => s,
+            Err(msg) => {
+                return html_resp(
+                    400,
+                    "Bad Request",
+                    &format!("<h2>Invalid Scope</h2><p>{}</p>", escape_html(msg)),
+                );
+            }
+        };
         let code_challenge = query.get("code_challenge").cloned().unwrap_or_default();
         let code_challenge_method = query
             .get("code_challenge_method")
@@ -371,10 +665,17 @@ impl OAuthStore {
         let client_id = form.get("client_id").cloned().unwrap_or_default();
         let redirect_uri = form.get("redirect_uri").cloned().unwrap_or_default();
         let state = form.get("state").cloned().unwrap_or_default();
-        let scope = form
-            .get("scope")
-            .cloned()
-            .unwrap_or_else(|| "mcp:tools mcp:resources".to_string());
+        let raw_scope = form.get("scope").cloned().unwrap_or_default();
+        let scope = match normalize_oauth_scope(&raw_scope) {
+            Ok(s) => s,
+            Err(msg) => {
+                return html_resp(
+                    400,
+                    "Bad Request",
+                    &format!("<h2>Invalid Scope</h2><p>{}</p>", escape_html(msg)),
+                );
+            }
+        };
         let code_challenge = form.get("code_challenge").cloned().unwrap_or_default();
         let code_challenge_method = form
             .get("code_challenge_method")
@@ -422,10 +723,10 @@ impl OAuthStore {
             return redirect_resp(&loc);
         }
 
-        if let Some(until) = self.auth_locked_until {
-            let now = Instant::now();
+        if let Some(until) = self.auth_locked_until_ms {
+            let now = now_epoch_ms();
             if until > now {
-                let secs = (until - now).as_secs().max(1);
+                let secs = ((until - now) / 1000).max(1);
                 return OAuthHttpResponse {
                     status: 429,
                     status_text: "Too Many Requests",
@@ -437,19 +738,21 @@ impl OAuthStore {
                     extra_headers: vec![("Retry-After".to_string(), secs.to_string())],
                 };
             } else {
-                self.auth_locked_until = None;
+                self.auth_locked_until_ms = None;
                 self.failed_auth_attempts = 0;
+                self.persist_lockout("auth", 0, None);
             }
         }
 
         if !constant_time_eq(passphrase.trim().as_bytes(), self.admin_secret.as_bytes()) {
             self.failed_auth_attempts += 1;
             let locked_msg = if self.failed_auth_attempts >= 5 {
-                self.auth_locked_until = Some(Instant::now() + Duration::from_secs(60));
+                self.auth_locked_until_ms = Some(now_epoch_ms() + 60_000);
                 "Invalid GM OAuth passphrase. Too many failed attempts — locked for 60 seconds."
             } else {
                 "Invalid GM OAuth passphrase. Check your Chronicle server startup output."
             };
+            self.persist_lockout("auth", self.failed_auth_attempts, self.auth_locked_until_ms);
             let client_label = self
                 .clients
                 .get(&client_id)
@@ -479,11 +782,12 @@ impl OAuthStore {
         }
 
         self.failed_auth_attempts = 0;
-        self.auth_locked_until = None;
+        self.auth_locked_until_ms = None;
+        self.persist_lockout("auth", 0, None);
 
         // Prune expired auth codes and mint a single-use code valid for 5 minutes
-        let now = Instant::now();
-        self.auth_codes.retain(|_, rec| rec.expires_at > now);
+        let now = now_epoch_ms();
+        self.auth_codes.retain(|_, rec| rec.expires_at_ms > now);
 
         let code = Self::generate_random_secret("chr_code_");
         self.auth_codes.insert(
@@ -498,7 +802,7 @@ impl OAuthStore {
                 },
                 code_challenge_method,
                 scope,
-                expires_at: now + Duration::from_secs(300),
+                expires_at_ms: now + 300_000,
             },
         );
 
@@ -517,10 +821,10 @@ impl OAuthStore {
         body: &[u8],
         static_bearer: Option<&str>,
     ) -> OAuthHttpResponse {
-        if let Some(until) = self.auth_locked_until {
-            let now = Instant::now();
+        if let Some(until) = self.auth_locked_until_ms {
+            let now = now_epoch_ms();
             if until > now {
-                let secs = (until - now).as_secs().max(1);
+                let secs = ((until - now) / 1000).max(1);
                 return OAuthHttpResponse {
                     status: 429,
                     status_text: "Too Many Requests",
@@ -533,8 +837,9 @@ impl OAuthStore {
                     extra_headers: vec![("Retry-After".to_string(), secs.to_string())],
                 };
             } else {
-                self.auth_locked_until = None;
+                self.auth_locked_until_ms = None;
                 self.failed_auth_attempts = 0;
+                self.persist_lockout("auth", 0, None);
             }
         }
 
@@ -563,7 +868,8 @@ impl OAuthStore {
         if passphrase.is_empty() || (!matches_admin && !matches_bearer) {
             self.failed_auth_attempts += 1;
             if self.failed_auth_attempts >= 5 {
-                self.auth_locked_until = Some(Instant::now() + Duration::from_secs(60));
+                self.auth_locked_until_ms = Some(now_epoch_ms() + 60_000);
+                self.persist_lockout("auth", self.failed_auth_attempts, self.auth_locked_until_ms);
                 return OAuthHttpResponse {
                     status: 429,
                     status_text: "Too Many Requests",
@@ -576,6 +882,7 @@ impl OAuthStore {
                     extra_headers: vec![("Retry-After".to_string(), "60".to_string())],
                 };
             }
+            self.persist_lockout("auth", self.failed_auth_attempts, self.auth_locked_until_ms);
             return json_resp(
                 403,
                 "Forbidden",
@@ -584,19 +891,20 @@ impl OAuthStore {
         }
 
         self.failed_auth_attempts = 0;
-        self.auth_locked_until = None;
+        self.auth_locked_until_ms = None;
+        self.persist_lockout("auth", 0, None);
 
-        let now = Instant::now();
-        self.access_tokens.retain(|_, v| v.expires_at > now);
+        let now = now_epoch_ms();
+        self.access_tokens.retain(|_, v| v.expires_at_ms > now);
         let access_token = Self::generate_random_secret("chr_at_");
-        self.access_tokens.insert(
-            access_token.clone(),
-            TokenRecord {
-                client_id: "chronicle-web-ui".to_string(),
-                scope: "mcp:tools mcp:resources".to_string(),
-                expires_at: now + Duration::from_secs(86400),
-            },
-        );
+        let token_hash = sha256_hex(&access_token);
+        let rec = TokenRecord {
+            client_id: "chronicle-web-ui".to_string(),
+            scope: "mcp:tools mcp:resources".to_string(),
+            expires_at_ms: now + 86_400_000,
+        };
+        self.persist_access_token(&token_hash, &rec);
+        self.access_tokens.insert(token_hash, rec);
         json_resp(
             200,
             "OK",
@@ -632,16 +940,16 @@ impl OAuthStore {
         };
 
         let grant_type = params.get("grant_type").map(|s| s.as_str()).unwrap_or("");
-        let now = Instant::now();
-        self.auth_codes.retain(|_, v| v.expires_at > now);
-        self.access_tokens.retain(|_, v| v.expires_at > now);
-        self.refresh_tokens.retain(|_, v| v.expires_at > now);
+        let now = now_epoch_ms();
+        self.auth_codes.retain(|_, v| v.expires_at_ms > now);
+        self.access_tokens.retain(|_, v| v.expires_at_ms > now);
+        self.refresh_tokens.retain(|_, v| v.expires_at_ms > now);
 
         // Brute-force lockout for the token endpoint (bad codes, bad client credentials,
         // failed PKCE verification all count).
-        if let Some(until) = self.token_locked_until {
+        if let Some(until) = self.token_locked_until_ms {
             if until > now {
-                let secs = (until - now).as_secs().max(1);
+                let secs = ((until - now) / 1000).max(1);
                 return OAuthHttpResponse {
                     status: 429,
                     status_text: "Too Many Requests",
@@ -650,8 +958,9 @@ impl OAuthStore {
                     extra_headers: vec![("Retry-After".to_string(), secs.to_string())],
                 };
             }
-            self.token_locked_until = None;
+            self.token_locked_until_ms = None;
             self.token_failed_attempts = 0;
+            self.persist_lockout("token", 0, None);
         }
 
         // Extract HTTP Basic client credentials (RFC 6749 §2.3.1, case-insensitive scheme) if present.
@@ -747,6 +1056,7 @@ impl OAuthStore {
                 }
 
                 self.token_failed_attempts = 0;
+                self.persist_lockout("token", 0, None);
                 self.mint_tokens(&rec.client_id, &rec.scope)
             }
             "refresh_token" => {
@@ -755,9 +1065,11 @@ impl OAuthStore {
                     .get("client_id")
                     .cloned()
                     .unwrap_or_else(|| basic_id.clone());
-                let Some(rec) = self.refresh_tokens.remove(&rt) else {
+                let rt_hash = sha256_hex(&rt);
+                let Some(rec) = self.refresh_tokens.remove(&rt_hash) else {
                     return self.token_fail("invalid_grant", "Refresh token is invalid or expired");
                 };
+                self.delete_persisted_refresh_token(&rt_hash);
                 if !client_id.is_empty() && client_id != rec.client_id {
                     return self.token_fail(
                         "invalid_grant",
@@ -781,6 +1093,7 @@ impl OAuthStore {
                     }
                 }
                 self.token_failed_attempts = 0;
+                self.persist_lockout("token", 0, None);
                 self.mint_tokens(&rec.client_id, &rec.scope)
             }
             other => json_resp(
@@ -792,27 +1105,27 @@ impl OAuthStore {
     }
 
     fn mint_tokens(&mut self, client_id: &str, scope: &str) -> OAuthHttpResponse {
-        let now = Instant::now();
+        let now = now_epoch_ms();
         let access_token = Self::generate_random_secret("chr_at_");
         let refresh_token = Self::generate_random_secret("chr_rt_");
         let expires_in_secs = 86_400u64; // 24 hours
+        let access_hash = sha256_hex(&access_token);
+        let refresh_hash = sha256_hex(&refresh_token);
 
-        self.access_tokens.insert(
-            access_token.clone(),
-            TokenRecord {
-                client_id: client_id.to_string(),
-                scope: scope.to_string(),
-                expires_at: now + Duration::from_secs(expires_in_secs),
-            },
-        );
-        self.refresh_tokens.insert(
-            refresh_token.clone(),
-            RefreshRecord {
-                client_id: client_id.to_string(),
-                scope: scope.to_string(),
-                expires_at: now + Duration::from_secs(86_400 * 30),
-            },
-        );
+        let at_rec = TokenRecord {
+            client_id: client_id.to_string(),
+            scope: scope.to_string(),
+            expires_at_ms: now + (expires_in_secs as i64) * 1000,
+        };
+        let rt_rec = RefreshRecord {
+            client_id: client_id.to_string(),
+            scope: scope.to_string(),
+            expires_at_ms: now + (86_400i64 * 30 * 1000),
+        };
+        self.persist_access_token(&access_hash, &at_rec);
+        self.persist_refresh_token(&refresh_hash, &rt_rec);
+        self.access_tokens.insert(access_hash, at_rec);
+        self.refresh_tokens.insert(refresh_hash, rt_rec);
 
         json_resp(
             200,
@@ -879,6 +1192,12 @@ fn render_consent_page(
         ),
         None => String::new(),
     };
+    let access_tier = match oauth_scope_to_tool_scope(scope) {
+        ToolScope::Admin => "Full GM Access (admin)",
+        ToolScope::Write => "Session GM Access (write)",
+        ToolScope::Read => "Read-Only GM Access (read)",
+        ToolScope::ReadPublic => "Player-Safe Read-Only (read-public)",
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -907,7 +1226,7 @@ fn render_consent_page(
     {err_html}
     <div class="meta">
       <div><strong>Client:</strong> {cname}</div>
-      <div><strong>Scope:</strong> {scope}</div>
+      <div><strong>Scope:</strong> {scope} ({tier})</div>
       <div><strong>Redirect:</strong> {ruri}</div>
     </div>
     <form method="POST" action="/oauth/authorize">
@@ -930,6 +1249,7 @@ fn render_consent_page(
         err_html = err_html,
         cname = escape_html(client_name),
         scope = escape_html(scope),
+        tier = escape_html(access_tier),
         ruri = escape_html(redirect_uri),
         cid = escape_html(client_id),
         state = escape_html(state),
@@ -944,19 +1264,6 @@ fn escape_html(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
-}
-
-/// Constant-time byte-slice equality for secrets (avoids the early-exit timing leak of `==`).
-/// Shared with the static Bearer token check in `web.rs` (L6).
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn append_query_params(base: &str, params: &[(&str, &str)]) -> String {

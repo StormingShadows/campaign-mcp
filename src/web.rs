@@ -176,7 +176,10 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
             println!("  Static Bearer  : enabled (also accepted alongside OAuth tokens)");
         }
         println!("Press Ctrl+C to stop.");
-        Some(Arc::new(Mutex::new(OAuthStore::new(secret))))
+        Some(Arc::new(Mutex::new(OAuthStore::with_persistence(
+            secret,
+            campaign_dir.join(".oauth_state.db"),
+        ))))
     } else {
         println!("Chronicle GM Studio & MCP Server running at: http://{addr}");
         println!("  Campaign       : {}", campaign_dir.display());
@@ -578,13 +581,12 @@ fn validate_bearer_identity(
         }
     }
     if let Some(store_arc) = oauth {
-        if let Ok(mut store) = store_arc.lock() {
-            if store.validate_access_token(provided) {
-                return Some(CallerIdentity {
-                    label: "oauth-gm".to_string(),
-                    scope: ToolScope::Admin,
-                });
-            }
+        let mut store = store_arc.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((client_id, scope)) = store.validate_access_token(provided) {
+            return Some(CallerIdentity {
+                label: format!("oauth:{client_id}"),
+                scope,
+            });
         }
     }
     None
@@ -884,6 +886,16 @@ fn send_outcome(
         headers.push(("Content-Disposition".to_string(), dispo));
     }
     let is_oauth_authorize = req.path == "/oauth/authorize";
+    // M-6: never allow proxies/intermediaries to cache API, MCP, or OAuth responses (may carry GM secrets).
+    let is_sensitive_path =
+        req.path.starts_with("/api/") || is_mcp_path(&req.path) || req.path.starts_with("/oauth/");
+    if is_sensitive_path
+        && !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("cache-control"))
+    {
+        headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+    }
     headers.extend(security_headers(
         cors,
         is_html,
@@ -914,9 +926,23 @@ fn handle_connection(
     allowed_origins: &[String],
 ) -> Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let req = match read_http_request(&mut stream)? {
-        Some(r) => r,
-        None => return Ok(()),
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let req = match read_http_request(&mut stream) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            let msg = format!("Bad Request: {e}");
+            let body = json!({ "error": msg }).to_string().into_bytes();
+            let _ = send_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "application/json; charset=utf-8",
+                &body,
+                &security_headers(None, false, false, false),
+            );
+            return Err(e);
+        }
     };
 
     let auth_enabled =
@@ -1280,17 +1306,8 @@ fn route_http_full(
     caller: &CallerIdentity,
 ) -> HttpOutcome {
     if is_mcp_path(&req.path) {
-        let Ok(engine) = engine_mutex.lock() else {
-            return HttpOutcome {
-                status: 500,
-                status_text: "Internal Server Error",
-                content_type: "application/json; charset=utf-8".to_string(),
-                body: json!({ "error": "Engine lock poisoned" })
-                    .to_string()
-                    .into_bytes(),
-                extra_headers: vec![],
-            };
-        };
+        // L-9: recover from mutex poisoning cleanly — TxGuard rolls back any open DB transaction on unwind.
+        let engine = engine_mutex.lock().unwrap_or_else(|p| p.into_inner());
         return handle_mcp_http(req, &engine, base_url, allow_local_file_import, caller);
     }
 
@@ -1540,9 +1557,7 @@ fn route_request(
             serde_json::to_vec_pretty(&schemas)?,
         ));
     }
-    let engine = engine_mutex
-        .lock()
-        .map_err(|_| anyhow!("Engine lock poisoned"))?;
+    let engine = engine_mutex.lock().unwrap_or_else(|p| p.into_inner());
     route_request_with_engine(req, &engine, campaign_dir, allow_local_file_import, caller)
 }
 
@@ -2447,8 +2462,9 @@ pub fn parse_http_request_head<R: BufRead>(reader: &mut R) -> Result<Option<Pars
         None => (target, None),
     };
 
-    let mut content_length = 0usize;
+    let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
+    let mut has_transfer_encoding = false;
     let mut expect_continue = false;
     let mut headers = BTreeMap::new();
     let mut header_count = 0usize;
@@ -2476,14 +2492,49 @@ pub fn parse_http_request_head<R: BufRead>(reader: &mut R) -> Result<Option<Pars
             }
             let val = v.trim().to_string();
             if key == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            } else if key == "transfer-encoding" && val.to_lowercase().contains("chunked") {
+                // M-1 (RFC 9112 §6.1): reject invalid or duplicate Content-Length headers.
+                if content_length.is_some() {
+                    return Err(anyhow!("Duplicate Content-Length header rejected"));
+                }
+                if val.is_empty() || !val.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(anyhow!("Invalid Content-Length header value"));
+                }
+                let parsed: usize = val
+                    .parse()
+                    .map_err(|_| anyhow!("Invalid Content-Length header value"))?;
+                content_length = Some(parsed);
+            } else if key == "transfer-encoding" {
+                // M-2 (RFC 9112 §6.1): parse Transfer-Encoding as a strict comma-separated token list;
+                // only `chunked` as the final transfer coding is supported.
+                has_transfer_encoding = true;
+                let tokens: Vec<String> = val
+                    .split(',')
+                    .map(|t| t.trim().to_ascii_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                if tokens.is_empty() || tokens.last().map(|s| s.as_str()) != Some("chunked") {
+                    return Err(anyhow!("Unsupported or malformed Transfer-Encoding header"));
+                }
+                if tokens.len() > 1
+                    && tokens[..tokens.len() - 1]
+                        .iter()
+                        .any(|t| !matches!(t.as_str(), "gzip" | "deflate" | "identity"))
+                {
+                    return Err(anyhow!("Unsupported Transfer-Encoding coding"));
+                }
                 is_chunked = true;
             } else if key == "expect" && val.to_lowercase().contains("100-continue") {
                 expect_continue = true;
             }
             headers.insert(key, val);
         }
+    }
+
+    // M-1 (RFC 9112 §6.1): reject requests carrying both Content-Length and Transfer-Encoding.
+    if has_transfer_encoding && content_length.is_some() {
+        return Err(anyhow!(
+            "Conflicting Content-Length and Transfer-Encoding headers rejected"
+        ));
     }
 
     let mut query = BTreeMap::new();
@@ -2505,7 +2556,7 @@ pub fn parse_http_request_head<R: BufRead>(reader: &mut R) -> Result<Option<Pars
         path: raw_path.to_string(),
         query,
         headers,
-        content_length,
+        content_length: content_length.unwrap_or(0),
         is_chunked,
         expect_continue,
     }))
@@ -2546,34 +2597,43 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
     }))
 }
 
-/// Decodes RFC 9112 `Transfer-Encoding: chunked` HTTP/1.1 request bodies (commonly emitted by
-/// reverse proxies such as `cloudflared` when forwarding HTTP/2 POST requests to HTTP/1.1 origins).
+/// Decodes RFC 9112 `Transfer-Encoding: chunked` HTTP/1.1 request bodies strictly (H-3):
+/// - Rejects premature EOF before the terminating `0`-chunk
+/// - Rejects leading whitespace / blank lines in place of chunk sizes
+/// - Requires exact `\r\n` framing after every chunk payload
 pub fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
         let mut size_line = String::new();
         let n = reader.read_line(&mut size_line)?;
         if n == 0 {
-            break;
+            return Err(anyhow!(
+                "Truncated chunked HTTP body: unexpected EOF before terminating 0-chunk"
+            ));
         }
-        let trimmed = size_line.trim();
-        if trimmed.is_empty() {
-            continue;
+        let line_no_eol = size_line
+            .strip_suffix("\r\n")
+            .ok_or_else(|| anyhow!("Malformed chunked HTTP body: chunk-size line missing CRLF"))?;
+        if line_no_eol.is_empty() || line_no_eol.starts_with(char::is_whitespace) {
+            return Err(anyhow!("Invalid HTTP chunk size line: '{line_no_eol}'"));
         }
         // Strip optional chunk extensions (`<hex>;ext=val`)
-        let hex_part = trimmed.split(';').next().unwrap_or("").trim();
+        let hex_part = line_no_eol.split(';').next().unwrap_or("");
+        if hex_part.is_empty() || !hex_part.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(anyhow!("Invalid HTTP chunk size: '{line_no_eol}'"));
+        }
         let chunk_size = usize::from_str_radix(hex_part, 16)
-            .with_context(|| format!("Invalid HTTP chunk size: '{trimmed}'"))?;
+            .with_context(|| format!("Invalid HTTP chunk size: '{line_no_eol}'"))?;
         if chunk_size == 0 {
-            // Drain optional trailer headers until empty line
+            // Drain optional trailer headers until empty CRLF line
             loop {
                 let mut trailer = String::new();
                 let tn = reader.read_line(&mut trailer)?;
-                if tn == 0 || trailer == "\r\n" || trailer == "\n" {
+                if tn == 0 || trailer == "\r\n" {
                     break;
                 }
             }
-            break;
+            return Ok(out);
         }
         if out.len().saturating_add(chunk_size) > MAX_HTTP_BODY_BYTES {
             return Err(anyhow!(
@@ -2582,12 +2642,20 @@ pub fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
         }
         let start = out.len();
         out.resize(start + chunk_size, 0);
-        reader.read_exact(&mut out[start..])?;
-        // Consume trailing CRLF after chunk payload
-        let mut crlf = String::new();
-        let _ = reader.read_line(&mut crlf)?;
+        reader
+            .read_exact(&mut out[start..])
+            .context("Truncated chunked HTTP body inside chunk payload")?;
+        // H-3: strictly verify exact `\r\n` terminator after chunk payload
+        let mut crlf = [0u8; 2];
+        reader
+            .read_exact(&mut crlf)
+            .context("Truncated chunked HTTP body: missing CRLF after chunk payload")?;
+        if crlf != *b"\r\n" {
+            return Err(anyhow!(
+                "Malformed chunked HTTP body: expected CRLF after chunk payload"
+            ));
+        }
     }
-    Ok(out)
 }
 
 /// Strips every ASCII control character from a header value. Any stored string that

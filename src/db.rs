@@ -5368,15 +5368,30 @@ fn row_to_clock(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProgressClock> {
     })
 }
 
-/// Converts arbitrary user text into a safe FTS5 OR query matching alphanumeric tokens.
+/// Converts arbitrary user text into a safe, bounded FTS5 OR query matching alphanumeric tokens.
+/// Caps token count and total query byte length to prevent FTS5 OR-explosion CPU DoS (M-4).
 pub fn sanitize_fts_query(raw: &str) -> String {
+    const MAX_FTS_TOKENS: usize = 32;
+    const MAX_FTS_QUERY_BYTES: usize = 1024;
     // Single-character tokens are kept (M4): CJK queries are one character per word,
     // and short IDs/names must hit FTS directly instead of falling through to the
     // slower full-table substring fallback.
-    let tokens: Vec<String> = raw
+    let mut out = String::new();
+    for (count, tok) in raw
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|t| !t.is_empty())
-        .map(|t| format!("\"{}\"*", t.to_lowercase()))
-        .collect();
-    tokens.join(" OR ")
+        .take(MAX_FTS_TOKENS)
+        .enumerate()
+    {
+        let piece = format!("\"{}\"*", tok.to_lowercase());
+        let sep_len = if count == 0 { 0 } else { 4 }; // " OR "
+        if out.len() + sep_len + piece.len() > MAX_FTS_QUERY_BYTES {
+            break;
+        }
+        if count > 0 {
+            out.push_str(" OR ");
+        }
+        out.push_str(&piece);
+    }
+    out
 }

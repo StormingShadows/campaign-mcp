@@ -332,3 +332,217 @@ fn test_at_rest_gm_secret_encryption_and_retroactive_migration() {
     assert!(locked_lore.body.contains("Encrypted GM secret"));
     assert!(!locked_lore.body.starts_with("enc:v1:"));
 }
+
+#[test]
+fn test_oauth_redirect_uri_userinfo_bypass_and_ipv6_loopback() {
+    use chronicle::oauth::redirect_uri_is_acceptable;
+
+    // M-3: userinfo@ loopback-spoofing must be rejected
+    assert!(!redirect_uri_is_acceptable("http://127.0.0.1:443@evil.com/cb"));
+    assert!(!redirect_uri_is_acceptable("http://localhost:80@evil.com/cb"));
+    assert!(!redirect_uri_is_acceptable("https://user:pass@evil.com/cb"));
+    assert!(!redirect_uri_is_acceptable("http://evil.com/cb"));
+
+    // N-1: IPv6 loopback [::1] (with and without port) must work
+    assert!(redirect_uri_is_acceptable("http://[::1]:9000/cb"));
+    assert!(redirect_uri_is_acceptable("http://[::1]/cb"));
+    assert!(redirect_uri_is_acceptable("http://127.0.0.1:8080/cb"));
+    assert!(redirect_uri_is_acceptable("http://localhost/cb"));
+    assert!(redirect_uri_is_acceptable(
+        "https://chatgpt.com/connector_platform_oauth_redirect"
+    ));
+}
+
+#[test]
+fn test_oauth_scope_enforcement_and_sqlite_persistence() {
+    use chronicle::oauth::{base64url_nopad, OAuthStore};
+    use chronicle::web::dispatch_http_with_oauth;
+    use sha2::{Digest, Sha256};
+    use std::sync::{Arc, Mutex};
+
+    let (tmp, engine) = init_test_engine();
+    let oauth_db = tmp.path().join(".oauth_state.db");
+    let store = Arc::new(Mutex::new(OAuthStore::with_persistence(
+        "gm-pass-999".to_string(),
+        oauth_db.clone(),
+    )));
+
+    // 1. Register client
+    let (st, _, _, body) = dispatch_http_with_oauth(
+        &engine,
+        &store,
+        "https://test.ts.net",
+        "POST",
+        "/oauth/register",
+        BTreeMap::new(),
+        br#"{"client_name":"ReadClient","redirect_uris":["http://[::1]:9000/cb"],"token_endpoint_auth_method":"none"}"#,
+    );
+    assert_eq!(st, 201);
+    let cid = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["client_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let verifier = "pkce_verifier_test_abcdefghijklmnopqrstuvwxyz_123456";
+    let challenge = base64url_nopad(&Sha256::digest(verifier.as_bytes()));
+
+    // 2. Unsupported scope rejected with 400 (H-1)
+    let (st_bad_scope, _, _, _) = dispatch_http_with_oauth(
+        &engine,
+        &store,
+        "https://test.ts.net",
+        "GET",
+        &format!(
+            "/oauth/authorize?response_type=code&client_id={cid}&redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A9000%2Fcb&scope=superadmin&code_challenge={challenge}&code_challenge_method=S256"
+        ),
+        BTreeMap::new(),
+        b"",
+    );
+    assert_eq!(st_bad_scope, 400);
+
+    // 3. Approve a read-only `mcp:resources` scope (H-1)
+    let form = format!(
+        "client_id={cid}&redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A9000%2Fcb&state=s1&scope=mcp%3Aresources&code_challenge={challenge}&code_challenge_method=S256&passphrase=gm-pass-999&decision=approve"
+    );
+    let (st_auth, _, hdrs, _) = dispatch_http_with_oauth(
+        &engine,
+        &store,
+        "https://test.ts.net",
+        "POST",
+        "/oauth/authorize",
+        BTreeMap::new(),
+        form.as_bytes(),
+    );
+    assert_eq!(st_auth, 302);
+    let loc = hdrs
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+        .unwrap()
+        .1
+        .clone();
+    let code = loc
+        .split("code=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // 4. Exchange code for access + refresh tokens
+    let tok_form = format!(
+        "grant_type=authorization_code&code={code}&client_id={cid}&redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A9000%2Fcb&code_verifier={verifier}"
+    );
+    let (st_tok, _, _, body) = dispatch_http_with_oauth(
+        &engine,
+        &store,
+        "https://test.ts.net",
+        "POST",
+        "/oauth/token",
+        BTreeMap::new(),
+        tok_form.as_bytes(),
+    );
+    assert_eq!(st_tok, 200);
+    let tok_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let access_token = tok_json["access_token"].as_str().unwrap().to_string();
+    let refresh_token = tok_json["refresh_token"].as_str().unwrap().to_string();
+
+    // 5. Simulate full server restart by creating a brand-new OAuthStore from the same SQLite file (H-2)
+    drop(store);
+    let reloaded = Arc::new(Mutex::new(OAuthStore::with_persistence(
+        "gm-pass-999".to_string(),
+        oauth_db,
+    )));
+
+    let mut auth_hdr = BTreeMap::new();
+    auth_hdr.insert("authorization".to_string(), format!("Bearer {access_token}"));
+
+    // Read-only `mcp:resources` token CAN read campaign_status after restart...
+    let (st_read, _, _, _) = dispatch_http_with_oauth(
+        &engine,
+        &reloaded,
+        "https://test.ts.net",
+        "POST",
+        "/api/tool/campaign_status",
+        auth_hdr.clone(),
+        b"{}",
+    );
+    assert_eq!(st_read, 200, "Persisted OAuth token must work after restart");
+
+    // ...but MUST be rejected (403 Forbidden) on mutating tools!
+    let (st_write, _, _, _) = dispatch_http_with_oauth(
+        &engine,
+        &reloaded,
+        "https://test.ts.net",
+        "POST",
+        "/api/tool/advance_time",
+        auth_hdr,
+        br#"{"minutes":10}"#,
+    );
+    assert_eq!(
+        st_write, 403,
+        "mcp:resources-only OAuth token must not mutate campaign state (H-1)"
+    );
+
+    // Refresh token also survived restart and rotates cleanly
+    let ref_form = format!("grant_type=refresh_token&refresh_token={refresh_token}&client_id={cid}");
+    let (st_ref, _, _, _) = dispatch_http_with_oauth(
+        &engine,
+        &reloaded,
+        "https://test.ts.net",
+        "POST",
+        "/oauth/token",
+        BTreeMap::new(),
+        ref_form.as_bytes(),
+    );
+    assert_eq!(st_ref, 200, "Persisted refresh token must survive restart");
+}
+
+#[test]
+fn test_strict_http_framing_and_fts_token_cap() {
+    use std::io::Cursor;
+
+    // M-1: duplicate Content-Length rejected
+    let mut dup_cl = Cursor::new(
+        b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n"
+            .to_vec(),
+    );
+    assert!(chronicle::fuzzing::parse_http_request_head(&mut dup_cl).is_err());
+
+    // M-1: conflicting CL + TE rejected
+    let mut cl_te = Cursor::new(
+        b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec(),
+    );
+    assert!(chronicle::fuzzing::parse_http_request_head(&mut cl_te).is_err());
+
+    // M-2: bogus Transfer-Encoding substring rejected
+    let mut bad_te = Cursor::new(
+        b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunkedx\r\n\r\n".to_vec(),
+    );
+    assert!(chronicle::fuzzing::parse_http_request_head(&mut bad_te).is_err());
+
+    // H-3: invalid post-chunk CRLF rejected
+    let mut bad_crlf = Cursor::new(b"4\r\nDATAjunkline\r\n0\r\n\r\n".to_vec());
+    assert!(chronicle::fuzzing::read_chunked_body(&mut bad_crlf).is_err());
+
+    // H-3: truncated chunked body (EOF before 0-chunk) rejected
+    let mut trunc = Cursor::new(b"4\r\nDATA\r\n".to_vec());
+    assert!(chronicle::fuzzing::read_chunked_body(&mut trunc).is_err());
+
+    // H-3: valid chunked body accepted
+    let mut good = Cursor::new(b"4\r\nDATA\r\n0\r\n\r\n".to_vec());
+    assert_eq!(
+        chronicle::fuzzing::read_chunked_body(&mut good).unwrap(),
+        b"DATA"
+    );
+
+    // M-4: FTS5 query token & byte cap
+    let huge = (0..10_000)
+        .map(|i| format!("tok{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let q = chronicle::fuzzing::sanitize_fts_query(&huge);
+    assert!(q.split(" OR ").count() <= 32, "FTS tokens must be capped at 32");
+    assert!(q.len() <= 1024, "FTS query must be capped at 1024 bytes");
+}
