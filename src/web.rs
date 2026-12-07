@@ -550,6 +550,45 @@ fn extract_bearer_token(auth_header: &str) -> Option<&str> {
     }
 }
 
+fn validate_bearer_identity(
+    provided: &str,
+    bearer_token: Option<&str>,
+    scoped_tokens: &[ScopedToken],
+    oauth: Option<&Arc<Mutex<OAuthStore>>>,
+) -> Option<CallerIdentity> {
+    if provided.is_empty() {
+        return None;
+    }
+    if let Some(expected) = bearer_token {
+        // L6: constant-time comparison so byte-by-byte timing cannot leak the token.
+        if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            return Some(CallerIdentity {
+                label: "static-admin".to_string(),
+                scope: ToolScope::Admin,
+            });
+        }
+    }
+    for st in scoped_tokens {
+        if constant_time_eq(provided.as_bytes(), st.secret.as_bytes()) {
+            return Some(CallerIdentity {
+                label: st.label.clone(),
+                scope: st.scope,
+            });
+        }
+    }
+    if let Some(store_arc) = oauth {
+        if let Ok(mut store) = store_arc.lock() {
+            if store.validate_access_token(provided) {
+                return Some(CallerIdentity {
+                    label: "oauth-gm".to_string(),
+                    scope: ToolScope::Admin,
+                });
+            }
+        }
+    }
+    None
+}
+
 fn check_authorization(
     req: &HttpRequest,
     origin: &str,
@@ -570,34 +609,8 @@ fn check_authorization(
         .and_then(|s| extract_bearer_token(s))
         .unwrap_or("");
 
-    if !provided.is_empty() {
-        if let Some(expected) = bearer_token {
-            // L6: constant-time comparison so byte-by-byte timing cannot leak the token.
-            if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-                return Ok(CallerIdentity {
-                    label: "static-admin".to_string(),
-                    scope: ToolScope::Admin,
-                });
-            }
-        }
-        for st in scoped_tokens {
-            if constant_time_eq(provided.as_bytes(), st.secret.as_bytes()) {
-                return Ok(CallerIdentity {
-                    label: st.label.clone(),
-                    scope: st.scope,
-                });
-            }
-        }
-        if let Some(store_arc) = oauth {
-            if let Ok(mut store) = store_arc.lock() {
-                if store.validate_access_token(provided) {
-                    return Ok(CallerIdentity {
-                        label: "oauth-gm".to_string(),
-                        scope: ToolScope::Admin,
-                    });
-                }
-            }
-        }
+    if let Some(identity) = validate_bearer_identity(provided, bearer_token, scoped_tokens, oauth) {
+        return Ok(identity);
     }
 
     let www_auth = if oauth.is_some() {
@@ -672,12 +685,7 @@ fn cross_site_blocked(
     if !matches!(req.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
         return false;
     }
-    if let Some(sfs) = req.headers.get("sec-fetch-site") {
-        let v = sfs.trim().to_ascii_lowercase();
-        if !matches!(v.as_str(), "same-origin" | "same-site" | "none") {
-            return true;
-        }
-    }
+    let mut origin_explicitly_accepted = false;
     if let Some(origin_hdr) = req.headers.get("origin") {
         let o = origin_hdr.trim();
         // `null` origins come from sandboxed iframes / data: pages — treat as cross-site.
@@ -715,6 +723,15 @@ fn cross_site_blocked(
         }
         if !accepted {
             return true;
+        }
+        origin_explicitly_accepted = true;
+    }
+    if !origin_explicitly_accepted {
+        if let Some(sfs) = req.headers.get("sec-fetch-site") {
+            let v = sfs.trim().to_ascii_lowercase();
+            if !matches!(v.as_str(), "same-origin" | "same-site" | "none") {
+                return true;
+            }
         }
     }
     false
@@ -867,8 +884,44 @@ fn handle_connection(
 
     let origin = infer_request_origin(&req, explicit_public_url, fallback_base);
 
-    // C1 (CSRF): reject browser cross-site POST/PUT/PATCH/DELETE before any handler runs.
-    if cross_site_blocked(&req, allowed_origins, &[origin.as_str(), fallback_base]) {
+    let auth_enabled =
+        bearer_token.is_some() || oauth.is_some() || !scoped_tokens.is_empty();
+    let is_protected = is_mcp_path(&req.path) || req.path.starts_with("/api/");
+    let is_oauth_machine_endpoint =
+        req.method == "POST" && matches!(req.path.as_str(), "/oauth/register" | "/oauth/token");
+    let provided_bearer = req
+        .headers
+        .get("authorization")
+        .and_then(|s| extract_bearer_token(s))
+        .unwrap_or("");
+    let has_valid_bearer = auth_enabled
+        && validate_bearer_identity(provided_bearer, bearer_token, scoped_tokens, oauth.as_ref())
+            .is_some();
+
+    // When auth is enabled on /mcp or /api/*, run authorization before CSRF so:
+    // 1. Remote MCP connectors with a valid Bearer/OAuth/Scoped token are never rejected as CSRF.
+    // 2. Unauthenticated initial probes to /mcp receive 401 + WWW-Authenticate (RFC 9728 OAuth
+    //    discovery) instead of a 403 CSRF error that prevents OAuth from starting.
+    if auth_enabled && is_protected && !has_valid_bearer {
+        if let Err(unauth) = check_authorization(
+            &req,
+            &origin,
+            bearer_token,
+            scoped_tokens,
+            oauth.as_ref(),
+        ) {
+            log_http_request(&req.method, &req.path, unauth.status, unauth.body.len());
+            return send_outcome(&mut stream, &req, unauth, cors.as_deref());
+        }
+    }
+
+    // C1 (CSRF): reject unauthenticated browser cross-site POST/PUT/PATCH/DELETE before any handler runs.
+    // Remote OAuth 2.1 machine endpoints (/oauth/register, /oauth/token) and explicitly Bearer-authenticated
+    // requests are not ambient-credential CSRF vectors.
+    if !is_oauth_machine_endpoint
+        && !has_valid_bearer
+        && cross_site_blocked(&req, allowed_origins, &[origin.as_str(), fallback_base])
+    {
         let outcome = cross_site_guard_outcome();
         log_http_request(&req.method, &req.path, outcome.status, outcome.body.len());
         return send_outcome(&mut stream, &req, outcome, cors.as_deref());
@@ -2689,6 +2742,44 @@ mod web_hardening_tests {
             &allowed,
             &expected
         ));
+
+        // Explicitly allowlisted CORS origin with Sec-Fetch-Site: cross-site -> allowed.
+        assert!(!cross_site_blocked(
+            &req(
+                "POST",
+                "/mcp",
+                &[
+                    ("origin", "https://chatgpt.com"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("host", "my-box.ts.net")
+                ]
+            ),
+            &["https://chatgpt.com".to_string()],
+            &["https://my-box.ts.net"]
+        ));
+
+        // Unallowlisted Origin with Sec-Fetch-Site: cross-site -> blocked.
+        assert!(cross_site_blocked(
+            &req(
+                "POST",
+                "/mcp",
+                &[
+                    ("origin", "https://evil.example"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("host", "my-box.ts.net")
+                ]
+            ),
+            &["https://chatgpt.com".to_string()],
+            &["https://my-box.ts.net"]
+        ));
+    }
+
+    #[test]
+    fn bearer_identity_validation_rejects_unconfigured_or_wrong_tokens() {
+        assert!(validate_bearer_identity("fake", None, &[], None).is_none());
+        assert!(validate_bearer_identity("wrong", Some("secret"), &[], None).is_none());
+        let ok = validate_bearer_identity("secret", Some("secret"), &[], None).unwrap();
+        assert_eq!(ok.scope, ToolScope::Admin);
     }
 
     #[test]
