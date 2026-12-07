@@ -24,6 +24,18 @@ pub struct CompileReport {
     pub total_events: usize,
 }
 
+/// Writes `content` to `path` only when it differs from what is already on disk (M6:
+/// incremental compilation). Skipping identical writes keeps file mtimes stable for
+/// sync tools and avoids redundant disk churn on every mutation.
+fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == content {
+            return Ok(());
+        }
+    }
+    fs::write(path, content)
+}
+
 /// Compiles the entire SQLite event-sourced campaign into clean, cross-linked,
 /// human- & agent-referencable Markdown documents under `<campaign_dir>/docs/`.
 pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileReport> {
@@ -78,7 +90,10 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         );
     }
     for t in &story_texts {
-        name_map.insert(t.id.clone(), (t.title.clone(), format!("texts/{}.md", t.id)));
+        name_map.insert(
+            t.id.clone(),
+            (t.title.clone(), format!("texts/{}.md", t.id)),
+        );
     }
     for it in &catalog_items {
         // Do not overwrite a StoryText with the same ID if linked
@@ -93,7 +108,10 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         );
     }
     for f in &factions {
-        name_map.insert(f.id.clone(), (f.name.clone(), format!("factions/{}.md", f.id)));
+        name_map.insert(
+            f.id.clone(),
+            (f.name.clone(), format!("factions/{}.md", f.id)),
+        );
     }
 
     // 1. Compile Characters
@@ -111,7 +129,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
             &name_map,
         );
         let path = chars_dir.join(format!("{id}.md"));
-        fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+        write_if_changed(&path, &md)
+            .with_context(|| format!("Failed writing {}", path.display()))?;
     }
 
     // 2. Compile Places (including Establishments)
@@ -125,18 +144,15 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
                     (db.get_map_grid(&ac.grid_id), db.list_map_cells(&ac.grid_id))
                 {
                     grid_lines.extend(crate::world_sim::format_grid_neighborhood_lines(
-                        &grid,
-                        &all_cells,
-                        ac.x,
-                        ac.y,
-                        true,
+                        &grid, &all_cells, ac.x, ac.y, true,
                     ));
                 }
             }
         }
         let md = render_place_markdown(pp, &relations, &histories, &grid_lines, &name_map);
         let path = places_dir.join(format!("{id}.md"));
-        fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+        write_if_changed(&path, &md)
+            .with_context(|| format!("Failed writing {}", path.display()))?;
     }
 
     // 3. Compile World-Building & Lore (including Sects, Factions & Establishments)
@@ -149,7 +165,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         let histories = db.list_histories_for_entity(&l.id)?;
         let md = render_lore_markdown(l, &relations, &histories, &events, &name_map);
         let path = cat_dir.join(format!("{}.md", l.id));
-        fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+        write_if_changed(&path, &md)
+            .with_context(|| format!("Failed writing {}", path.display()))?;
     }
 
     // 4. Compile Books, Scrolls & Story Texts
@@ -159,7 +176,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         let histories = db.list_histories_for_entity(&t.id)?;
         let md = render_text_markdown(t, &relations, &histories, &events, &name_map);
         let path = texts_dir.join(format!("{}.md", t.id));
-        fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+        write_if_changed(&path, &md)
+            .with_context(|| format!("Failed writing {}", path.display()))?;
     }
 
     // 5. Compile Carryable Items, Tools, Weapons, Artifacts, Keepsakes & Books/Manuals
@@ -169,7 +187,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         let histories = db.list_histories_for_entity(&it.id)?;
         let md = render_item_markdown(it, &relations, &histories, &events, &name_map);
         let path = items_dir.join(format!("{}.md", it.id));
-        fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+        write_if_changed(&path, &md)
+            .with_context(|| format!("Failed writing {}", path.display()))?;
     }
 
     // 6. Compile Attached Reference Docs & Media Companion Cards
@@ -178,7 +197,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         let relations = db.list_relations_for_entity(&a.id)?;
         let md = render_attachment_markdown(a, &relations, &events, &name_map);
         let path = attach_dir.join(format!("{}.md", a.id));
-        fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+        write_if_changed(&path, &md)
+            .with_context(|| format!("Failed writing {}", path.display()))?;
     }
 
     // 6b. Compile Random Tables (`docs/tables/<id>.md`)
@@ -188,7 +208,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         for t in &random_tables {
             let md = render_random_table_markdown(t);
             let path = tables_dir.join(format!("{}.md", t.id));
-            fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+            write_if_changed(&path, &md)
+                .with_context(|| format!("Failed writing {}", path.display()))?;
         }
     }
 
@@ -199,7 +220,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         for enc in &encounters {
             let md = render_encounter_markdown(enc, &name_map);
             let path = enc_dir.join(format!("{}.md", enc.id));
-            fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+            write_if_changed(&path, &md)
+                .with_context(|| format!("Failed writing {}", path.display()))?;
         }
     }
 
@@ -213,7 +235,8 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
             let events = db.list_events_for_entity(&f.id)?;
             let md = render_faction_markdown(f, &rels, &histories, &events, &name_map);
             let path = fac_dir.join(format!("{}.md", f.id));
-            fs::write(&path, md).with_context(|| format!("Failed writing {}", path.display()))?;
+            write_if_changed(&path, &md)
+                .with_context(|| format!("Failed writing {}", path.display()))?;
         }
     }
 
@@ -222,8 +245,13 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         let econ_dir = docs_dir.join("economy");
         fs::create_dir_all(&econ_dir)?;
         let routes = db.list_travel_routes()?;
-        let md = render_markets_markdown(&markets, &routes, &meta.clock.season, &meta.clock.global_weather);
-        fs::write(econ_dir.join("markets.md"), md)?;
+        let md = render_markets_markdown(
+            &markets,
+            &routes,
+            &meta.clock.season,
+            &meta.clock.global_weather,
+        );
+        write_if_changed(&econ_dir.join("markets.md"), &md)?;
     }
 
     // 7. Compile Master INDEX.md
@@ -240,11 +268,11 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         event_count,
         &name_map,
     );
-    fs::write(docs_dir.join("INDEX.md"), index_md)?;
+    write_if_changed(&docs_dir.join("INDEX.md"), &index_md)?;
 
     // 8. Compile Master TIMELINE.md
     let timeline_md = render_timeline_markdown(&meta, &all_events, chain_valid, &name_map);
-    fs::write(docs_dir.join("TIMELINE.md"), timeline_md)?;
+    write_if_changed(&docs_dir.join("TIMELINE.md"), &timeline_md)?;
 
     Ok(CompileReport {
         docs_dir: docs_dir.to_path_buf(),
@@ -397,7 +425,11 @@ pub fn render_character_markdown(
                 "| **{}** | {} | {} | {} | {} |",
                 s.name,
                 s.rank,
-                if s.category.is_empty() { "—" } else { &s.category },
+                if s.category.is_empty() {
+                    "—"
+                } else {
+                    &s.category
+                },
                 s.modifier.as_deref().unwrap_or("—"),
                 escape_pipe(&s.description)
             );
@@ -456,7 +488,11 @@ pub fn render_character_markdown(
             } else {
                 format!(" {}", r.unit)
             };
-            let _ = writeln!(out, "| **{k}** | `{}/{}`{} | `{bar}` |", r.current, r.max, u);
+            let _ = writeln!(
+                out,
+                "| **{k}** | `{}/{}`{} | `{bar}` |",
+                r.current, r.max, u
+            );
         }
         let _ = writeln!(out);
     }
@@ -493,8 +529,10 @@ pub fn render_character_markdown(
             let mut body_rows: Vec<(&str, String)> = Vec::new();
             if !av.height.is_empty() || !av.baseline_height.is_empty() {
                 let h_str = if !av.baseline_height.is_empty() && !av.height.is_empty() {
-                    match crate::autonomy::compute_measurement_delta(&av.baseline_height, &av.height)
-                    {
+                    match crate::autonomy::compute_measurement_delta(
+                        &av.baseline_height,
+                        &av.height,
+                    ) {
                         Some(ref d) if d != "—" => {
                             format!("{} *(baseline: {}, Δ {d})*", av.height, av.baseline_height)
                         }
@@ -509,8 +547,10 @@ pub fn render_character_markdown(
             }
             if !av.weight.is_empty() || !av.baseline_weight.is_empty() {
                 let w_str = if !av.baseline_weight.is_empty() && !av.weight.is_empty() {
-                    match crate::autonomy::compute_measurement_delta(&av.baseline_weight, &av.weight)
-                    {
+                    match crate::autonomy::compute_measurement_delta(
+                        &av.baseline_weight,
+                        &av.weight,
+                    ) {
                         Some(ref d) if d != "—" => {
                             format!("{} *(baseline: {}, Δ {d})*", av.weight, av.baseline_weight)
                         }
@@ -523,29 +563,65 @@ pub fn render_character_markdown(
                 };
                 body_rows.push(("Weight", w_str));
             }
-            if !av.chronological_age.is_empty() || !av.apparent_age.is_empty() || av.lifespan_years.is_some() {
+            if !av.chronological_age.is_empty()
+                || !av.apparent_age.is_empty()
+                || av.lifespan_years.is_some()
+            {
                 let age_str = format!(
                     "Chronological: {} | Apparent: {}{}",
                     non_empty(&av.chronological_age),
                     non_empty(&av.apparent_age),
-                    av.lifespan_years.map(|y| format!(" | Lifespan: ~{y} yrs")).unwrap_or_default()
+                    av.lifespan_years
+                        .map(|y| format!(" | Lifespan: ~{y} yrs"))
+                        .unwrap_or_default()
                 );
                 body_rows.push(("Age & Lifespan", age_str));
             }
-            if !av.body_type_or_build.is_empty() { body_rows.push(("Build", av.body_type_or_build.clone())); }
-            if !av.silhouette.is_empty() { body_rows.push(("Silhouette", av.silhouette.clone())); }
-            if !av.posture_and_gait.is_empty() { body_rows.push(("Posture & Gait", av.posture_and_gait.clone())); }
-            if !av.proportions_summary.is_empty() { body_rows.push(("Proportions", av.proportions_summary.clone())); }
-            if !av.clothing_fit.is_empty() { body_rows.push(("Clothing Fit", av.clothing_fit.clone())); }
-            if !av.perceived_change_note.is_empty() { body_rows.push(("Self-Perceived Change", av.perceived_change_note.clone())); }
-            if !av.transformation_trajectory.is_empty() { body_rows.push(("Active Trajectory *(GM Only)*", av.transformation_trajectory.clone())); }
-            if !av.face_shape_and_features.is_empty() { body_rows.push(("Face", av.face_shape_and_features.clone())); }
-            if !av.eyes.is_empty() { body_rows.push(("Eyes", av.eyes.clone())); }
-            if !av.skin_tone_and_texture.is_empty() { body_rows.push(("Skin", av.skin_tone_and_texture.clone())); }
-            if !av.hair.is_empty() { body_rows.push(("Hair", av.hair.clone())); }
-            if !av.facial_hair.is_empty() { body_rows.push(("Facial Hair", av.facial_hair.clone())); }
-            if !av.voice_and_speech.is_empty() { body_rows.push(("Voice & Speech", av.voice_and_speech.clone())); }
-            if !av.scent_or_aura.is_empty() { body_rows.push(("Scent / Aura", av.scent_or_aura.clone())); }
+            if !av.body_type_or_build.is_empty() {
+                body_rows.push(("Build", av.body_type_or_build.clone()));
+            }
+            if !av.silhouette.is_empty() {
+                body_rows.push(("Silhouette", av.silhouette.clone()));
+            }
+            if !av.posture_and_gait.is_empty() {
+                body_rows.push(("Posture & Gait", av.posture_and_gait.clone()));
+            }
+            if !av.proportions_summary.is_empty() {
+                body_rows.push(("Proportions", av.proportions_summary.clone()));
+            }
+            if !av.clothing_fit.is_empty() {
+                body_rows.push(("Clothing Fit", av.clothing_fit.clone()));
+            }
+            if !av.perceived_change_note.is_empty() {
+                body_rows.push(("Self-Perceived Change", av.perceived_change_note.clone()));
+            }
+            if !av.transformation_trajectory.is_empty() {
+                body_rows.push((
+                    "Active Trajectory *(GM Only)*",
+                    av.transformation_trajectory.clone(),
+                ));
+            }
+            if !av.face_shape_and_features.is_empty() {
+                body_rows.push(("Face", av.face_shape_and_features.clone()));
+            }
+            if !av.eyes.is_empty() {
+                body_rows.push(("Eyes", av.eyes.clone()));
+            }
+            if !av.skin_tone_and_texture.is_empty() {
+                body_rows.push(("Skin", av.skin_tone_and_texture.clone()));
+            }
+            if !av.hair.is_empty() {
+                body_rows.push(("Hair", av.hair.clone()));
+            }
+            if !av.facial_hair.is_empty() {
+                body_rows.push(("Facial Hair", av.facial_hair.clone()));
+            }
+            if !av.voice_and_speech.is_empty() {
+                body_rows.push(("Voice & Speech", av.voice_and_speech.clone()));
+            }
+            if !av.scent_or_aura.is_empty() {
+                body_rows.push(("Scent / Aura", av.scent_or_aura.clone()));
+            }
             if !body_rows.is_empty() {
                 let _ = writeln!(out, "| Aspect | Current Observable Details |");
                 let _ = writeln!(out, "| :--- | :--- |");
@@ -581,7 +657,10 @@ pub fn render_character_markdown(
             }
             if !av.transformation_log.is_empty() {
                 let _ = writeln!(out, "**Transformation Checkpoints:**");
-                let _ = writeln!(out, "| Stage | World Time | Height / Weight | Key Metrics | Summary |");
+                let _ = writeln!(
+                    out,
+                    "| Stage | World Time | Height / Weight | Key Metrics | Summary |"
+                );
                 let _ = writeln!(out, "| :--- | :--- | :--- | :--- | :--- |");
                 for cp in &av.transformation_log {
                     let hw = [cp.height.as_str(), cp.weight.as_str()]
@@ -630,14 +709,21 @@ pub fn render_character_markdown(
                     "**Active Outfit:** {} ({}) — {}\n",
                     o.name,
                     non_empty(&o.occasion),
-                    if !o.description.is_empty() { &o.description } else { &o.notes }
+                    if !o.description.is_empty() {
+                        &o.description
+                    } else {
+                        &o.notes
+                    }
                 );
             }
         }
 
         if !prof.titles.is_empty() {
             let _ = writeln!(out, "### Titles & Epithets\n");
-            let _ = writeln!(out, "| Title | Kind | Active | Source | Mechanical Effect |");
+            let _ = writeln!(
+                out,
+                "| Title | Kind | Active | Source | Mechanical Effect |"
+            );
             let _ = writeln!(out, "| :--- | :--- | :---: | :--- | :--- |");
             for t in &prof.titles {
                 let _ = writeln!(
@@ -664,7 +750,11 @@ pub fn render_character_markdown(
                     escape_pipe(&tr.name),
                     tr.category,
                     non_empty(&tr.rank_or_grade),
-                    escape_pipe(if !tr.effect.is_empty() { &tr.effect } else { &tr.notes })
+                    escape_pipe(if !tr.effect.is_empty() {
+                        &tr.effect
+                    } else {
+                        &tr.notes
+                    })
                 );
             }
             let _ = writeln!(out);
@@ -676,10 +766,17 @@ pub fn render_character_markdown(
                 "### Stat Training XP (Segregated Attribute Conditioning)\n"
             );
             if prof.unspent_stat_points > 0 {
-                let _ = writeln!(out, "> **Unspent Stat Points:** `{}`\n", prof.unspent_stat_points);
+                let _ = writeln!(
+                    out,
+                    "> **Unspent Stat Points:** `{}`\n",
+                    prof.unspent_stat_points
+                );
             }
             if !prof.stat_training.is_empty() {
-                let _ = writeln!(out, "| Stat | Training XP | Total XP | Points Gained | Notes |");
+                let _ = writeln!(
+                    out,
+                    "| Stat | Training XP | Total XP | Points Gained | Notes |"
+                );
                 let _ = writeln!(out, "| :--- | ---: | ---: | ---: | :--- |");
                 for (st, e) in &prof.stat_training {
                     let _ = writeln!(
@@ -698,7 +795,10 @@ pub fn render_character_markdown(
 
         if !prof.jobs.is_empty() {
             let _ = writeln!(out, "### Jobs, Classes & Occupations (Segregated Job XP)\n");
-            let _ = writeln!(out, "| Job / Class | Role | Level & Rank | Job XP (Stage / Total) | Perks & Notes |");
+            let _ = writeln!(
+                out,
+                "| Job / Class | Role | Level & Rank | Job XP (Stage / Total) | Perks & Notes |"
+            );
             let _ = writeln!(out, "| :--- | :--- | :--- | ---: | :--- |");
             for j in &prof.jobs {
                 let rank_lbl = if j.tier_or_rank.is_empty() {
@@ -731,7 +831,10 @@ pub fn render_character_markdown(
 
         if !prof.proficiencies.is_empty() {
             let _ = writeln!(out, "### Formal Proficiencies\n");
-            let _ = writeln!(out, "| Proficiency | Category | Rank | XP | Bonus | Notes |");
+            let _ = writeln!(
+                out,
+                "| Proficiency | Category | Rank | XP | Bonus | Notes |"
+            );
             let _ = writeln!(out, "| :--- | :--- | :--- | ---: | :--- | :--- |");
             for p in &prof.proficiencies {
                 let _ = writeln!(
@@ -772,7 +875,11 @@ pub fn render_character_markdown(
                     .iter()
                     .map(|d| link_from_subdir(d, "..", name_map))
                     .collect();
-                let _ = writeln!(out, "- **Business / Networking Circuit:** {}", stops.join(" -> "));
+                let _ = writeln!(
+                    out,
+                    "- **Business / Networking Circuit:** {}",
+                    stops.join(" -> ")
+                );
             }
             if let Some(ref tr) = m.active_trip {
                 let _ = writeln!(
@@ -811,10 +918,7 @@ pub fn render_character_markdown(
             out,
             "| Track | Kind | Current Stage | XP (Stage / Total) | Mod | Status | Properties & Halt Conditions |"
         );
-        let _ = writeln!(
-            out,
-            "| :--- | :--- | :--- | ---: | ---: | :--- | :--- |"
-        );
+        let _ = writeln!(out, "| :--- | :--- | :--- | ---: | ---: | :--- | :--- |");
         for tr in progressions {
             let status_txt = if tr.at_bottleneck {
                 format!("**BOTTLENECK** ({})", tr.status)
@@ -836,7 +940,10 @@ pub fn render_character_markdown(
                     details.push(format!("Manual: {link}"));
                 }
             } else if let Some(ref src_it) = tr.source_item_id {
-                details.push(format!("Manual Item: {}", link_from_subdir(src_it, "..", name_map)));
+                details.push(format!(
+                    "Manual Item: {}",
+                    link_from_subdir(src_it, "..", name_map)
+                ));
             } else if !tr.manual_title.is_empty() {
                 details.push(format!("Manual: {}", tr.manual_title));
             }
@@ -865,7 +972,10 @@ pub fn render_character_markdown(
     if c.conditions.is_empty() {
         let _ = writeln!(out, "*None active.*\n");
     } else {
-        let _ = writeln!(out, "| Condition | Kind | Severity | Duration | Source | Notes |");
+        let _ = writeln!(
+            out,
+            "| Condition | Kind | Severity | Duration | Source | Notes |"
+        );
         let _ = writeln!(out, "| :--- | :--- | :--- | :--- | :--- | :--- |");
         for cond in &c.conditions {
             let _ = writeln!(
@@ -941,7 +1051,10 @@ pub fn render_character_markdown(
     }
     if !equipped.is_empty() {
         let _ = writeln!(out, "**Equipped Gear:**\n");
-        let _ = writeln!(out, "| Slot | Item | Qty | Tags | Durability | Notes & Live Fit |");
+        let _ = writeln!(
+            out,
+            "| Slot | Item | Qty | Tags | Durability | Notes & Live Fit |"
+        );
         let _ = writeln!(out, "| :--- | :--- | ---: | :--- | :--- | :--- |");
         for item in &equipped {
             let tags = if item.tags.is_empty() {
@@ -968,11 +1081,8 @@ pub fn render_character_markdown(
         if carried.len() > 6 {
             let mut grouped: BTreeMap<String, Vec<&crate::models::Item>> = BTreeMap::new();
             for item in &carried {
-                let grp = crate::models::primary_item_group(
-                    &item.tags,
-                    item.slot.as_deref(),
-                    &item.name,
-                );
+                let grp =
+                    crate::models::primary_item_group(&item.tags, item.slot.as_deref(), &item.name);
                 grouped.entry(grp).or_default().push(item);
             }
             for (grp, list) in grouped {
@@ -1056,7 +1166,10 @@ pub fn render_character_markdown(
             if let Some(ref src) = t.source_text_id {
                 mparts.push(format!("Manual: {}", link_from_subdir(src, "..", name_map)));
             } else if let Some(ref src_it) = t.source_item_id {
-                mparts.push(format!("Manual: {}", link_from_subdir(src_it, "..", name_map)));
+                mparts.push(format!(
+                    "Manual: {}",
+                    link_from_subdir(src_it, "..", name_map)
+                ));
             } else if !t.manual_title.is_empty() {
                 mparts.push(format!("Manual: {}", t.manual_title));
             }
@@ -1212,7 +1325,11 @@ pub fn render_place_markdown(
         let _ = writeln!(out, "| **Initial Faction / Authority** | {f} |");
     }
     if !b.initial_danger_level.is_empty() {
-        let _ = writeln!(out, "| **Baseline Danger Level** | {} |", b.initial_danger_level);
+        let _ = writeln!(
+            out,
+            "| **Baseline Danger Level** | {} |",
+            b.initial_danger_level
+        );
     }
     let _ = writeln!(out);
 
@@ -1329,7 +1446,10 @@ pub fn render_place_markdown(
 
     if !c.routes.is_empty() {
         let _ = writeln!(out, "### Connected Routes & Exits\n");
-        let _ = writeln!(out, "| Destination | Travel Time | Difficulty | Status | Notes |");
+        let _ = writeln!(
+            out,
+            "| Destination | Travel Time | Difficulty | Status | Notes |"
+        );
         let _ = writeln!(out, "| :--- | :--- | :--- | :--- | :--- |");
         for r in &c.routes {
             let _ = writeln!(
@@ -1681,7 +1801,11 @@ pub fn render_item_markdown(
         let _ = writeln!(out, "| **Equip Slot** | {slot} |");
     }
     let _ = writeln!(out, "| **Quantity** | {} |", it.quantity);
-    let _ = writeln!(out, "| **Condition / Durability** | {} |", it.condition_or_durability);
+    let _ = writeln!(
+        out,
+        "| **Condition / Durability** | {} |",
+        it.condition_or_durability
+    );
     let _ = writeln!(
         out,
         "| **Origin & Maker** | {} |",
@@ -1741,7 +1865,11 @@ pub fn render_item_markdown(
             .into_iter()
             .map(|k| format!("{k}: {}", it.garment_measurements[k]))
             .collect();
-        let _ = writeln!(out, "| **Garment Dimensions** | {} |", escape_pipe(&m_str.join(", ")));
+        let _ = writeln!(
+            out,
+            "| **Garment Dimensions** | {} |",
+            escape_pipe(&m_str.join(", "))
+        );
     }
     let _ = writeln!(out);
 
@@ -1878,7 +2006,11 @@ pub fn render_attachment_markdown(
     let _ = writeln!(out, "## 1. Addressable File Reference\n");
     let _ = writeln!(out, "| Field | Value |");
     let _ = writeln!(out, "| :--- | :--- |");
-    let _ = writeln!(out, "| **Copied File** | [{}](files/{}) |", a.stored_filename, a.stored_filename);
+    let _ = writeln!(
+        out,
+        "| **Copied File** | [{}](files/{}) |",
+        a.stored_filename, a.stored_filename
+    );
     let _ = writeln!(out, "| **Relative Path** | `{}` |", a.relative_path);
     let _ = writeln!(out, "| **Original Filename** | `{}` |", a.original_filename);
     let _ = writeln!(out, "| **MIME Type** | `{}` |", a.mime_type);
@@ -1987,8 +2119,15 @@ fn render_index_markdown(
         "| **Global Weather** | {} |",
         non_empty(&meta.clock.global_weather)
     );
-    let _ = writeln!(out, "| **Current Session** | Session {} |", meta.current_session);
-    let _ = writeln!(out, "| **Event Ledger** | [TIMELINE.md](TIMELINE.md) — {chain_badge} |\n");
+    let _ = writeln!(
+        out,
+        "| **Current Session** | Session {} |",
+        meta.current_session
+    );
+    let _ = writeln!(
+        out,
+        "| **Event Ledger** | [TIMELINE.md](TIMELINE.md) — {chain_badge} |\n"
+    );
 
     if !meta.ruleset_notes.is_empty() {
         let _ = writeln!(out, "**Ruleset / System Notes:** {}\n", meta.ruleset_notes);
@@ -2128,7 +2267,10 @@ fn render_index_markdown(
     // Books, Scrolls & Story Texts Directory
     let _ = writeln!(out, "## Books, Scrolls & Story Texts\n");
     if texts.is_empty() {
-        let _ = writeln!(out, "*No books, scrolls, or in-world texts cataloged yet.*\n");
+        let _ = writeln!(
+            out,
+            "*No books, scrolls, or in-world texts cataloged yet.*\n"
+        );
     } else {
         let _ = writeln!(
             out,
@@ -2189,7 +2331,10 @@ fn render_index_markdown(
     // Attached Reference Docs & Media Directory
     let _ = writeln!(out, "## Attached Reference Docs & Media\n");
     if attachments.is_empty() {
-        let _ = writeln!(out, "*No attached reference documents or media files copied yet.*\n");
+        let _ = writeln!(
+            out,
+            "*No attached reference documents or media files copied yet.*\n"
+        );
     } else {
         let _ = writeln!(
             out,
@@ -2302,7 +2447,7 @@ fn render_bar(r: &ResourcePool) -> String {
 }
 
 fn render_clock_bar(filled: i64, segments: i64) -> String {
-    let segs = segments.max(1).min(20) as usize;
+    let segs = segments.clamp(1, 20) as usize;
     let f = filled.clamp(0, segs as i64) as usize;
     format!("{}{}", "●".repeat(f), "○".repeat(segs - f))
 }
@@ -2411,7 +2556,10 @@ pub fn render_random_table_markdown(table: &RandomTable) -> String {
     if !table.context.is_empty() {
         let _ = writeln!(out, "**Contexts:** {}\n", table.context.join(", "));
     }
-    let _ = writeln!(out, "| Entry ID | Range | Weight | Rarity | Result | Subtable |");
+    let _ = writeln!(
+        out,
+        "| Entry ID | Range | Weight | Rarity | Result | Subtable |"
+    );
     let _ = writeln!(out, "| :--- | :--- | ---: | :--- | :--- | :--- |");
     for e in &table.entries {
         let rng = e
@@ -2463,8 +2611,14 @@ pub fn render_encounter_markdown(
         let _ = writeln!(out, "**Zones:** {}\n", enc.zones.join(" • "));
     }
     let _ = writeln!(out, "## Turn Order & Participants\n");
-    let _ = writeln!(out, "| # | Participant | Side | Init | Position | Range | Reaction | Status |");
-    let _ = writeln!(out, "| ---: | :--- | :--- | ---: | :--- | :--- | :--- | :--- |");
+    let _ = writeln!(
+        out,
+        "| # | Participant | Side | Init | Position | Range | Reaction | Status |"
+    );
+    let _ = writeln!(
+        out,
+        "| ---: | :--- | :--- | ---: | :--- | :--- | :--- | :--- |"
+    );
     for (idx, p) in enc.participants.iter().enumerate() {
         let active_mark = if enc.status == "active" && idx == enc.active_turn_index {
             "▶ "
@@ -2481,7 +2635,11 @@ pub fn render_encounter_markdown(
             p.initiative,
             non_empty(&p.position),
             non_empty(&p.range_band),
-            if p.reaction_available { "Ready" } else { "Spent" },
+            if p.reaction_available {
+                "Ready"
+            } else {
+                "Spent"
+            },
             p.status
         );
     }
@@ -2663,10 +2821,17 @@ pub fn render_markets_markdown(
         let rep = crate::world_sim::evaluate_market_prices(m, routes, season, weather);
         let _ = writeln!(out, "## {} (`{}`)\n", m.name, m.place_id);
         if !rep.disrupted_supply_lines.is_empty() {
-            let _ = writeln!(out, "> **Supply Disruptions:** {}\n", rep.disrupted_supply_lines.join(" • "));
+            let _ = writeln!(
+                out,
+                "> **Supply Disruptions:** {}\n",
+                rep.disrupted_supply_lines.join(" • ")
+            );
         }
         let _ = writeln!(out, "| Commodity | Category | Base | Live Price | Currency | Supply | Demand | Route Mult |");
-        let _ = writeln!(out, "| :--- | :--- | ---: | ---: | :--- | ---: | ---: | ---: |");
+        let _ = writeln!(
+            out,
+            "| :--- | :--- | ---: | ---: | :--- | ---: | ---: | ---: |"
+        );
         for c in &rep.commodities {
             let _ = writeln!(
                 out,
@@ -2730,7 +2895,12 @@ pub fn list_orphaned_docs(db: &CampaignDb, docs_dir: &Path) -> Result<Vec<String
         return Ok(orphans);
     }
 
-    fn walk_md(root: &Path, dir: &Path, expected: &BTreeSet<String>, out: &mut Vec<String>) -> Result<()> {
+    fn walk_md(
+        root: &Path,
+        dir: &Path,
+        expected: &BTreeSet<String>,
+        out: &mut Vec<String>,
+    ) -> Result<()> {
         if !dir.exists() {
             return Ok(());
         }

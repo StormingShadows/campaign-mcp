@@ -36,6 +36,20 @@ pub struct ServerOptions {
     pub oauth_secret: Option<String>,
     /// Allow `import_attachment(source_path)` to read arbitrary local host files over HTTP (disabled by default for safety).
     pub allow_local_file_import: bool,
+    /// Cross-origin browser origins allowed to call the API (CORS is deny-by-default;
+    /// only origins listed here are echoed back in `Access-Control-Allow-Origin`).
+    pub allowed_origins: Vec<String>,
+}
+
+/// Upper bound on simultaneously served HTTP connections (M7: bounded resources).
+const MAX_ACTIVE_CONNECTIONS: usize = 64;
+
+/// Decrements the active-connection counter when a handler thread finishes.
+struct ConnCounterGuard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for ConnCounterGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Starts the built-in Chronicle GM Studio Web GUI + REST / OpenAPI 3.1 + MCP Streamable HTTP server (with optional OAuth 2.1).
@@ -63,8 +77,14 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
         println!("Chronicle GM Studio & Hosted MCP Server running at: http://{addr}");
         println!("  Campaign       : {}", campaign_dir.display());
         println!("  Web GM Studio  : http://{addr}/");
-        println!("  MCP Streamable : {}/mcp", public_base.trim_end_matches('/'));
-        println!("  OAuth 2.1 Meta : {}/.well-known/oauth-protected-resource", public_base.trim_end_matches('/'));
+        println!(
+            "  MCP Streamable : {}/mcp",
+            public_base.trim_end_matches('/')
+        );
+        println!(
+            "  OAuth 2.1 Meta : {}/.well-known/oauth-protected-resource",
+            public_base.trim_end_matches('/')
+        );
         println!("  OAuth Secret   : {secret}  (enter on /oauth/authorize consent screen)");
         if opts.bearer_token.is_some() {
             println!("  Static Bearer  : enabled (also accepted alongside OAuth tokens)");
@@ -76,7 +96,9 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
         println!("Chronicle GM Studio & MCP Server running at: http://{addr}");
         println!("  Campaign       : {}", campaign_dir.display());
         println!("  Web GM Studio  : http://{addr}/");
-        println!("  MCP Streamable : http://{addr}/mcp  (ChatGPT Web/Desktop, Antigravity & Codex CLI)");
+        println!(
+            "  MCP Streamable : http://{addr}/mcp  (ChatGPT Web/Desktop, Antigravity & Codex CLI)"
+        );
         println!("  REST API       : http://{addr}/api/status");
         println!("  OpenAPI 3.1    : http://{addr}/api/openapi.json");
         if opts.bearer_token.is_some() {
@@ -92,6 +114,15 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
     let explicit_public = Arc::new(opts.public_url);
     let fallback_base = Arc::new(public_base);
     let allow_local_file_import = opts.allow_local_file_import;
+    let allowed_origins = Arc::new(opts.allowed_origins.clone());
+    let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    if allowed_origins.is_empty() {
+        println!(
+            "  CORS          : deny-by-default (pass --cors-origin <origin> to allow browser origins)"
+        );
+    } else {
+        println!("  CORS          : {}", allowed_origins.join(", "));
+    }
     if !allow_local_file_import {
         println!("  HTTP File Guard: import_attachment(source_path) disabled over HTTP (use inline text/base64 or --allow-local-file-import)");
     }
@@ -108,19 +139,29 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
             let pub6 = Arc::clone(&explicit_public);
             let fb6 = Arc::clone(&fallback_base);
             let oa6 = oauth_store.clone();
+            let cors6 = Arc::clone(&allowed_origins);
+            let act6 = Arc::clone(&active_conns);
             std::thread::spawn(move || {
                 for stream_res in v6_listener.incoming() {
                     let stream = match stream_res {
                         Ok(s) => s,
                         Err(_) => continue,
                     };
+                    if act6.load(std::sync::atomic::Ordering::Relaxed) >= MAX_ACTIVE_CONNECTIONS {
+                        let _ = write_service_unavailable(&stream);
+                        continue;
+                    }
+                    act6.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let eng = Arc::clone(&eng6);
                     let root = root6.clone();
                     let tok = Arc::clone(&tok6);
                     let pub_opt = Arc::clone(&pub6);
                     let fb_base = Arc::clone(&fb6);
                     let oa = oa6.clone();
+                    let cors = Arc::clone(&cors6);
+                    let guard = ConnCounterGuard(Arc::clone(&act6));
                     std::thread::spawn(move || {
+                        let _guard = guard;
                         if let Err(e) = handle_connection(
                             stream,
                             eng,
@@ -130,6 +171,7 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
                             fb_base.as_str(),
                             oa,
                             allow_local_file_import,
+                            &cors,
                         ) {
                             eprintln!("[chronicle-ui] request error: {e}");
                         }
@@ -147,16 +189,24 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
                 continue;
             }
         };
+        if active_conns.load(std::sync::atomic::Ordering::Relaxed) >= MAX_ACTIVE_CONNECTIONS {
+            let _ = write_service_unavailable(&stream);
+            continue;
+        }
+        active_conns.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let guard = ConnCounterGuard(Arc::clone(&active_conns));
         let eng = Arc::clone(&shared);
         let root = root_path.clone();
         let tok = Arc::clone(&bearer);
         let pub_opt = Arc::clone(&explicit_public);
         let fb_base = Arc::clone(&fallback_base);
         let oa = oauth_store.clone();
+        let cors = Arc::clone(&allowed_origins);
         let _ = std::thread::Builder::new()
             .name("chronicle-http".to_string())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
+                let _guard = guard;
                 if let Err(e) = handle_connection(
                     stream,
                     eng,
@@ -166,12 +216,22 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
                     fb_base.as_str(),
                     oa,
                     allow_local_file_import,
+                    &cors,
                 ) {
                     eprintln!("[chronicle-ui] request error: {e}");
                 }
             });
     }
 
+    Ok(())
+}
+
+/// Minimal 503 response used when the connection cap is reached.
+fn write_service_unavailable(mut stream: &TcpStream) -> Result<()> {
+    stream.write_all(
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 13\r\nRetry-After: 5\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\nOverloaded!\r\n",
+    )?;
+    stream.flush()?;
     Ok(())
 }
 
@@ -399,7 +459,11 @@ fn check_authorization(
     let provided = req
         .headers
         .get("authorization")
-        .and_then(|s| s.trim().strip_prefix("Bearer ").or_else(|| s.trim().strip_prefix("bearer ")))
+        .and_then(|s| {
+            s.trim()
+                .strip_prefix("Bearer ")
+                .or_else(|| s.trim().strip_prefix("bearer "))
+        })
         .map(|s| s.trim())
         .unwrap_or("");
 
@@ -438,6 +502,121 @@ fn check_authorization(
     })
 }
 
+/// CORS is deny-by-default: only origins explicitly listed via `--cors-origin` (or
+/// `CHRONICLE_CORS_ORIGINS`) are echoed back in `Access-Control-Allow-Origin`. Without an
+/// allowlist no cross-origin browser page can read API responses, which closes the
+/// drive-by attack surface of unauthenticated local deployments. Non-browser MCP
+/// clients (Codex CLI, ChatGPT connectors, scripts) are unaffected by CORS at all.
+fn cors_origin_allowed(req: &HttpRequest, allowed: &[String]) -> Option<String> {
+    let origin = req.headers.get("origin")?.trim().to_string();
+    if origin.is_empty() || allowed.is_empty() {
+        return None;
+    }
+    let origin_norm = origin.trim_end_matches('/').to_ascii_lowercase();
+    let wildcard = allowed.iter().any(|a| a.trim() == "*");
+    let exact = allowed
+        .iter()
+        .any(|a| a.trim().trim_end_matches('/').to_ascii_lowercase() == origin_norm);
+    if wildcard || exact {
+        Some(origin)
+    } else {
+        None
+    }
+}
+
+/// Standard security headers attached to every response (L7) plus optional CORS and
+/// per-content-type hardening: `sandbox` CSP for stored attachment bytes so saved
+/// HTML/SVG can never execute in the app origin, and a locked-down CSP for served HTML.
+fn security_headers(
+    cors: Option<&str>,
+    is_html: bool,
+    is_attachment_file: bool,
+) -> Vec<(String, String)> {
+    let mut h = vec![
+        ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+        ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+    ];
+    if let Some(origin) = cors {
+        h.push((
+            "Access-Control-Allow-Origin".to_string(),
+            origin.to_string(),
+        ));
+        h.push(("Vary".to_string(), "Origin".to_string()));
+        h.push((
+            "Access-Control-Allow-Methods".to_string(),
+            "GET, POST, DELETE, OPTIONS".to_string(),
+        ));
+        h.push((
+            "Access-Control-Allow-Headers".to_string(),
+            "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version".to_string(),
+        ));
+        h.push((
+            "Access-Control-Expose-Headers".to_string(),
+            "Mcp-Session-Id".to_string(),
+        ));
+    }
+    if is_attachment_file {
+        h.push(("Content-Security-Policy".to_string(), "sandbox".to_string()));
+    } else if is_html {
+        h.push((
+            "Content-Security-Policy".to_string(),
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; \
+             script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; \
+             object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+                .to_string(),
+        ));
+    }
+    h
+}
+
+/// Sends an `HttpOutcome` with security/CORS/attachment-disposition headers applied.
+fn send_outcome(
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    outcome: HttpOutcome,
+    cors: Option<&str>,
+) -> Result<()> {
+    let is_html = outcome.content_type.starts_with("text/html");
+    let is_attachment_file = req.method == "GET"
+        && req.path.starts_with("/api/attachments/")
+        && req.path.ends_with("/file");
+    let mut headers = outcome.extra_headers;
+    if is_attachment_file {
+        // Images render inline (the GM Studio previews them); every other stored file is
+        // forced to download so an uploaded HTML/SVG/PDF can never execute in the app origin.
+        let dispo = if outcome.content_type.starts_with("image/") {
+            "inline".to_string()
+        } else {
+            let raw_id = req
+                .path
+                .trim_start_matches("/api/attachments/")
+                .trim_end_matches("/file");
+            let safe_name: String = raw_id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            format!("attachment; filename=\"{safe_name}\"")
+        };
+        headers.push(("Content-Disposition".to_string(), dispo));
+    }
+    headers.extend(security_headers(cors, is_html, is_attachment_file));
+    send_response(
+        stream,
+        outcome.status,
+        outcome.status_text,
+        &outcome.content_type,
+        &outcome.body,
+        &headers,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_connection(
     mut stream: TcpStream,
     engine_mutex: Arc<Mutex<CampaignEngine>>,
@@ -447,6 +626,7 @@ fn handle_connection(
     fallback_base: &str,
     oauth: Option<Arc<Mutex<OAuthStore>>>,
     allow_local_file_import: bool,
+    allowed_origins: &[String],
 ) -> Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let req = match read_http_request(&mut stream)? {
@@ -454,16 +634,25 @@ fn handle_connection(
         None => return Ok(()),
     };
 
-    // Handle CORS preflight cleanly for external AI tools/extensions & ChatGPT MCP
+    let cors = cors_origin_allowed(&req, allowed_origins);
+
+    // Handle CORS preflight: allowed origins get a permissive preflight, everything
+    // else is refused (the browser will block the actual cross-origin request).
     if req.method == "OPTIONS" {
-        log_http_request(&req.method, &req.path, 204, 0);
+        let (status, text) = if cors.is_some() {
+            (204, "No Content")
+        } else {
+            (403, "Forbidden")
+        };
+        log_http_request(&req.method, &req.path, status, 0);
+        let headers = security_headers(cors.as_deref(), false, false);
         return send_response(
             &mut stream,
-            204,
-            "No Content",
+            status,
+            text,
             "text/plain; charset=utf-8",
             b"",
-            &[],
+            &headers,
         );
     }
 
@@ -472,27 +661,13 @@ fn handle_connection(
     // OAuth 2.1 discovery, dynamic client registration, consent & token endpoints (+ /health & /oauth/ui-login)
     if let Some(outcome) = handle_oauth_endpoint(&req, &origin, bearer_token, oauth.as_ref()) {
         log_http_request(&req.method, &req.path, outcome.status, outcome.body.len());
-        return send_response(
-            &mut stream,
-            outcome.status,
-            outcome.status_text,
-            &outcome.content_type,
-            &outcome.body,
-            &outcome.extra_headers,
-        );
+        return send_outcome(&mut stream, &req, outcome, cors.as_deref());
     }
 
     // Enforce Bearer / OAuth access token on /mcp and /api/*
     if let Some(unauth) = check_authorization(&req, &origin, bearer_token, oauth.as_ref()) {
         log_http_request(&req.method, &req.path, unauth.status, unauth.body.len());
-        return send_response(
-            &mut stream,
-            unauth.status,
-            unauth.status_text,
-            &unauth.content_type,
-            &unauth.body,
-            &unauth.extra_headers,
-        );
+        return send_outcome(&mut stream, &req, unauth, cors.as_deref());
     }
 
     let outcome = route_http_full(
@@ -503,14 +678,7 @@ fn handle_connection(
         allow_local_file_import,
     );
     log_http_request_detail(&req, outcome.status, outcome.body.len());
-    send_response(
-        &mut stream,
-        outcome.status,
-        outcome.status_text,
-        &outcome.content_type,
-        &outcome.body,
-        &outcome.extra_headers,
-    )
+    send_outcome(&mut stream, &req, outcome, cors.as_deref())
 }
 
 fn log_http_request(method: &str, path: &str, status: u16, bytes: usize) {
@@ -670,7 +838,9 @@ fn route_http_full(
                 status: 500,
                 status_text: "Internal Server Error",
                 content_type: "application/json; charset=utf-8".to_string(),
-                body: json!({ "error": "Engine lock poisoned" }).to_string().into_bytes(),
+                body: json!({ "error": "Engine lock poisoned" })
+                    .to_string()
+                    .into_bytes(),
                 extra_headers: vec![],
             };
         };
@@ -865,11 +1035,7 @@ fn route_request(
         ));
     }
     if req.method == "GET" && path == "/api/tools" {
-        let fmt = req
-            .query
-            .get("format")
-            .map(|s| s.as_str())
-            .unwrap_or("mcp");
+        let fmt = req.query.get("format").map(|s| s.as_str()).unwrap_or("mcp");
         let schemas = export_tool_schemas(fmt)?;
         return Ok((
             "application/json; charset=utf-8".to_string(),
@@ -907,11 +1073,7 @@ fn route_request_with_engine(
     }
 
     if req.method == "GET" && path == "/api/tools" {
-        let fmt = req
-            .query
-            .get("format")
-            .map(|s| s.as_str())
-            .unwrap_or("mcp");
+        let fmt = req.query.get("format").map(|s| s.as_str()).unwrap_or("mcp");
         let schemas = export_tool_schemas(fmt)?;
         return Ok((
             "application/json; charset=utf-8".to_string(),
@@ -920,7 +1082,7 @@ fn route_request_with_engine(
     }
 
     if req.method == "GET" && path == "/api/status" {
-        let data = execute_tool(&engine, "campaign_status", json!({}))?;
+        let data = execute_tool(engine, "campaign_status", json!({}))?;
         return json_bytes(&data);
     }
 
@@ -993,7 +1155,12 @@ fn route_request_with_engine(
     }
 
     if req.method == "GET" && path == "/api/search" {
-        let q = req.query.get("q").or_else(|| req.query.get("query")).cloned().unwrap_or_default();
+        let q = req
+            .query
+            .get("q")
+            .or_else(|| req.query.get("query"))
+            .cloned()
+            .unwrap_or_default();
         let limit = parse_opt_usize(&req.query, "limit").unwrap_or(15);
         let res = engine.search_omni(&q, limit)?;
         return json_bytes(&serde_json::to_value(res)?);
@@ -1030,8 +1197,10 @@ fn route_request_with_engine(
         let progression_tracks = engine.db().list_character_progressions(&proj.baseline.id)?;
         let progression_ladders = engine.db().list_progression_ladders()?;
         let profile = engine.get_character_profile(&proj.baseline.id).ok();
-        let mut equipment_fit: std::collections::BTreeMap<String, crate::autonomy::GarmentFitReport> =
-            std::collections::BTreeMap::new();
+        let mut equipment_fit: std::collections::BTreeMap<
+            String,
+            crate::autonomy::GarmentFitReport,
+        > = std::collections::BTreeMap::new();
         let mut apparel_summary = crate::autonomy::EquippedApparelSummary::default();
         if let Some(ref prof) = profile {
             apparel_summary = crate::autonomy::evaluate_equipped_apparel_fit(
@@ -1352,11 +1521,12 @@ fn route_request_with_engine(
         let att = engine.get_attachment(&id)?;
         let events = engine.db().list_events_for_entity(&att.id)?;
         let rels = engine.db().list_relations_for_entity(&att.id)?;
-        let text_content = if att.mime_type.starts_with("text/") || att.mime_type == "application/json" {
-            std::fs::read_to_string(engine.attachment_file_path(&att)).ok()
-        } else {
-            None
-        };
+        let text_content =
+            if att.mime_type.starts_with("text/") || att.mime_type == "application/json" {
+                std::fs::read_to_string(engine.attachment_file_path(&att)).ok()
+            } else {
+                None
+            };
         return json_bytes(&json!({
             "attachment": att,
             "text_content": text_content,
@@ -1405,6 +1575,10 @@ fn route_request_with_engine(
             seq_from: parse_opt_i64(&req.query, "seq_from"),
             seq_to: parse_opt_i64(&req.query, "seq_to"),
             limit: parse_opt_usize(&req.query, "limit").or(Some(100)),
+            include_gm_secrets: !matches!(
+                opt_q(&req.query, "perspective").as_deref(),
+                Some(p) if !p.eq_ignore_ascii_case("gm")
+            ),
         };
         let list = engine.search_events_by(&filter)?;
         return json_bytes(&json!({ "count": list.len(), "events": list }));
@@ -1483,14 +1657,27 @@ fn route_request_with_engine(
 
     if req.method == "GET" && path.starts_with("/api/docs/") {
         let rel = url_decode(&path["/api/docs/".len()..]);
-        if rel.contains("..") || rel.starts_with('/') || rel.starts_with('\\') {
+        if rel.contains("..") || rel.contains('\\') || rel.contains(':') || rel.starts_with('/') {
             return Err(anyhow!("Invalid doc path"));
         }
         let docs_root = campaign_dir.join("docs");
         let target: PathBuf = docs_root.join(&rel);
-        let text = std::fs::read_to_string(&target)
+        // Canonicalize both sides so Windows drive-letter/UNC trickery (e.g. `C:\Windows`,
+        // `\srv\share`) can never escape the docs directory — `join` with a prefixed
+        // path silently REPLACES the base on Windows.
+        let canon_root = std::fs::canonicalize(&docs_root)
+            .with_context(|| format!("Campaign docs directory missing: {}", docs_root.display()))?;
+        let canon_file = std::fs::canonicalize(&target)
             .with_context(|| format!("Document not found: {}", rel))?;
-        return Ok(("text/markdown; charset=utf-8".to_string(), text.into_bytes()));
+        if !canon_file.starts_with(&canon_root) {
+            return Err(anyhow!("Invalid doc path"));
+        }
+        let text = std::fs::read_to_string(&canon_file)
+            .with_context(|| format!("Document not found: {}", rel))?;
+        return Ok((
+            "text/markdown; charset=utf-8".to_string(),
+            text.into_bytes(),
+        ));
     }
 
     if req.method == "POST" && path == "/api/context" {
@@ -1502,9 +1689,9 @@ fn route_request_with_engine(
         let ctx_req: SceneContextRequest = serde_json::from_value(body)?;
         let packet = engine.get_scene_context(&ctx_req)?;
         let markdown = render_scene_context_markdown(&packet, max_chars);
-        let approx_tokens_md = (markdown.len() + 3) / 4;
+        let approx_tokens_md = markdown.len().div_ceil(4);
         let json_str = serde_json::to_string(&packet)?;
-        let approx_tokens_json = (json_str.len() + 3) / 4;
+        let approx_tokens_json = json_str.len().div_ceil(4);
         return json_bytes(&json!({
             "packet": packet,
             "markdown": markdown,
@@ -1525,7 +1712,7 @@ fn route_request_with_engine(
         } else {
             parse_json_body(&req.body)?
         };
-        let res = execute_tool_with_policy(&engine, &tool_name, body, allow_local_file_import)?;
+        let res = execute_tool_with_policy(engine, &tool_name, body, allow_local_file_import)?;
         return json_bytes(&res);
     }
 
@@ -1547,6 +1734,8 @@ fn parse_json_body(bytes: &[u8]) -> Result<Value> {
 }
 
 const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB safety cap
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024; // per-line header size cap (M7)
+const MAX_HEADER_COUNT: usize = 100; // total header count cap (M7)
 
 fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -1554,6 +1743,11 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
     let n = reader.read_line(&mut request_line)?;
     if n == 0 {
         return Ok(None);
+    }
+    if n > MAX_HEADER_LINE_BYTES {
+        return Err(anyhow!(
+            "HTTP request line exceeds {MAX_HEADER_LINE_BYTES} byte limit"
+        ));
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -1570,14 +1764,29 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
     let mut is_chunked = false;
     let mut expect_continue = false;
     let mut headers = BTreeMap::new();
+    let mut header_count = 0usize;
     loop {
         let mut line = String::new();
         let read = reader.read_line(&mut line)?;
         if read == 0 || line == "\r\n" || line == "\n" {
             break;
         }
+        if read > MAX_HEADER_LINE_BYTES {
+            return Err(anyhow!(
+                "HTTP header line exceeds {MAX_HEADER_LINE_BYTES} byte limit"
+            ));
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            return Err(anyhow!(
+                "HTTP request exceeds {MAX_HEADER_COUNT} header limit"
+            ));
+        }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_lowercase();
+            if key.len() > 128 {
+                return Err(anyhow!("HTTP header name exceeds 128 byte limit"));
+            }
             let val = v.trim().to_string();
             if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
@@ -1599,7 +1808,9 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
         read_chunked_body(&mut reader)?
     } else if content_length > 0 {
         if content_length > MAX_HTTP_BODY_BYTES {
-            return Err(anyhow!("HTTP request body exceeds {MAX_HTTP_BODY_BYTES} byte limit"));
+            return Err(anyhow!(
+                "HTTP request body exceeds {MAX_HTTP_BODY_BYTES} byte limit"
+            ));
         }
         let mut buf = vec![0u8; content_length];
         reader.read_exact(&mut buf)?;
@@ -1661,7 +1872,9 @@ pub fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
             break;
         }
         if out.len().saturating_add(chunk_size) > MAX_HTTP_BODY_BYTES {
-            return Err(anyhow!("Chunked HTTP request body exceeds {MAX_HTTP_BODY_BYTES} byte limit"));
+            return Err(anyhow!(
+                "Chunked HTTP request body exceeds {MAX_HTTP_BODY_BYTES} byte limit"
+            ));
         }
         let start = out.len();
         out.resize(start + chunk_size, 0);
@@ -1673,6 +1886,15 @@ pub fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Strips every ASCII control character from a header value. Any stored string that
+/// reaches a response header (e.g. an attachment's `mime_type`) is passed through this
+/// so CRLF sequences can never split/inject additional headers.
+fn sanitize_header_value(v: &str) -> String {
+    v.chars()
+        .map(|c| if c.is_ascii_control() { ' ' } else { c })
+        .collect()
+}
+
 fn send_response(
     stream: &mut TcpStream,
     status: u16,
@@ -1681,18 +1903,20 @@ fn send_response(
     body: &[u8],
     extra_headers: &[(String, String)],
 ) -> Result<()> {
+    let content_type = sanitize_header_value(content_type);
+    let status_text = sanitize_header_value(status_text);
     let mut header = format!(
         "HTTP/1.1 {status} {status_text}\r\n\
          Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version\r\n\
-         Access-Control-Expose-Headers: Mcp-Session-Id\r\n",
+         Content-Length: {}\r\n",
         body.len()
     );
     for (k, v) in extra_headers {
-        header.push_str(&format!("{k}: {v}\r\n"));
+        header.push_str(&format!(
+            "{}: {}\r\n",
+            sanitize_header_value(k),
+            sanitize_header_value(v)
+        ));
     }
     header.push_str("Connection: close\r\n\r\n");
     stream.write_all(header.as_bytes())?;
@@ -1752,11 +1976,12 @@ fn parse_opt_usize(q: &BTreeMap<String, String>, key: &str) -> Option<usize> {
 }
 
 fn parse_opt_bool(q: &BTreeMap<String, String>, key: &str) -> Option<bool> {
-    q.get(key).and_then(|v| match v.trim().to_lowercase().as_str() {
-        "true" | "1" | "yes" => Some(true),
-        "false" | "0" | "no" => Some(false),
-        _ => None,
-    })
+    q.get(key)
+        .and_then(|v| match v.trim().to_lowercase().as_str() {
+            "true" | "1" | "yes" => Some(true),
+            "false" | "0" | "no" => Some(false),
+            _ => None,
+        })
 }
 
 /// Generates an OpenAPI 3.1 specification covering every Chronicle tool endpoint
@@ -1766,10 +1991,7 @@ pub fn build_openapi_spec() -> Value {
     if let Value::Array(tools) = all_tool_definitions() {
         for t in tools {
             if let Some(name) = t.get("name").and_then(|v| v.as_str()) {
-                let desc = t
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let desc = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
                 let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({}));
                 paths.insert(
                     format!("/api/tool/{name}"),

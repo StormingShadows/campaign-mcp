@@ -138,6 +138,7 @@ impl CampaignEngine {
     }
 
     /// 1st- and 2nd-order cascade after `update_character_equipment` (acquire/tailor/equip/unequip/remove).
+    #[allow(clippy::too_many_arguments)]
     pub fn cascade_after_equipment_change(
         &self,
         character_id: &str,
@@ -203,10 +204,8 @@ impl CampaignEngine {
                         if let Ok(Some(mut txt)) = self.db().get_text(tid) {
                             txt.holder_or_location_id = None;
                             let _ = self.db().upsert_text(&txt);
-                            cascades.push(format!(
-                                "Updated linked text '{}' holder -> none",
-                                txt.id
-                            ));
+                            cascades
+                                .push(format!("Updated linked text '{}' holder -> none", txt.id));
                         }
                     }
                 } else if let Some(ref live) = live_item {
@@ -281,7 +280,11 @@ impl CampaignEngine {
         if enc.load_tier == "heavy" || enc.load_tier == "overloaded" {
             cascades.push(format!(
                 "Encumbrance alert: '{}' is now {} ({:.2}/{:.1} kg, physical penalty {:+})",
-                cid, enc.load_tier, enc.total_weight_kg, enc.carry_capacity_kg, enc.physical_check_penalty
+                cid,
+                enc.load_tier,
+                enc.total_weight_kg,
+                enc.carry_capacity_kg,
+                enc.physical_check_penalty
             ));
         }
 
@@ -436,7 +439,11 @@ impl CampaignEngine {
             .outfits
             .iter()
             .filter(|o| o.id != active.id)
-            .flat_map(|o| outfit_item_slots(o).into_iter().map(|s| s.to_ascii_lowercase()))
+            .flat_map(|o| {
+                outfit_item_slots(o)
+                    .into_iter()
+                    .map(|s| s.to_ascii_lowercase())
+            })
             .collect();
 
         if let Ok(proj) = load_character_projection(self.db(), &cid, None) {
@@ -451,21 +458,20 @@ impl CampaignEngine {
                     .iter()
                     .any(|x| x == &nl || x.contains(&nl) || nl.contains(x.as_str()));
                 if matches_active {
-                    if !inv_item.equipped {
-                        if self
+                    if !inv_item.equipped
+                        && self
                             .equip_item(&cid, &inv_item.name, inv_item.slot.clone(), true)
                             .is_ok()
-                        {
-                            equipped_now.push(inv_item.name.clone());
-                        }
+                    {
+                        equipped_now.push(inv_item.name.clone());
                     }
-                } else if inv_item.equipped && matches_other {
-                    if self
+                } else if inv_item.equipped
+                    && matches_other
+                    && self
                         .equip_item(&cid, &inv_item.name, inv_item.slot.clone(), false)
                         .is_ok()
-                    {
-                        unequipped_now.push(inv_item.name.clone());
-                    }
+                {
+                    unequipped_now.push(inv_item.name.clone());
                 }
             }
             if !equipped_now.is_empty() {
@@ -680,7 +686,9 @@ impl CampaignEngine {
         // Remove stale control from old faction if it changed
         if let Some(old_f_name) = old_faction.filter(|s| !s.trim().is_empty()) {
             let changed = new_faction
-                .map(|nf| !nf.eq_ignore_ascii_case(old_f_name) && slugify(nf) != slugify(old_f_name))
+                .map(|nf| {
+                    !nf.eq_ignore_ascii_case(old_f_name) && slugify(nf) != slugify(old_f_name)
+                })
                 .unwrap_or(false);
             if changed {
                 if let Some(mut old_fac) = find_faction(old_f_name) {

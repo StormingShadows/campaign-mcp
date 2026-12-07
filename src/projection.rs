@@ -194,7 +194,11 @@ pub fn project_character(
                     .iter_mut()
                     .find(|i| i.name.eq_ignore_ascii_case(item_name))
                 {
-                    existing.quantity -= *quantity;
+                    // Guard: a hand-crafted event with a negative quantity must never
+                    // *increase* an item stack (item duplication).
+                    if *quantity > 0 {
+                        existing.quantity -= *quantity;
+                    }
                 }
                 current.equipment.retain(|i| i.quantity > 0);
             }
@@ -422,6 +426,15 @@ pub fn project_place(
     }
 }
 
+/// Resolves an entity ID through the rename/merge alias map (single hop — aliases are
+/// flattened transitively at write time).
+fn resolve_alias<'a>(
+    id: &'a str,
+    aliases: &'a std::collections::HashMap<String, String>,
+) -> &'a str {
+    aliases.get(id).map(|s| s.as_str()).unwrap_or(id)
+}
+
 pub fn load_all_character_projections(
     db: &CampaignDb,
     as_of_seq: Option<i64>,
@@ -431,29 +444,34 @@ pub fn load_all_character_projections(
         Some(seq) => db.list_events_up_to(seq)?,
         None => db.list_all_events()?,
     };
-    Ok(project_characters_bucketed(&baselines, &events))
+    // Events recorded before a rename/merge still reference the old ID; alias mapping
+    // re-attaches them to the entity's current (canonical) projection.
+    let aliases = db.list_entity_aliases().unwrap_or_default();
+    Ok(project_characters_bucketed(&baselines, &events, &aliases))
 }
 
 fn project_characters_bucketed(
     baselines: &[CharacterBaseline],
     events: &[WorldEvent],
+    aliases: &std::collections::HashMap<String, String>,
 ) -> BTreeMap<String, CharacterProjection> {
     let mut buckets: std::collections::HashMap<String, Vec<usize>> =
         std::collections::HashMap::with_capacity(baselines.len());
     for b in baselines {
         buckets.insert(b.id.clone(), Vec::new());
     }
-
     for (idx, ev) in events.iter().enumerate() {
         let mut touched: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for eid in &ev.affected_entities {
-            if buckets.contains_key(eid.as_str()) {
-                touched.insert(eid.as_str());
+            let canonical = resolve_alias(eid.as_str(), aliases);
+            if buckets.contains_key(canonical) {
+                touched.insert(canonical);
             }
         }
         if let Some(cid) = payload_character_target(&ev.payload) {
-            if buckets.contains_key(cid) {
-                touched.insert(cid);
+            let canonical = resolve_alias(cid, aliases);
+            if buckets.contains_key(canonical) {
+                touched.insert(canonical);
             }
         }
         for cid in touched {
@@ -501,8 +519,9 @@ pub fn load_all_place_projections(
         Some(seq) => db.list_events_up_to(seq)?,
         None => db.list_all_events()?,
     };
+    let aliases = db.list_entity_aliases().unwrap_or_default();
 
-    let char_projections = project_characters_bucketed(&char_baselines, &events);
+    let char_projections = project_characters_bucketed(&char_baselines, &events, &aliases);
 
     // Derive world clock at as_of_seq if needed
     let mut clock = meta.clock.clone();
@@ -533,18 +552,21 @@ pub fn load_all_place_projections(
     for (idx, ev) in events.iter().enumerate() {
         let mut touched: std::collections::HashSet<&str> = std::collections::HashSet::new();
         if let Some(ref lid) = ev.location_id {
-            if place_buckets.contains_key(lid.as_str()) {
-                touched.insert(lid.as_str());
+            let canonical = resolve_alias(lid.as_str(), &aliases);
+            if place_buckets.contains_key(canonical) {
+                touched.insert(canonical);
             }
         }
         for eid in &ev.affected_entities {
-            if place_buckets.contains_key(eid.as_str()) {
-                touched.insert(eid.as_str());
+            let canonical = resolve_alias(eid.as_str(), &aliases);
+            if place_buckets.contains_key(canonical) {
+                touched.insert(canonical);
             }
         }
         for pid in payload_place_targets(&ev.payload) {
-            if place_buckets.contains_key(pid) {
-                touched.insert(pid);
+            let canonical = resolve_alias(pid, &aliases);
+            if place_buckets.contains_key(canonical) {
+                touched.insert(canonical);
             }
         }
         for pid in touched {

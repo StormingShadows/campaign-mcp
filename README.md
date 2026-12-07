@@ -151,7 +151,7 @@ codex mcp add chronicle-gm -- /absolute/path/to/chronicle/target/release/chronic
 # Verify live discovery inside Codex CLI
 codex mcp list
 ```
-*(Inside a Codex session, run `/mcp` to verify all 60 tools are loaded.)*
+*(Inside a Codex session, run `/mcp` to verify all 98 tools are loaded.)*
 
 #### B. ChatGPT Web / Desktop / Developer Mode & Remote OAuth 2.1 (`--transport http --oauth`)
 ChatGPT's web and desktop MCP connectors require **Streamable HTTP** (and support **OAuth 2.1 + PKCE + Dynamic Client Registration** over HTTPS tunnels). Launch Chronicle's built-in Streamable HTTP server (also serves the Web GM Studio GUI on the same port):
@@ -208,7 +208,7 @@ A complete GM operating manual (routing matrix, exact read order, exact write or
 
 ## Multi-Dimensional "Search By" & AI Compatibility
 
-All **60 tools** are identically accessible via **MCP (Stdio & Streamable HTTP)**, **Web GUI**, **HTTP REST (`POST /api/tool/<name>`)**, and **CLI**:
+All **98 tools** are identically accessible via **MCP (Stdio & Streamable HTTP)**, **Web GUI**, **HTTP REST (`POST /api/tool/<name>`)**, and **CLI**:
 
 - **Diagnostics, Editing, Rollback & Cleanup Layer:** `diagnose_campaign` (linter for mislabeled registers, broken links, duplicates, sync drift, placeholder metadata, one-way routes, stale docs), `reclassify_entity` (move records between `lore`/`text`/`item`/`place`/`character`/`history`/`attachment`), `rename_or_merge_entity` (rename or merge duplicates with automatic cross-reference rewriting), `update_campaign_meta`, `update_character_baseline`, `update_place_baseline`, `update_entity_history`, `update_attachment`, `manage_clock(update)`, `get_lore`, `delete_entity`, `rollback_to_event` (full-register time-travel rollback + stale doc pruning), `backup_campaign`, `restore_backup`, and `cleanup_campaign` (`dry_run` preview or apply).
 - **Search By Engine:** `search_characters`, `search_places`, `search_items` (Carryable Items/Relics/Books), `search_histories` (Places/Establishments/Sects/Items Historical Chronicles), `search_lore`, `search_texts` (Books & Scrolls), `search_attachments` (Attached & Pasted Docs), `search_history` (Events), `search_relations` (1–3 hop Knowledge Graph), `search_all` (Omni-Search), plus ChatGPT standard `search` / `fetch`.

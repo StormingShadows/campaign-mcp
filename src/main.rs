@@ -5,8 +5,8 @@ use chronicle::engine::{CampaignEngine, ImportAttachmentRequest};
 use chronicle::maintenance::{cleanup_campaign, diagnose_campaign};
 use chronicle::mcp::{export_tool_schemas, run_mcp_stdio};
 use chronicle::search::{
-    character_to_hit, place_to_hit, AttachmentSearchFilter, CharacterSearchFilter, EventSearchFilter,
-    HistorySearchFilter, ItemSearchFilter, LoreSearchFilter, PlaceSearchFilter,
+    character_to_hit, place_to_hit, AttachmentSearchFilter, CharacterSearchFilter,
+    EventSearchFilter, HistorySearchFilter, ItemSearchFilter, LoreSearchFilter, PlaceSearchFilter,
     RelationSearchFilter, TextSearchFilter,
 };
 use chronicle::web::{build_openapi_spec, run_web_server, ServerOptions};
@@ -68,6 +68,9 @@ enum Commands {
         /// Allow HTTP clients to read local host files via `import_attachment(source_path)` (disabled by default for security)
         #[arg(long)]
         allow_local_file_import: bool,
+        /// Allow cross-origin browser access for these origins (repeatable, or comma-separated; also reads CHRONICLE_CORS_ORIGINS). CORS is deny-by-default.
+        #[arg(long = "cors-origin", value_delimiter = ',')]
+        cors_origin: Vec<String>,
         /// MCP tool profile: 'play' (12 sanitized domain tools, ~80% fewer tokens), 'compact-full' (+admin), or 'legacy' (all 86+ tools; also reads CHRONICLE_TOOL_PROFILE)
         #[arg(long)]
         tool_profile: Option<String>,
@@ -102,6 +105,9 @@ enum Commands {
         /// Allow HTTP clients to read local host files via `import_attachment(source_path)` (disabled by default for security)
         #[arg(long)]
         allow_local_file_import: bool,
+        /// Allow cross-origin browser access for these origins (repeatable, or comma-separated; also reads CHRONICLE_CORS_ORIGINS). CORS is deny-by-default.
+        #[arg(long = "cors-origin", value_delimiter = ',')]
+        cors_origin: Vec<String>,
         /// MCP tool profile: 'play' (12 sanitized domain tools, ~80% fewer tokens), 'compact-full' (+admin), or 'legacy' (all 86+ tools; also reads CHRONICLE_TOOL_PROFILE)
         #[arg(long)]
         tool_profile: Option<String>,
@@ -534,6 +540,29 @@ enum SearchCommands {
     Relations(Box<SearchRelationsArgs>),
 }
 
+/// Merges --cors-origin flags with the CHRONICLE_CORS_ORIGINS env var (comma-separated).
+fn resolve_cors_origins(cli_values: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = cli_values
+        .into_iter()
+        .flat_map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .collect::<Vec<_>>()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    if out.is_empty() {
+        if let Ok(env_val) = std::env::var("CHRONICLE_CORS_ORIGINS") {
+            out = env_val
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
+    out
+}
+
 fn main() -> Result<()> {
     let builder = std::thread::Builder::new()
         .name("chronicle-main".to_string())
@@ -563,7 +592,10 @@ fn run_cli() -> Result<()> {
                 campaign_dir.display()
             );
             println!("  SQLite DB : {}", engine.db().db_path().display());
-            println!("  Docs Index: {}", engine.docs_dir().join("INDEX.md").display());
+            println!(
+                "  Docs Index: {}",
+                engine.docs_dir().join("INDEX.md").display()
+            );
         }
 
         Commands::Ui {
@@ -575,12 +607,16 @@ fn run_cli() -> Result<()> {
             oauth,
             oauth_secret,
             allow_local_file_import,
+            cors_origin,
             tool_profile,
         } => {
             if let Some(ref tp) = tool_profile {
-                chronicle::mcp::set_active_tool_profile(Some(chronicle::mcp::ToolProfile::parse_opt(Some(tp))));
+                chronicle::mcp::set_active_tool_profile(Some(
+                    chronicle::mcp::ToolProfile::parse_opt(Some(tp)),
+                ));
             }
             let token = bearer_token.or_else(|| std::env::var("CHRONICLE_MCP_TOKEN").ok());
+            let cors_origin = resolve_cors_origins(cors_origin);
             let oa_secret = oauth_secret.or_else(|| std::env::var("CHRONICLE_OAUTH_SECRET").ok());
             let oauth_enabled = oauth || oa_secret.is_some();
             run_web_server(
@@ -593,6 +629,7 @@ fn run_cli() -> Result<()> {
                     oauth_enabled,
                     oauth_secret: oa_secret,
                     allow_local_file_import,
+                    allowed_origins: cors_origin.clone(),
                 },
             )?;
         }
@@ -607,11 +644,15 @@ fn run_cli() -> Result<()> {
             oauth,
             oauth_secret,
             allow_local_file_import,
+            cors_origin,
             tool_profile,
         } => {
             if let Some(ref tp) = tool_profile {
-                chronicle::mcp::set_active_tool_profile(Some(chronicle::mcp::ToolProfile::parse_opt(Some(tp))));
+                chronicle::mcp::set_active_tool_profile(Some(
+                    chronicle::mcp::ToolProfile::parse_opt(Some(tp)),
+                ));
             }
+            let cors_origin = resolve_cors_origins(cors_origin);
             if transport.eq_ignore_ascii_case("http")
                 || transport.eq_ignore_ascii_case("streamable-http")
                 || transport.eq_ignore_ascii_case("streamable_http")
@@ -630,6 +671,7 @@ fn run_cli() -> Result<()> {
                         oauth_enabled,
                         oauth_secret: oa_secret,
                         allow_local_file_import,
+                        allowed_origins: cors_origin.clone(),
                     },
                 )?;
             } else {
@@ -711,7 +753,9 @@ fn run_cli() -> Result<()> {
             tool_profile,
         } => {
             if let Some(ref tp) = tool_profile {
-                chronicle::mcp::set_active_tool_profile(Some(chronicle::mcp::ToolProfile::parse_opt(Some(tp))));
+                chronicle::mcp::set_active_tool_profile(Some(
+                    chronicle::mcp::ToolProfile::parse_opt(Some(tp)),
+                ));
             }
             let val = if format.eq_ignore_ascii_case("openapi") {
                 build_openapi_spec()
@@ -817,7 +861,11 @@ fn run_cli() -> Result<()> {
             } else {
                 println!(
                     "=== Campaign Diagnostics: {} ===",
-                    if report.healthy { "HEALTHY" } else { "ISSUES FOUND" }
+                    if report.healthy {
+                        "HEALTHY"
+                    } else {
+                        "ISSUES FOUND"
+                    }
                 );
                 println!(
                     "Errors: {} | Warnings: {} | Info: {} | SHA-256 Chain: {}",
@@ -960,30 +1008,33 @@ fn run_cli() -> Result<()> {
                 serde_json::from_str(&args)?
             };
             if name.eq_ignore_ascii_case("batch") {
-                let steps = parsed
-                    .as_array()
-                    .ok_or_else(|| anyhow::anyhow!("batch requires a JSON array of {{tool, args}} objects"))?;
-                let results = engine.with_deferred_compile(|eng| -> Result<Vec<serde_json::Value>> {
-                    let mut out = Vec::with_capacity(steps.len());
-                    for (idx, step) in steps.iter().enumerate() {
-                        let tname = step
-                            .get("tool")
-                            .and_then(|v| v.as_str())
-                            .ok_or_else(|| anyhow::anyhow!("Step #{idx} missing 'tool' string"))?;
-                        let targs = step
-                            .get("args")
-                            .cloned()
-                            .unwrap_or_else(|| serde_json::json!({}));
-                        let res = chronicle::mcp::execute_tool(eng, tname, targs)
-                            .map_err(|e| anyhow::anyhow!("Step #{idx} ({tname}) failed: {e}"))?;
-                        out.push(serde_json::json!({
-                            "index": idx,
-                            "tool": tname,
-                            "result": res
-                        }));
-                    }
-                    Ok(out)
+                let steps = parsed.as_array().ok_or_else(|| {
+                    anyhow::anyhow!("batch requires a JSON array of {{tool, args}} objects")
                 })?;
+                let results =
+                    engine.with_deferred_compile(|eng| -> Result<Vec<serde_json::Value>> {
+                        let mut out = Vec::with_capacity(steps.len());
+                        for (idx, step) in steps.iter().enumerate() {
+                            let tname =
+                                step.get("tool").and_then(|v| v.as_str()).ok_or_else(|| {
+                                    anyhow::anyhow!("Step #{idx} missing 'tool' string")
+                                })?;
+                            let targs = step
+                                .get("args")
+                                .cloned()
+                                .unwrap_or_else(|| serde_json::json!({}));
+                            let res =
+                                chronicle::mcp::execute_tool(eng, tname, targs).map_err(|e| {
+                                    anyhow::anyhow!("Step #{idx} ({tname}) failed: {e}")
+                                })?;
+                            out.push(serde_json::json!({
+                                "index": idx,
+                                "tool": tname,
+                                "result": res
+                            }));
+                        }
+                        Ok(out)
+                    })?;
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
@@ -1149,6 +1200,7 @@ fn handle_search(campaign: PathBuf, target: SearchCommands) -> Result<()> {
                 seq_from: a.seq_from,
                 seq_to: a.seq_to,
                 limit: Some(a.limit),
+                include_gm_secrets: true,
             })?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }

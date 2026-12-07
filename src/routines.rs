@@ -136,7 +136,11 @@ pub struct CharacterRoutine {
     pub cadence_hours: u64,
     #[serde(default = "default_true_rt", alias = "active")]
     pub enabled: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty", alias = "pause_reason")]
+    #[serde(
+        default,
+        skip_serializing_if = "String::is_empty",
+        alias = "pause_reason"
+    )]
     pub paused_reason: String,
     /// Optional location guard: routine pauses automatically if character leaves this place.
     #[serde(default, skip_serializing_if = "Option::is_none")]

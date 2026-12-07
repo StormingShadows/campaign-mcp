@@ -72,6 +72,8 @@ impl WorldClock {
     }
 
     /// Advances the world clock by `minutes` and returns `true` if the season changed.
+    /// All arithmetic is saturating: absurd `minutes` values can never panic the engine
+    /// (a poisoned engine mutex would take the whole server down with it).
     pub fn advance(&mut self, minutes: u64) -> bool {
         if self.seasons.is_empty() {
             self.seasons = default_seasons();
@@ -79,15 +81,15 @@ impl WorldClock {
         let dps = self.days_per_season.max(1) as u64;
         let old_season = self.season.clone();
 
-        let total_minutes = self.minute as u64 + minutes;
+        let total_minutes = (self.minute as u64).saturating_add(minutes);
         self.minute = (total_minutes % 60) as u32;
         let add_hours = total_minutes / 60;
 
-        let total_hours = self.hour as u64 + add_hours;
+        let total_hours = (self.hour as u64).saturating_add(add_hours);
         self.hour = (total_hours % 24) as u32;
         let add_days = total_hours / 24;
 
-        let zero_based_day = (self.day.saturating_sub(1)) as u64 + add_days;
+        let zero_based_day = ((self.day.saturating_sub(1)) as u64).saturating_add(add_days);
         let season_steps = zero_based_day / dps;
         self.day = (zero_based_day % dps) as u32 + 1;
 
@@ -97,12 +99,12 @@ impl WorldClock {
                 .iter()
                 .position(|s| s.eq_ignore_ascii_case(&self.season))
                 .unwrap_or(0) as u64;
-            let total_seasons = current_idx + season_steps;
-            let num_seasons = self.seasons.len() as u64;
+            let total_seasons = current_idx.saturating_add(season_steps);
+            let num_seasons = self.seasons.len().max(1) as u64;
             let add_years = total_seasons / num_seasons;
             let new_idx = (total_seasons % num_seasons) as usize;
             self.season = self.seasons[new_idx].clone();
-            self.year += add_years as i32;
+            self.year = self.year.saturating_add(add_years as i32);
         }
 
         self.season != old_season
@@ -208,11 +210,9 @@ pub fn normalize_item_tag(raw: &str) -> String {
         if ch.is_alphanumeric() {
             out.push(ch);
             prev_dash = false;
-        } else if matches!(ch, '-' | '_' | ' ' | '/' | ':') {
-            if !out.is_empty() && !prev_dash {
-                out.push('-');
-                prev_dash = true;
-            }
+        } else if matches!(ch, '-' | '_' | ' ' | '/' | ':') && !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
         }
     }
     while out.ends_with('-') {
@@ -293,11 +293,46 @@ pub fn infer_item_tags(
 
     if matches!(
         sl.as_str(),
-        "outerwear" | "shirt" | "trousers" | "pants" | "footwear" | "headwear" | "legwear" | "waist" | "outfit" | "cloak" | "boots" | "gloves"
+        "outerwear"
+            | "shirt"
+            | "trousers"
+            | "pants"
+            | "footwear"
+            | "headwear"
+            | "legwear"
+            | "waist"
+            | "outfit"
+            | "cloak"
+            | "boots"
+            | "gloves"
     ) || [
-        "jacket", "tunic", "under-tunic", "shirt", "trouser", "pants", "cloak", "robe", "coat", "dress", "skirt",
-        "boot", "shoe", "belt", "leg-wrap", "glove", "hat", "cap", "scarf",
-        "clothing", "attire", "garment", "outfit", "vest", "sash", "mantle", "headwrap",
+        "jacket",
+        "tunic",
+        "under-tunic",
+        "shirt",
+        "trouser",
+        "pants",
+        "cloak",
+        "robe",
+        "coat",
+        "dress",
+        "skirt",
+        "boot",
+        "shoe",
+        "belt",
+        "leg-wrap",
+        "glove",
+        "hat",
+        "cap",
+        "scarf",
+        "clothing",
+        "attire",
+        "garment",
+        "outfit",
+        "vest",
+        "sash",
+        "mantle",
+        "headwrap",
     ]
     .iter()
     .any(|k| has_kw(&nl, k))
@@ -305,82 +340,218 @@ pub fn infer_item_tags(
         push("clothing");
     }
 
-    if ["armor", "armour", "mail", "breastplate", "brigandine", "helmet", "helm", "shield", "greaves", "gauntlet"]
-        .iter()
-        .any(|k| has_kw(&nl, k) || has_kw(&sl, k))
+    if [
+        "armor",
+        "armour",
+        "mail",
+        "breastplate",
+        "brigandine",
+        "helmet",
+        "helm",
+        "shield",
+        "greaves",
+        "gauntlet",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k) || has_kw(&sl, k))
     {
         push("armor");
     }
 
-    if ["sword", "saber", "sabre", "blade", "dagger", "spear", "halberd", "bow", "crossbow", "arrow", "mace", "staff", "pistol", "rifle", "blaster", "club", "whip"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    if [
+        "sword", "saber", "sabre", "blade", "dagger", "spear", "halberd", "bow", "crossbow",
+        "arrow", "mace", "staff", "pistol", "rifle", "blaster", "club", "whip",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("weapon");
     }
 
-    if ["hatchet", "axe", "knife", "chisel", "hammer", "saw", "flint", "flint-and-steel", "fire kit", "tinder", "kit", "lockpick", "wrench", "compass", "needle", "engraving", "pliers", "shovel", "crowbar", "tool"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    if [
+        "hatchet",
+        "axe",
+        "knife",
+        "chisel",
+        "hammer",
+        "saw",
+        "flint",
+        "flint-and-steel",
+        "fire kit",
+        "tinder",
+        "kit",
+        "lockpick",
+        "wrench",
+        "compass",
+        "needle",
+        "engraving",
+        "pliers",
+        "shovel",
+        "crowbar",
+        "tool",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("tool");
     }
 
-    if ["book", "handbook", "manual", "scroll", "tome", "grimoire", "journal", "diary", "codex", "scripture", "volume"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    if [
+        "book",
+        "handbook",
+        "manual",
+        "scroll",
+        "tome",
+        "grimoire",
+        "journal",
+        "diary",
+        "codex",
+        "scripture",
+        "volume",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("book");
     }
 
-    if ["letter", "vouch", "voucher", "charter", "deed", "archive", "ledger", "map", "contract", "permit", "pass", "record", "edict", "warrant", "certificate"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    if [
+        "letter",
+        "vouch",
+        "voucher",
+        "charter",
+        "deed",
+        "archive",
+        "ledger",
+        "map",
+        "contract",
+        "permit",
+        "pass",
+        "record",
+        "edict",
+        "warrant",
+        "certificate",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("document");
     }
 
-    if ["jade disk", "jade disc", "jade slip", "talisman", "spirit stone", "pill", "elixir", "formation", "cultivation"]
-        .iter()
-        .any(|k| has_kw(&hay, k))
+    if [
+        "jade disk",
+        "jade disc",
+        "jade slip",
+        "talisman",
+        "spirit stone",
+        "pill",
+        "elixir",
+        "formation",
+        "cultivation",
+    ]
+    .iter()
+    .any(|k| has_kw(&hay, k))
     {
         push("cultivation");
-    } else if ["wand", "rune", "enchanted", "spell", "grimoire", "amulet", "arcane"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    } else if [
+        "wand",
+        "rune",
+        "enchanted",
+        "spell",
+        "grimoire",
+        "amulet",
+        "arcane",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("magic");
-    } else if ["cyberdeck", "scanner", "datapad", "medkit", "implant", "holo", "battery", "cell"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    } else if [
+        "cyberdeck",
+        "scanner",
+        "datapad",
+        "medkit",
+        "implant",
+        "holo",
+        "battery",
+        "cell",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("tech");
     }
 
-    if ["provision", "ration", "food", "bread", "rice", "tea", "wine", "herb", "salve", "potion", "bandage", "ammo", "ammunition", "oil", "candle"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    if [
+        "provision",
+        "ration",
+        "food",
+        "bread",
+        "rice",
+        "tea",
+        "wine",
+        "herb",
+        "salve",
+        "potion",
+        "bandage",
+        "ammo",
+        "ammunition",
+        "oil",
+        "candle",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("consumable");
-        if ["provision", "ration", "food", "bread", "rice"].iter().any(|k| has_kw(&nl, k)) {
+        if ["provision", "ration", "food", "bread", "rice"]
+            .iter()
+            .any(|k| has_kw(&nl, k))
+        {
             push("provisions");
         }
     }
 
-    if ["bedroll", "blanket", "tent", "cord", "rope", "flask", "waterskin", "canteen", "lantern", "torch", "satchel", "backpack", "pack"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    if [
+        "bedroll",
+        "blanket",
+        "tent",
+        "cord",
+        "rope",
+        "flask",
+        "waterskin",
+        "canteen",
+        "lantern",
+        "torch",
+        "satchel",
+        "backpack",
+        "pack",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("camping");
     }
 
-    if ["coin pouch", "purse", "money", "bill of exchange", "draft"].iter().any(|k| has_kw(&nl, k)) {
+    if ["coin pouch", "purse", "money", "bill of exchange", "draft"]
+        .iter()
+        .any(|k| has_kw(&nl, k))
+    {
         push("currency");
     }
 
-    if ["seal", "signet", "relic", "heirloom", "keepsake", "ring", "pendant", "locket", "medallion"]
-        .iter()
-        .any(|k| has_kw(&nl, k))
+    if [
+        "seal",
+        "signet",
+        "relic",
+        "heirloom",
+        "keepsake",
+        "ring",
+        "pendant",
+        "locket",
+        "medallion",
+    ]
+    .iter()
+    .any(|k| has_kw(&nl, k))
     {
         push("artifact");
     }
@@ -389,7 +560,6 @@ pub fn infer_item_tags(
         push("spare");
     }
 
-    drop(push);
     if tags.is_empty() {
         tags.push("gear".to_string());
     }
@@ -424,7 +594,13 @@ pub fn primary_item_group(tags: &[String], slot: Option<&str>, name: &str) -> St
     if check("medicine") || check("medical") || check("healing") {
         return "Medicine & Healing".to_string();
     }
-    if check("consumable") || check("provisions") || check("food") || check("ration") || check("seasoning") || check("drink") {
+    if check("consumable")
+        || check("provisions")
+        || check("food")
+        || check("ration")
+        || check("seasoning")
+        || check("drink")
+    {
         return "Food, Provisions & Consumables".to_string();
     }
     if check("camping") || check("travel") || check("travel-supplies") {
@@ -1051,6 +1227,7 @@ fn default_event_visibility() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum EventPayload {
     CampaignStarted {
         name: String,

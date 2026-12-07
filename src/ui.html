@@ -2642,7 +2642,7 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
       ${b.appearance ? `<div><strong>Appearance:</strong> ${esc(b.appearance)}</div>` : ''}
       ${b.personality ? `<div><strong>Personality:</strong> ${esc(b.personality)}</div>` : ''}
       ${b.backstory ? `<div><strong>Backstory:</strong> ${esc(b.backstory)}</div>` : ''}
-      <div class="muted" style="margin-top:6px;">Initial Gear: ${(b.initial_equipment||[]).map(i=>i.name).join(', ') || 'None'} | Initial Techniques: ${(b.initial_techniques||[]).map(t=>t.name).join(', ') || 'None'}</div>
+      <div class="muted" style="margin-top:6px;">Initial Gear: ${(b.initial_equipment||[]).map(i=>esc(i.name)).join(', ') || 'None'} | Initial Techniques: ${(b.initial_techniques||[]).map(t=>esc(t.name)).join(', ') || 'None'}</div>
     </div>
 
     <div class="section-banner log"><span>3. Event &amp; Impact Log (${logs.length})</span></div>
@@ -3814,7 +3814,7 @@ async function selectText(id) {
         <span class="pill warn">Status: ${esc(t.read_status)}</span>
         <span class="pill">Condition: ${esc(t.condition)}</span>
         <span class="pill pc">Holder/Location: ${esc(t.holder_or_location_id || 'Unknown')}</span>
-        <span class="pill buff">Read By: ${(t.read_by||[]).join(', ') || 'None yet'}</span>
+        <span class="pill buff">Read By: ${(t.read_by||[]).map(esc).join(', ') || 'None yet'}</span>
       </div>
 
       <div class="row" style="margin-bottom:12px; padding:8px; background:var(--bg2); border-radius:7px;">

@@ -195,24 +195,114 @@ pub fn default_rank_bonuses() -> BTreeMap<String, i64> {
 
 pub fn default_dnd5e_skill_table() -> BTreeMap<String, SkillDefinition> {
     let defs = [
-        ("Athletics", "Strength", "Physical", "Climbing, jumping, swimming, grappling, raw physical exertion"),
-        ("Acrobatics", "Dexterity", "Physical", "Balance, tumbling, agility, escaping restraints"),
-        ("Sleight of Hand", "Dexterity", "Physical", "Pickpocketing, concealment, fine manual dexterity"),
-        ("Stealth", "Dexterity", "Physical", "Hiding, moving silently, avoiding detection"),
-        ("Arcana", "Intelligence", "Lore", "Magic, runes, ley lines, spiritual formations, arcane lore"),
-        ("History", "Intelligence", "Lore", "Historical events, lineages, sects, kingdoms, ancient records"),
-        ("Investigation", "Intelligence", "Mental", "Clue deduction, searching, analyzing mechanisms and anomalies"),
-        ("Nature", "Intelligence", "Lore", "Terrain, plants, herbs, weather, beasts, natural phenomena"),
-        ("Religion", "Intelligence", "Lore", "Deities, rites, sacred traditions, cosmology, cults"),
-        ("Animal Handling", "Wisdom", "Wilderness", "Calming, riding, controlling mounts and beasts"),
-        ("Insight", "Wisdom", "Social", "Reading intentions, detecting lies, sensing mood shifts"),
-        ("Medicine", "Wisdom", "Craft", "Stabilizing wounds, diagnosing ailments, herbal treatment"),
-        ("Perception", "Wisdom", "Awareness", "Spotting hazards, hidden details, ambushes, faint sounds"),
-        ("Survival", "Wisdom", "Wilderness", "Tracking, foraging, navigating wilds, reading weather"),
-        ("Deception", "Charisma", "Social", "Bluffing, disguising intent, misleading others"),
-        ("Intimidation", "Charisma", "Social", "Coercion, commanding presence, threat display"),
-        ("Performance", "Charisma", "Social", "Music, storytelling, acting, public presentation"),
-        ("Persuasion", "Charisma", "Social", "Diplomacy, negotiation, goodwill, earnest appeal"),
+        (
+            "Athletics",
+            "Strength",
+            "Physical",
+            "Climbing, jumping, swimming, grappling, raw physical exertion",
+        ),
+        (
+            "Acrobatics",
+            "Dexterity",
+            "Physical",
+            "Balance, tumbling, agility, escaping restraints",
+        ),
+        (
+            "Sleight of Hand",
+            "Dexterity",
+            "Physical",
+            "Pickpocketing, concealment, fine manual dexterity",
+        ),
+        (
+            "Stealth",
+            "Dexterity",
+            "Physical",
+            "Hiding, moving silently, avoiding detection",
+        ),
+        (
+            "Arcana",
+            "Intelligence",
+            "Lore",
+            "Magic, runes, ley lines, spiritual formations, arcane lore",
+        ),
+        (
+            "History",
+            "Intelligence",
+            "Lore",
+            "Historical events, lineages, sects, kingdoms, ancient records",
+        ),
+        (
+            "Investigation",
+            "Intelligence",
+            "Mental",
+            "Clue deduction, searching, analyzing mechanisms and anomalies",
+        ),
+        (
+            "Nature",
+            "Intelligence",
+            "Lore",
+            "Terrain, plants, herbs, weather, beasts, natural phenomena",
+        ),
+        (
+            "Religion",
+            "Intelligence",
+            "Lore",
+            "Deities, rites, sacred traditions, cosmology, cults",
+        ),
+        (
+            "Animal Handling",
+            "Wisdom",
+            "Wilderness",
+            "Calming, riding, controlling mounts and beasts",
+        ),
+        (
+            "Insight",
+            "Wisdom",
+            "Social",
+            "Reading intentions, detecting lies, sensing mood shifts",
+        ),
+        (
+            "Medicine",
+            "Wisdom",
+            "Craft",
+            "Stabilizing wounds, diagnosing ailments, herbal treatment",
+        ),
+        (
+            "Perception",
+            "Wisdom",
+            "Awareness",
+            "Spotting hazards, hidden details, ambushes, faint sounds",
+        ),
+        (
+            "Survival",
+            "Wisdom",
+            "Wilderness",
+            "Tracking, foraging, navigating wilds, reading weather",
+        ),
+        (
+            "Deception",
+            "Charisma",
+            "Social",
+            "Bluffing, disguising intent, misleading others",
+        ),
+        (
+            "Intimidation",
+            "Charisma",
+            "Social",
+            "Coercion, commanding presence, threat display",
+        ),
+        (
+            "Performance",
+            "Charisma",
+            "Social",
+            "Music, storytelling, acting, public presentation",
+        ),
+        (
+            "Persuasion",
+            "Charisma",
+            "Social",
+            "Diplomacy, negotiation, goodwill, earnest appeal",
+        ),
     ];
     let mut m = BTreeMap::new();
     for (name, stat, cat, desc) in defs {
@@ -231,15 +321,51 @@ pub fn default_dnd5e_skill_table() -> BTreeMap<String, SkillDefinition> {
 
 pub fn default_skill_xp_curve() -> Vec<SkillXpThreshold> {
     vec![
-        SkillXpThreshold { rank: "Untrained".into(), min_xp: 0, bonus: 0 },
-        SkillXpThreshold { rank: "Novice".into(), min_xp: 50, bonus: 1 },
-        SkillXpThreshold { rank: "Apprentice".into(), min_xp: 150, bonus: 2 },
-        SkillXpThreshold { rank: "Journeyman".into(), min_xp: 350, bonus: 3 },
-        SkillXpThreshold { rank: "Adept".into(), min_xp: 700, bonus: 4 },
-        SkillXpThreshold { rank: "Expert".into(), min_xp: 1200, bonus: 5 },
-        SkillXpThreshold { rank: "Master".into(), min_xp: 2000, bonus: 6 },
-        SkillXpThreshold { rank: "Grandmaster".into(), min_xp: 3500, bonus: 8 },
-        SkillXpThreshold { rank: "Legendary".into(), min_xp: 6000, bonus: 10 },
+        SkillXpThreshold {
+            rank: "Untrained".into(),
+            min_xp: 0,
+            bonus: 0,
+        },
+        SkillXpThreshold {
+            rank: "Novice".into(),
+            min_xp: 50,
+            bonus: 1,
+        },
+        SkillXpThreshold {
+            rank: "Apprentice".into(),
+            min_xp: 150,
+            bonus: 2,
+        },
+        SkillXpThreshold {
+            rank: "Journeyman".into(),
+            min_xp: 350,
+            bonus: 3,
+        },
+        SkillXpThreshold {
+            rank: "Adept".into(),
+            min_xp: 700,
+            bonus: 4,
+        },
+        SkillXpThreshold {
+            rank: "Expert".into(),
+            min_xp: 1200,
+            bonus: 5,
+        },
+        SkillXpThreshold {
+            rank: "Master".into(),
+            min_xp: 2000,
+            bonus: 6,
+        },
+        SkillXpThreshold {
+            rank: "Grandmaster".into(),
+            min_xp: 3500,
+            bonus: 8,
+        },
+        SkillXpThreshold {
+            rank: "Legendary".into(),
+            min_xp: 6000,
+            bonus: 10,
+        },
     ]
 }
 
@@ -316,14 +442,8 @@ pub fn default_currency_rates() -> BTreeMap<String, i64> {
 /// while custom user-added currencies in `currency_rates` share the `"custom"` family.
 pub fn currency_family(curr: &str) -> &'static str {
     match curr.trim().to_ascii_lowercase().as_str() {
-        "copper_cash"
-        | "silver_mace"
-        | "silver_tael"
-        | "gold_tael"
-        | "low_spirit_stone"
-        | "spirit_stone"
-        | "mid_spirit_stone"
-        | "high_spirit_stone" => "xianxia",
+        "copper_cash" | "silver_mace" | "silver_tael" | "gold_tael" | "low_spirit_stone"
+        | "spirit_stone" | "mid_spirit_stone" | "high_spirit_stone" => "xianxia",
         "cp" | "copper" | "sp" | "silver" | "ep" | "gp" | "gold" | "pp" | "platinum" => "fantasy",
         "credit" | "credits" | "kilocredit" => "scifi",
         _ => "custom",
@@ -660,7 +780,7 @@ pub fn condition_matches_scope(notes: &str, check_haystack_lower: &str) -> bool 
     };
     let inner = &rest[..end];
     let tokens: Vec<&str> = inner
-        .split(|c| c == ',' || c == ';' || c == '|')
+        .split([',', ';', '|'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
@@ -676,14 +796,32 @@ mod scoped_condition_tests {
 
     #[test]
     fn test_scoped_condition_matching() {
-        assert!(condition_matches_scope("Broken ribs (-2)", "carpentry dexterity"));
+        assert!(condition_matches_scope(
+            "Broken ribs (-2)",
+            "carpentry dexterity"
+        ));
         let notes = "-2 [scope: strength, brawling, sprint, initiative] Heavy sluggish bursts";
-        assert!(condition_matches_scope(notes, "shove beam rough close-quarters brawling stat:strength"));
+        assert!(condition_matches_scope(
+            notes,
+            "shove beam rough close-quarters brawling stat:strength"
+        ));
         assert!(condition_matches_scope(notes, "sprint across courtyard"));
-        assert!(!condition_matches_scope(notes, "cut mortise joint carpentry stat:dexterity"));
-        assert_eq!(super::extract_signed_modifier("Chest +12 cm, Waist +14 cm"), None);
-        assert_eq!(super::extract_signed_modifier("-2 [scope: strength] Heavy bursts"), Some(-2));
-        assert_eq!(super::extract_signed_modifier("Weight -1.5 kg, +10 XP"), None);
+        assert!(!condition_matches_scope(
+            notes,
+            "cut mortise joint carpentry stat:dexterity"
+        ));
+        assert_eq!(
+            super::extract_signed_modifier("Chest +12 cm, Waist +14 cm"),
+            None
+        );
+        assert_eq!(
+            super::extract_signed_modifier("-2 [scope: strength] Heavy bursts"),
+            Some(-2)
+        );
+        assert_eq!(
+            super::extract_signed_modifier("Weight -1.5 kg, +10 XP"),
+            None
+        );
     }
 }
 
@@ -703,7 +841,10 @@ pub fn extract_signed_modifier(text: &str) -> Option<i64> {
             if end > start {
                 // Ensure not part of a dice expression like "+1d6" or decimal measure like "-1.5"
                 if end < bytes.len()
-                    && (bytes[end] == b'd' || bytes[end] == b'D' || bytes[end] == b'.' || bytes[end] == b'%')
+                    && (bytes[end] == b'd'
+                        || bytes[end] == b'D'
+                        || bytes[end] == b'.'
+                        || bytes[end] == b'%')
                 {
                     i = end;
                     continue;
@@ -973,6 +1114,7 @@ pub struct HydrationExtras<'a> {
 }
 
 /// Computes auto-hydrated modifiers from a character's live projection and their current place!
+#[allow(clippy::too_many_arguments)]
 pub fn collect_hydrated_modifiers(
     profile: &RulesetProfile,
     actor: Option<&CharacterProjection>,
@@ -1046,7 +1188,8 @@ pub fn collect_hydrated_modifiers_ext(
         // 1. Explicit Stat lookup (case-insensitive + standard D&D aliases + ability modifier formula)
         if let Some(stat_name) = stat.filter(|s| !s.trim().is_empty()) {
             if let Some((k, raw_v)) = find_character_stat(&ch.current.stats, stat_name) {
-                let (mod_v, formula_note) = compute_stat_modifier(&profile.stat_modifier_mode, raw_v);
+                let (mod_v, formula_note) =
+                    compute_stat_modifier(&profile.stat_modifier_mode, raw_v);
                 mods.push(ModifierSource {
                     source: format!("stat:{k}"),
                     value: mod_v,
@@ -1097,10 +1240,7 @@ pub fn collect_hydrated_modifiers_ext(
                                 source: format!("stat:{k}"),
                                 value: mod_v,
                                 category: "stat".to_string(),
-                                notes: format!(
-                                    "Governing stat for '{}' ({formula_note})",
-                                    sk.name
-                                ),
+                                notes: format!("Governing stat for '{}' ({formula_note})", sk.name),
                             });
                         }
                     }
@@ -1120,7 +1260,11 @@ pub fn collect_hydrated_modifiers_ext(
                 } else {
                     None
                 };
-                let val = explicit_mod.or(tier_mod).or(rank_mod).or(xp_mod).unwrap_or(0);
+                let val = explicit_mod
+                    .or(tier_mod)
+                    .or(rank_mod)
+                    .or(xp_mod)
+                    .unwrap_or(0);
                 if explicit_mod.is_none()
                     && tier_mod.is_none()
                     && rank_mod.is_none()
@@ -1162,18 +1306,11 @@ pub fn collect_hydrated_modifiers_ext(
                             source: format!("stat:{k}"),
                             value: mod_v,
                             category: "stat".to_string(),
-                            notes: format!(
-                                "Governing stat for '{}' ({formula_note})",
-                                def.name
-                            ),
+                            notes: format!("Governing stat for '{}' ({formula_note})", def.name),
                         });
                     }
                 }
-                let untrained_bonus = profile
-                    .rank_bonuses
-                    .get("untrained")
-                    .copied()
-                    .unwrap_or(0);
+                let untrained_bonus = profile.rank_bonuses.get("untrained").copied().unwrap_or(0);
                 mods.push(ModifierSource {
                     source: format!("skill:{}", def.name),
                     value: untrained_bonus,
@@ -1350,7 +1487,11 @@ pub fn collect_hydrated_modifiers_ext(
             let val = if let Some(v) = explicit_val {
                 v
             } else if kind_l == "buff" || kind_l == "boon" || kind_l == "blessing" {
-                profile.condition_penalties.get("buff").copied().unwrap_or(1)
+                profile
+                    .condition_penalties
+                    .get("buff")
+                    .copied()
+                    .unwrap_or(1)
             } else if matches!(
                 kind_l.as_str(),
                 "injury" | "debuff" | "curse" | "fatigue" | "exhaustion" | "poison" | "wound"
@@ -1394,7 +1535,8 @@ pub fn collect_hydrated_modifiers_ext(
 
         // 5b. Equipped garment dimensional fit penalties (DEX ease-of-movement, STR binding/reach, CHA odd/baggy appearance)
         if let Some(prof) = actor_profile {
-            let apparel = crate::autonomy::evaluate_equipped_apparel_fit(&ch.current.equipment, &prof.avatar);
+            let apparel =
+                crate::autonomy::evaluate_equipped_apparel_fit(&ch.current.equipment, &prof.avatar);
             if apparel.dex_penalty < 0
                 && (check_haystack.contains("stat:dexterity")
                     || check_haystack.contains("dexterity")
@@ -1409,7 +1551,10 @@ pub fn collect_hydrated_modifiers_ext(
                     source: "apparel:fit_movement".to_string(),
                     value: apparel.dex_penalty,
                     category: "apparel".to_string(),
-                    notes: format!("Ill-fitting equipped apparel impedes movement ({})", apparel.brief),
+                    notes: format!(
+                        "Ill-fitting equipped apparel impedes movement ({})",
+                        apparel.brief
+                    ),
                 });
             }
             if apparel.str_penalty < 0
@@ -1425,7 +1570,10 @@ pub fn collect_hydrated_modifiers_ext(
                     source: "apparel:fit_restriction".to_string(),
                     value: apparel.str_penalty,
                     category: "apparel".to_string(),
-                    notes: format!("Tight/outgrown equipped apparel restricts reach and leverage ({})", apparel.brief),
+                    notes: format!(
+                        "Tight/outgrown equipped apparel restricts reach and leverage ({})",
+                        apparel.brief
+                    ),
                 });
             }
             if apparel.cha_penalty < 0
@@ -1458,9 +1606,9 @@ pub fn collect_hydrated_modifiers_ext(
                         continue;
                     }
                     let tk_l = tk.trim().to_lowercase();
-                    let matches_stat = active_stat_names.iter().any(|as_l| {
-                        as_l == &tk_l || stat_aliases(&tk_l).contains(&as_l.as_str())
-                    });
+                    let matches_stat = active_stat_names
+                        .iter()
+                        .any(|as_l| as_l == &tk_l || stat_aliases(&tk_l).contains(&as_l.as_str()));
                     if matches_stat {
                         mods.push(ModifierSource {
                             source: format!("title:{}", title.name),
@@ -1472,7 +1620,9 @@ pub fn collect_hydrated_modifiers_ext(
                 }
                 if title.stat_modifiers.is_empty() && !title.mechanical_effect.trim().is_empty() {
                     if let Some(v) = extract_signed_modifier(&title.mechanical_effect) {
-                        if v != 0 && condition_matches_scope(&title.mechanical_effect, &check_haystack) {
+                        if v != 0
+                            && condition_matches_scope(&title.mechanical_effect, &check_haystack)
+                        {
                             let eff_l = title.mechanical_effect.to_lowercase();
                             let has_scope_tag = eff_l.contains("[scope:");
                             let kw_match = has_scope_tag
@@ -1535,22 +1685,21 @@ pub fn collect_hydrated_modifiers_ext(
                 if already_skill {
                     continue;
                 }
-                let matches_check = skill
-                    .filter(|s| !s.trim().is_empty())
-                    .is_some_and(|s| {
-                        let sl = s.trim().to_lowercase();
-                        sl == pf_l || sl.contains(&pf_l) || pf_l.contains(&sl)
-                    })
-                    || equipment.iter().any(|e| {
-                        let el = e.trim().to_lowercase();
-                        !el.is_empty() && (el == pf_l || el.contains(&pf_l) || pf_l.contains(&el))
-                    })
-                    || (pf_l.len() >= 4 && action_lower.contains(&pf_l));
+                let matches_check = skill.filter(|s| !s.trim().is_empty()).is_some_and(|s| {
+                    let sl = s.trim().to_lowercase();
+                    sl == pf_l || sl.contains(&pf_l) || pf_l.contains(&sl)
+                }) || equipment.iter().any(|e| {
+                    let el = e.trim().to_lowercase();
+                    !el.is_empty() && (el == pf_l || el.contains(&pf_l) || pf_l.contains(&el))
+                }) || (pf_l.len() >= 4 && action_lower.contains(&pf_l));
                 if matches_check {
                     let val = extract_signed_modifier(&pf.bonus)
                         .or_else(|| {
                             if !any_skill_hydrated {
-                                profile.rank_bonuses.get(&pf.rank.trim().to_lowercase()).copied()
+                                profile
+                                    .rank_bonuses
+                                    .get(&pf.rank.trim().to_lowercase())
+                                    .copied()
                             } else {
                                 None
                             }
@@ -1626,7 +1775,11 @@ pub fn collect_hydrated_modifiers_ext(
                     } else {
                         inj.body_location.as_str()
                     },
-                    if inj.treated { " (treated)" } else { " (untreated)" }
+                    if inj.treated {
+                        " (treated)"
+                    } else {
+                        " (untreated)"
+                    }
                 ),
             });
         }
@@ -1802,7 +1955,12 @@ fn parse_simple_dice(expr: &str) -> Result<(u32, u32)> {
 }
 
 fn apply_advantage_to_expr(base: &str, adv: &str) -> String {
-    if adv != "advantage" && adv != "adv" && adv != "disadvantage" && adv != "dis" && adv != "disadv" {
+    if adv != "advantage"
+        && adv != "adv"
+        && adv != "disadvantage"
+        && adv != "dis"
+        && adv != "disadv"
+    {
         return base.to_string();
     }
     if let Ok((count, sides)) = parse_simple_dice(base) {
@@ -1846,7 +2004,12 @@ pub fn evaluate_check(
     });
 
     let odds_preview = if req.dry_run {
-        Some(estimate_odds(profile, &expression, total_modifier, req.difficulty))
+        Some(estimate_odds(
+            profile,
+            &expression,
+            total_modifier,
+            req.difficulty,
+        ))
     } else {
         None
     };
@@ -1958,19 +2121,37 @@ fn classify_roll(
                 .is_some_and(|c| natural_single == Some(c) || roll_val >= c);
 
             let (outcome, degree) = if nat_crit {
-                ("critical_success", format!("Critical Success (rolled {roll_val} <= {effective_target})"))
+                (
+                    "critical_success",
+                    format!("Critical Success (rolled {roll_val} <= {effective_target})"),
+                )
             } else if nat_fumble {
-                ("critical_failure", format!("Critical Failure (rolled {roll_val} vs {effective_target})"))
+                (
+                    "critical_failure",
+                    format!("Critical Failure (rolled {roll_val} vs {effective_target})"),
+                )
             } else if margin >= 0 {
                 if profile.crit_margin.is_some_and(|cm| margin >= cm) {
-                    ("critical_success", format!("Critical Success (margin +{margin})"))
+                    (
+                        "critical_success",
+                        format!("Critical Success (margin +{margin})"),
+                    )
                 } else {
                     ("success", format!("Success (margin +{margin})"))
                 }
-            } else if profile.partial_band_margin.is_some_and(|pm| (-margin) <= pm) {
-                ("partial_success", format!("Partial Success / Cost (margin {margin})"))
+            } else if profile
+                .partial_band_margin
+                .is_some_and(|pm| (-margin) <= pm)
+            {
+                (
+                    "partial_success",
+                    format!("Partial Success / Cost (margin {margin})"),
+                )
             } else if profile.crit_margin.is_some_and(|cm| (-margin) >= cm) {
-                ("critical_failure", format!("Critical Failure (margin {margin})"))
+                (
+                    "critical_failure",
+                    format!("Critical Failure (margin {margin})"),
+                )
             } else {
                 ("failure", format!("Failure (margin {margin})"))
             };
@@ -1982,15 +2163,28 @@ fn classify_roll(
             let ones = dice.kept.iter().filter(|&&v| v == 1).count() as i64;
             let margin = hits - difficulty;
             let (outcome, degree) = if hits == 0 && ones >= (dice.kept.len() as i64 + 1) / 2 {
-                ("critical_failure", format!("Critical Failure (0 hits, {ones} ones)"))
+                (
+                    "critical_failure",
+                    format!("Critical Failure (0 hits, {ones} ones)"),
+                )
             } else if margin >= 0 {
                 if profile.crit_margin.is_some_and(|cm| margin >= cm) || (hits >= difficulty + 2) {
-                    ("critical_success", format!("Critical Success ({hits} hits vs {difficulty})"))
+                    (
+                        "critical_success",
+                        format!("Critical Success ({hits} hits vs {difficulty})"),
+                    )
                 } else {
                     ("success", format!("Success ({hits} hits vs {difficulty})"))
                 }
-            } else if profile.partial_band_margin.is_some_and(|pm| (-margin) <= pm) && hits > 0 {
-                ("partial_success", format!("Partial Success ({hits} hits vs {difficulty})"))
+            } else if profile
+                .partial_band_margin
+                .is_some_and(|pm| (-margin) <= pm)
+                && hits > 0
+            {
+                (
+                    "partial_success",
+                    format!("Partial Success ({hits} hits vs {difficulty})"),
+                )
             } else {
                 ("failure", format!("Failure ({hits} hits vs {difficulty})"))
             };
@@ -2005,11 +2199,17 @@ fn classify_roll(
                 ("critical_failure", "Critical Failure (all 1s)".to_string())
             } else if margin >= 0 {
                 if profile.crit_margin.is_some_and(|cm| margin >= cm) {
-                    ("critical_success", format!("Raise / Critical Success (+{margin})"))
+                    (
+                        "critical_success",
+                        format!("Raise / Critical Success (+{margin})"),
+                    )
                 } else {
                     ("success", format!("Success (+{margin})"))
                 }
-            } else if profile.partial_band_margin.is_some_and(|pm| (-margin) <= pm) {
+            } else if profile
+                .partial_band_margin
+                .is_some_and(|pm| (-margin) <= pm)
+            {
                 ("partial_success", format!("Partial Success ({margin})"))
             } else {
                 ("failure", format!("Failure ({margin})"))
@@ -2022,30 +2222,32 @@ fn classify_roll(
             let total = roll_val + total_modifier;
 
             // PbtA fixed band support if configured
-            if let (Some(full_at), Some(part_at)) =
-                (profile.pbta_full_success_at, profile.pbta_partial_success_at)
-            {
+            if let (Some(full_at), Some(part_at)) = (
+                profile.pbta_full_success_at,
+                profile.pbta_partial_success_at,
+            ) {
                 let margin = total - full_at;
-                let (outcome, degree) = if profile
-                    .crit_margin
-                    .is_some_and(|cm| total >= full_at + cm)
-                {
-                    ("critical_success", format!("Strong / Critical Hit ({total})"))
-                } else if total >= full_at {
-                    ("success", format!("Full Success ({total} >= {full_at})"))
-                } else if total >= part_at {
-                    (
-                        "partial_success",
-                        format!("Partial Success / Cost ({total}, band {part_at}..{})", full_at - 1),
-                    )
-                } else if profile
-                    .crit_margin
-                    .is_some_and(|cm| total <= part_at - cm)
-                {
-                    ("critical_failure", format!("Critical Miss ({total})"))
-                } else {
-                    ("failure", format!("Miss ({total} < {part_at})"))
-                };
+                let (outcome, degree) =
+                    if profile.crit_margin.is_some_and(|cm| total >= full_at + cm) {
+                        (
+                            "critical_success",
+                            format!("Strong / Critical Hit ({total})"),
+                        )
+                    } else if total >= full_at {
+                        ("success", format!("Full Success ({total} >= {full_at})"))
+                    } else if total >= part_at {
+                        (
+                            "partial_success",
+                            format!(
+                                "Partial Success / Cost ({total}, band {part_at}..{})",
+                                full_at - 1
+                            ),
+                        )
+                    } else if profile.crit_margin.is_some_and(|cm| total <= part_at - cm) {
+                        ("critical_failure", format!("Critical Miss ({total})"))
+                    } else {
+                        ("failure", format!("Miss ({total} < {part_at})"))
+                    };
                 return (roll_val, total, margin, outcome.to_string(), degree);
             }
 
@@ -2058,19 +2260,43 @@ fn classify_roll(
                 .is_some_and(|c| natural_single == Some(c));
 
             let (outcome, degree) = if nat_crit {
-                ("critical_success", format!("Critical Success (Natural {}, total {total})", natural_single.unwrap_or(roll_val)))
+                (
+                    "critical_success",
+                    format!(
+                        "Critical Success (Natural {}, total {total})",
+                        natural_single.unwrap_or(roll_val)
+                    ),
+                )
             } else if nat_fumble {
-                ("critical_failure", format!("Critical Failure (Natural {}, total {total})", natural_single.unwrap_or(roll_val)))
+                (
+                    "critical_failure",
+                    format!(
+                        "Critical Failure (Natural {}, total {total})",
+                        natural_single.unwrap_or(roll_val)
+                    ),
+                )
             } else if margin >= 0 {
                 if profile.crit_margin.is_some_and(|cm| margin >= cm) {
-                    ("critical_success", format!("Critical Success (margin +{margin})"))
+                    (
+                        "critical_success",
+                        format!("Critical Success (margin +{margin})"),
+                    )
                 } else {
                     ("success", format!("Success (margin +{margin})"))
                 }
-            } else if profile.partial_band_margin.is_some_and(|pm| (-margin) <= pm) {
-                ("partial_success", format!("Partial Success / Cost (margin {margin})"))
+            } else if profile
+                .partial_band_margin
+                .is_some_and(|pm| (-margin) <= pm)
+            {
+                (
+                    "partial_success",
+                    format!("Partial Success / Cost (margin {margin})"),
+                )
             } else if profile.crit_margin.is_some_and(|cm| (-margin) >= cm) {
-                ("critical_failure", format!("Critical Failure (margin {margin})"))
+                (
+                    "critical_failure",
+                    format!("Critical Failure (margin {margin})"),
+                )
             } else {
                 ("failure", format!("Failure (margin {margin})"))
             };
@@ -2338,38 +2564,45 @@ pub struct DrawTableOutcome {
 pub fn compute_entry_weight(entry: &RandomTableEntry, ctx: &DrawContext) -> u32 {
     let c = &entry.conditions;
     if !c.seasons.is_empty() {
-        let Some(ref s) = ctx.season else { return 0; };
+        let Some(ref s) = ctx.season else {
+            return 0;
+        };
         if !c.seasons.iter().any(|x| x.eq_ignore_ascii_case(s)) {
             return 0;
         }
     }
     if !c.weathers.is_empty() {
-        let Some(ref w) = ctx.weather else { return 0; };
+        let Some(ref w) = ctx.weather else {
+            return 0;
+        };
         let wl = w.to_lowercase();
         if !c.weathers.iter().any(|x| wl.contains(&x.to_lowercase())) {
             return 0;
         }
     }
     if !c.locations.is_empty() {
-        let Some(ref loc) = ctx.location else { return 0; };
+        let Some(ref loc) = ctx.location else {
+            return 0;
+        };
         if !c.locations.iter().any(|x| x.eq_ignore_ascii_case(loc)) {
             return 0;
         }
     }
     if !c.place_types.is_empty() {
-        let Some(ref pt) = ctx.place_type else { return 0; };
+        let Some(ref pt) = ctx.place_type else {
+            return 0;
+        };
         if !c.place_types.iter().any(|x| x.eq_ignore_ascii_case(pt)) {
             return 0;
         }
     }
-    if !c.tags.is_empty() {
-        if !c
+    if !c.tags.is_empty()
+        && !c
             .tags
             .iter()
             .any(|req_tag| ctx.tags.iter().any(|t| t.eq_ignore_ascii_case(req_tag)))
-        {
-            return 0;
-        }
+    {
+        return 0;
     }
     if let Some(min_t) = c.min_threat {
         if ctx.threat_level.unwrap_or(0) < min_t {
@@ -2452,6 +2685,7 @@ pub fn expand_inline_dice(template: &str, rng: &mut StdRng) -> String {
 
 /// Draws from a `RandomTable`, supporting weighted selection, dice-range matching,
 /// stateful without-replacement decks, inline dice expansion, and cycle-safe nested sub-tables.
+#[allow(clippy::too_many_arguments)]
 pub fn execute_table_draw<F>(
     table: &RandomTable,
     ctx: &DrawContext,
@@ -2500,14 +2734,16 @@ where
         if let Some(ref dice_expr) = table.dice {
             if replacement
                 && eligible.len() == table.entries.len()
-                && eligible.iter().all(|(e, _)| e.range.is_some() && e.weight_multipliers.is_empty())
+                && eligible
+                    .iter()
+                    .all(|(e, _)| e.range.is_some() && e.weight_multipliers.is_empty())
             {
                 let sub_seed = rng.gen::<u64>();
                 if let Ok(r) = roll_dice(dice_expr, Some(sub_seed)) {
-                    if let Some((e, w)) = eligible
-                        .iter()
-                        .find(|(e, _)| e.range.is_some_and(|[lo, hi]| r.total >= lo && r.total <= hi))
-                    {
+                    if let Some((e, w)) = eligible.iter().find(|(e, _)| {
+                        e.range
+                            .is_some_and(|[lo, hi]| r.total >= lo && r.total <= hi)
+                    }) {
                         chosen_entry = Some((*e, *w, Some(r.total)));
                     }
                 }
@@ -2638,7 +2874,10 @@ pub fn normalize_random_table(mut table: RandomTable) -> Result<RandomTable> {
         table.id = slugify(&table.id);
     }
     if table.entries.is_empty() {
-        bail!("Random table '{}' must contain at least one entry", table.id);
+        bail!(
+            "Random table '{}' must contain at least one entry",
+            table.id
+        );
     }
     if table.category.eq_ignore_ascii_case("loot") {
         table.is_loot_table = true;
@@ -2768,7 +3007,10 @@ impl EncounterState {
             if next_idx <= self.active_turn_index {
                 self.round += 1;
             }
-            if self.participants[next_idx].status.eq_ignore_ascii_case("active") {
+            if self.participants[next_idx]
+                .status
+                .eq_ignore_ascii_case("active")
+            {
                 self.active_turn_index = next_idx;
                 self.participants[next_idx].reaction_available = true;
                 return Some(self.participants[next_idx].entity_id.clone());

@@ -56,10 +56,7 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
             code: "LEDGER_CHAIN_INVALID".to_string(),
             severity: "error".to_string(),
             register: "ledger".to_string(),
-            entity_id: format!(
-                "event#{}",
-                chain_rep.first_failed_seq.unwrap_or(0)
-            ),
+            entity_id: format!("event#{}", chain_rep.first_failed_seq.unwrap_or(0)),
             message: format!(
                 "SHA-256 event hash chain failed at event #{} ({}): expected '{}', stored '{}'.",
                 chain_rep.first_failed_seq.unwrap_or(0),
@@ -76,9 +73,13 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
     if let Ok(meta) = db.get_campaign_meta() {
         let name_l = meta.name.trim().to_lowercase();
         let desc_l = meta.description.trim().to_lowercase();
-        if matches!(name_l.as_str(), "" | "my campaign" | "untitled" | "new campaign")
-            || matches!(desc_l.as_str(), "" | "campaign premise" | "your world premise")
-        {
+        if matches!(
+            name_l.as_str(),
+            "" | "my campaign" | "untitled" | "new campaign"
+        ) || matches!(
+            desc_l.as_str(),
+            "" | "campaign premise" | "your world premise"
+        ) {
             findings.push(DiagnosticFinding {
                 code: "PLACEHOLDER_CAMPAIGN_META".to_string(),
                 severity: "info".to_string(),
@@ -213,7 +214,10 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                 severity: "info".to_string(),
                 register: "character".to_string(),
                 entity_id: id.clone(),
-                message: format!("Character '{}' has no current location set.", cp.baseline.name),
+                message: format!(
+                    "Character '{}' has no current location set.",
+                    cp.baseline.name
+                ),
                 suggested_tool: Some("move_character".to_string()),
                 suggested_args: Some(json!({
                     "character_id": id,
@@ -251,9 +255,12 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
         // Detect named establishments typed as generic "building"
         if pp.baseline.place_type.eq_ignore_ascii_case("building") {
             let nl = pp.baseline.name.to_lowercase();
-            if ["pavilion", "garden", "tavern", "inn", "guild", "hall", "academy", "temple", "shrine", "sect"]
-                .iter()
-                .any(|k| nl.contains(k))
+            if [
+                "pavilion", "garden", "tavern", "inn", "guild", "hall", "academy", "temple",
+                "shrine", "sect",
+            ]
+            .iter()
+            .any(|k| nl.contains(k))
             {
                 findings.push(DiagnosticFinding {
                     code: "GENERIC_ESTABLISHMENT_TYPE".to_string(),
@@ -328,7 +335,9 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                         pp.baseline.name, route.destination_id
                     ),
                     suggested_tool: Some("create_place".to_string()),
-                    suggested_args: Some(json!({ "id": route.destination_id, "name": route.destination_id })),
+                    suggested_args: Some(
+                        json!({ "id": route.destination_id, "name": route.destination_id }),
+                    ),
                 });
             } else if pp.baseline.parent_place.as_deref() != Some(route.destination_id.as_str()) {
                 let has_return = place_routes_map
@@ -364,7 +373,10 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                 severity: "info".to_string(),
                 register: "place".to_string(),
                 entity_id: id.clone(),
-                message: format!("Place '{}' has an empty terrain description.", pp.baseline.name),
+                message: format!(
+                    "Place '{}' has an empty terrain description.",
+                    pp.baseline.name
+                ),
                 suggested_tool: Some("update_place_baseline".to_string()),
                 suggested_args: Some(json!({ "place_id": id, "terrain": "<terrain description>" })),
             });
@@ -402,15 +414,43 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
         // Heuristic A: Lore entry that looks like a physical readable Book / Scroll / Manual / Record
         let text_cat = matches!(
             cat_l.as_str(),
-            "book" | "books" | "scroll" | "scrolls" | "grimoire" | "grimoires"
-                | "manual" | "manuals" | "text" | "texts" | "tome" | "tomes"
-                | "record" | "records" | "journal" | "journals" | "letter" | "letters"
-                | "manuscript" | "manuscripts" | "codex"
+            "book"
+                | "books"
+                | "scroll"
+                | "scrolls"
+                | "grimoire"
+                | "grimoires"
+                | "manual"
+                | "manuals"
+                | "text"
+                | "texts"
+                | "tome"
+                | "tomes"
+                | "record"
+                | "records"
+                | "journal"
+                | "journals"
+                | "letter"
+                | "letters"
+                | "manuscript"
+                | "manuscripts"
+                | "codex"
         );
         let text_title = [
-            "scroll of", "book of", "tome of", "codex of", "grimoire", "ritual manual",
-            "manual of", "journal of", "diary of", "ledger of", "chronicle of", "letter from",
-            "letter to", "tablet of",
+            "scroll of",
+            "book of",
+            "tome of",
+            "codex of",
+            "grimoire",
+            "ritual manual",
+            "manual of",
+            "journal of",
+            "diary of",
+            "ledger of",
+            "chronicle of",
+            "letter from",
+            "letter to",
+            "tablet of",
         ]
         .iter()
         .any(|k| title_l.contains(k));
@@ -435,9 +475,23 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
             });
         } else if matches!(
             cat_l.as_str(),
-            "item" | "items" | "artifact" | "artifacts" | "weapon" | "weapons"
-                | "armor" | "tool" | "tools" | "relic" | "relics" | "keepsake" | "keepsakes"
-                | "gear" | "equipment" | "heirloom" | "heirlooms"
+            "item"
+                | "items"
+                | "artifact"
+                | "artifacts"
+                | "weapon"
+                | "weapons"
+                | "armor"
+                | "tool"
+                | "tools"
+                | "relic"
+                | "relics"
+                | "keepsake"
+                | "keepsakes"
+                | "gear"
+                | "equipment"
+                | "heirloom"
+                | "heirlooms"
         ) {
             findings.push(DiagnosticFinding {
                 code: "MISLABELED_LORE_AS_ITEM".to_string(),
@@ -458,10 +512,27 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
             });
         } else if matches!(
             cat_l.as_str(),
-            "place" | "places" | "location" | "locations" | "city" | "cities"
-                | "town" | "towns" | "settlement" | "settlements" | "region" | "regions"
-                | "tavern" | "taverns" | "establishment" | "establishments"
-                | "dungeon" | "dungeons" | "temple" | "guildhall" | "academy"
+            "place"
+                | "places"
+                | "location"
+                | "locations"
+                | "city"
+                | "cities"
+                | "town"
+                | "towns"
+                | "settlement"
+                | "settlements"
+                | "region"
+                | "regions"
+                | "tavern"
+                | "taverns"
+                | "establishment"
+                | "establishments"
+                | "dungeon"
+                | "dungeons"
+                | "temple"
+                | "guildhall"
+                | "academy"
         ) {
             findings.push(DiagnosticFinding {
                 code: "MISLABELED_LORE_AS_PLACE".to_string(),
@@ -482,8 +553,16 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
             });
         } else if matches!(
             cat_l.as_str(),
-            "character" | "characters" | "npc" | "npcs" | "pc" | "pcs"
-                | "person" | "people" | "companion" | "antagonist"
+            "character"
+                | "characters"
+                | "npc"
+                | "npcs"
+                | "pc"
+                | "pcs"
+                | "person"
+                | "people"
+                | "companion"
+                | "antagonist"
         ) {
             findings.push(DiagnosticFinding {
                 code: "MISLABELED_LORE_AS_CHARACTER".to_string(),
@@ -701,7 +780,9 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                         it.name, tid
                     ),
                     suggested_tool: Some("upsert_item".to_string()),
-                    suggested_args: Some(json!({ "id": it.id, "name": it.name, "linked_text_id": "" })),
+                    suggested_args: Some(
+                        json!({ "id": it.id, "name": it.name, "linked_text_id": "" }),
+                    ),
                 });
             }
         }
@@ -783,7 +864,10 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                     })),
                 });
             }
-        } else if !matches!(h.entity_kind.to_lowercase().as_str(), "sect" | "faction" | "establishment") {
+        } else if !matches!(
+            h.entity_kind.to_lowercase().as_str(),
+            "sect" | "faction" | "establishment"
+        ) {
             // Sects/establishments may exist purely as historical concepts before a full lore/place page is written,
             // so only warn for character/place/item/text/lore pointing to unknown IDs.
             findings.push(DiagnosticFinding {
@@ -886,7 +970,10 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
     // 10. Cross-register duplicate slug detection (excluding intentional text<->item linked pairs)
     let mut slug_registers: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
     for id in &char_ids {
-        slug_registers.entry(id.clone()).or_default().push("character");
+        slug_registers
+            .entry(id.clone())
+            .or_default()
+            .push("character");
     }
     for id in &place_ids {
         slug_registers.entry(id.clone()).or_default().push("place");
@@ -901,7 +988,8 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
         slug_registers.entry(id.clone()).or_default().push("item");
     }
     for (slug, regs) in slug_registers {
-        if regs.len() > 1 && !(regs.len() == 2 && regs.contains(&"text") && regs.contains(&"item")) {
+        if regs.len() > 1 && !(regs.len() == 2 && regs.contains(&"text") && regs.contains(&"item"))
+        {
             findings.push(DiagnosticFinding {
                 code: "DUPLICATE_SLUG_CROSS_REGISTER".to_string(),
                 severity: "info".to_string(),
@@ -2033,6 +2121,10 @@ pub fn rename_or_merge_entity(
 
     let references_updated = rewrite_all_references(engine, &old_id, &new_id, Some(reg))?;
 
+    // Record the old -> new alias so event-ledger queries keep returning the entity's
+    // full history under its new ID (events are immutable and still reference old_id).
+    db.add_entity_alias(&old_id, &new_id)?;
+
     let verb = if merged { "Merged" } else { "Renamed" };
     let summary = format!(
         "{verb} {reg} '{old_id}' -> '{new_id}' ({references_updated} cross-reference(s) updated){}",
@@ -2349,6 +2441,10 @@ pub fn delete_entity(
             format!(" ({})", req.reason)
         }
     );
+    // Drop rename/merge alias bookkeeping so the deleted ID cannot resolve anywhere.
+    db.remove_entity_aliases(&canonical_id)?;
+    db.remove_entity_aliases(&req.entity_id)?;
+
     let ev = db.append_event(
         None,
         vec![canonical_id.clone()],
@@ -2418,7 +2514,11 @@ pub fn cleanup_campaign(engine: &CampaignEngine, dry_run: bool) -> Result<Cleanu
             records_normalized += 1;
             actions.push(format!(
                 "{} lore '{}' metadata (visibility/tags/keywords/links)",
-                if dry_run { "Would normalize" } else { "Normalized" },
+                if dry_run {
+                    "Would normalize"
+                } else {
+                    "Normalized"
+                },
                 l.id
             ));
             if !dry_run {
@@ -2447,7 +2547,11 @@ pub fn cleanup_campaign(engine: &CampaignEngine, dry_run: bool) -> Result<Cleanu
             records_normalized += 1;
             actions.push(format!(
                 "{} story text '{}' metadata",
-                if dry_run { "Would normalize" } else { "Normalized" },
+                if dry_run {
+                    "Would normalize"
+                } else {
+                    "Normalized"
+                },
                 t.id
             ));
             if !dry_run {
@@ -2497,7 +2601,11 @@ pub fn cleanup_campaign(engine: &CampaignEngine, dry_run: bool) -> Result<Cleanu
             records_normalized += 1;
             actions.push(format!(
                 "{} catalog item '{}' metadata",
-                if dry_run { "Would normalize" } else { "Normalized" },
+                if dry_run {
+                    "Would normalize"
+                } else {
+                    "Normalized"
+                },
                 it.id
             ));
             if !dry_run {
@@ -2541,7 +2649,11 @@ pub fn cleanup_campaign(engine: &CampaignEngine, dry_run: bool) -> Result<Cleanu
             records_normalized += 1;
             actions.push(format!(
                 "{} history #{} ('{}') metadata",
-                if dry_run { "Would normalize" } else { "Normalized" },
+                if dry_run {
+                    "Would normalize"
+                } else {
+                    "Normalized"
+                },
                 h.id,
                 h.title
             ));
@@ -2692,7 +2804,13 @@ fn replace_in_vec(vec: &mut Vec<String>, old_id: &str, new_id: &str) -> bool {
 pub struct UpdateCampaignMetaRequest {
     pub name: Option<String>,
     pub description: Option<String>,
-    #[serde(default, alias = "ruleset", alias = "notes", alias = "protocol", alias = "gm_notes")]
+    #[serde(
+        default,
+        alias = "ruleset",
+        alias = "notes",
+        alias = "protocol",
+        alias = "gm_notes"
+    )]
     pub ruleset_notes: Option<String>,
     #[serde(default, alias = "append_rules", alias = "add_protocol")]
     pub append_ruleset_notes: Option<String>,
@@ -2870,7 +2988,11 @@ pub fn update_attachment_metadata(
     engine.db().upsert_attachment(&att)?;
     let mut affected = vec![att.id.clone()];
     affected.extend(att.related_ids.clone());
-    let summary = format!("Updated attachment '{}' ({})", att.title, changed.join(", "));
+    let summary = format!(
+        "Updated attachment '{}' ({})",
+        att.title,
+        changed.join(", ")
+    );
     let ev = engine.db().append_event(
         None,
         affected,
@@ -3008,6 +3130,7 @@ pub fn list_backups(engine: &CampaignEngine) -> Result<Vec<Value>> {
 
 pub fn restore_backup(engine: &CampaignEngine, backup_filename: &str) -> Result<Value> {
     let (restored_from, safety_backup) = engine.db().restore_from_backup(backup_filename)?;
+    engine.invalidate_read_caches();
     let report = engine.compile_docs()?;
     let pruned_docs = prune_orphaned_docs(engine.db(), &engine.docs_dir())?;
     Ok(json!({

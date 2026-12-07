@@ -245,7 +245,11 @@ pub fn grid_cell_scale_km(cell_scale_label: &str) -> Option<f64> {
         Some(val * 0.5)
     } else if lower.contains("ft") || lower.contains("feet") || lower.contains("foot") {
         Some(val * 0.0003048)
-    } else if lower.ends_with('m') || lower.contains(" m ") || lower.contains("meter") || lower.contains("metre") {
+    } else if lower.ends_with('m')
+        || lower.contains(" m ")
+        || lower.contains("meter")
+        || lower.contains("metre")
+    {
         Some(val / 1000.0)
     } else {
         None
@@ -260,7 +264,11 @@ pub fn terrain_speed_factor(terrain: &str) -> f64 {
         1.0
     } else if t.contains("hill") || t.contains("forest") || t.contains("trail") {
         0.75
-    } else if t.contains("mountain") || t.contains("ridge") || t.contains("swamp") || t.contains("marsh") {
+    } else if t.contains("mountain")
+        || t.contains("ridge")
+        || t.contains("swamp")
+        || t.contains("marsh")
+    {
         0.55
     } else if t.contains("cliff") || t.contains("glacier") || t.contains("dense jungle") {
         0.4
@@ -273,7 +281,11 @@ pub fn weather_speed_factor(weather: &str, exposure: f64) -> f64 {
     let w = weather.to_lowercase();
     let raw_penalty = if w.contains("blizzard") || w.contains("typhoon") || w.contains("tempest") {
         0.55
-    } else if w.contains("storm") || w.contains("heavy rain") || w.contains("ice") || w.contains("snow") {
+    } else if w.contains("storm")
+        || w.contains("heavy rain")
+        || w.contains("ice")
+        || w.contains("snow")
+    {
         0.35
     } else if w.contains("rain") || w.contains("fog") || w.contains("mud") || w.contains("wind") {
         0.15
@@ -286,6 +298,7 @@ pub fn weather_speed_factor(weather: &str, exposure: f64) -> f64 {
 /// Shortest-path Dijkstra over live `TravelRoute` graph.
 /// When `ignore_closures == true`, computes the baseline intact-network shortest path (used to detect
 /// detours and compute automatic economic route-disruption surcharges!).
+#[allow(clippy::too_many_arguments)]
 pub fn compute_shortest_route(
     routes: &[TravelRoute],
     from_id: &str,
@@ -325,7 +338,11 @@ pub fn compute_shortest_route(
         place_id: from_id.to_string(),
     });
 
-    while let Some(PathNode { cost_hours, place_id }) = heap.pop() {
+    while let Some(PathNode {
+        cost_hours,
+        place_id,
+    }) = heap.pop()
+    {
         if place_id == to_id {
             break;
         }
@@ -344,7 +361,11 @@ pub fn compute_shortest_route(
                     .find(|(k, _)| k.eq_ignore_ascii_case(season))
                     .map(|(_, v)| (*v).clamp(0.25, 2.0))
                     .unwrap_or(1.0);
-                let hazard_f = if route.status == "hazardous" { 0.8 } else { 1.0 };
+                let hazard_f = if route.status == "hazardous" {
+                    0.8
+                } else {
+                    1.0
+                };
                 let elev_extra_hours = (route.elevation_gain_m.max(0) as f64) / 600.0;
                 let eff_spd = (base_spd * terr_f * w_f * seas_f * hazard_f).max(0.5);
                 let eff_km = if route.distance_km > 0.0 {
@@ -402,7 +423,11 @@ pub fn compute_shortest_route(
     legs.reverse();
     let total_km: f64 = legs.iter().map(|l| l.distance_km).sum();
     let total_hours: f64 = legs.iter().map(|l| l.estimated_hours).sum();
-    Some((legs, (total_km * 10.0).round() / 10.0, (total_hours * 10.0).round() / 10.0))
+    Some((
+        legs,
+        (total_km * 10.0).round() / 10.0,
+        (total_hours * 10.0).round() / 10.0,
+    ))
 }
 
 // ============================================================================
@@ -479,7 +504,14 @@ pub fn is_item_stored(it: &crate::models::Item) -> bool {
     if it.tags.iter().any(|t| {
         matches!(
             t.trim().to_ascii_lowercase().as_str(),
-            "stored" | "stashed" | "lodging" | "camp-storage" | "chest" | "vault" | "bank" | "baggage"
+            "stored"
+                | "stashed"
+                | "lodging"
+                | "camp-storage"
+                | "chest"
+                | "vault"
+                | "bank"
+                | "baggage"
         )
     }) {
         return true;
@@ -511,9 +543,7 @@ pub fn parse_explicit_weight_from_description(desc: &str, quantity: i64) -> Opti
             }
             let num_start = i;
             let mut seen_dot = false;
-            while i < len
-                && (bytes[i].is_ascii_digit() || (bytes[i] == b'.' && !seen_dot))
-            {
+            while i < len && (bytes[i].is_ascii_digit() || (bytes[i] == b'.' && !seen_dot)) {
                 if bytes[i] == b'.' {
                     seen_dot = true;
                 }
@@ -565,8 +595,10 @@ pub fn parse_explicit_weight_from_description(desc: &str, quantity: i64) -> Opti
 /// Word-boundary heuristic fallback item weight (in kg) when an item does not have an explicit `ItemEconomics` entry.
 /// Honors any explicit weight/volume stated in `it.description` first, then checks light/ammo/cordage/consumable
 /// tiers before heavy weapon/armor/ore tiers so tagged items like `Hunting Arrows` or `Tailored Workwear Set` are never misweighed.
+#[allow(clippy::if_same_then_else)]
 pub fn estimate_item_weight_kg(it: &crate::models::Item) -> f64 {
-    if let Some(explicit_kg) = parse_explicit_weight_from_description(&it.description, it.quantity) {
+    if let Some(explicit_kg) = parse_explicit_weight_from_description(&it.description, it.quantity)
+    {
         return explicit_kg;
     }
     let mut hay = it.name.to_ascii_lowercase();
@@ -582,40 +614,121 @@ pub fn estimate_item_weight_kg(it: &crate::models::Item) -> f64 {
 
     // 1. Ammunition & projectiles (must precede weapon/bow checks!)
     if any(&[
-        "arrow", "arrows", "bolt", "bolts", "dart", "darts", "bullet", "bullets", "quarrel",
-        "quarrels", "ammo", "ammunition", "sling stone", "sling stones",
+        "arrow",
+        "arrows",
+        "bolt",
+        "bolts",
+        "dart",
+        "darts",
+        "bullet",
+        "bullets",
+        "quarrel",
+        "quarrels",
+        "ammo",
+        "ammunition",
+        "sling stone",
+        "sling stones",
     ]) {
         0.04
     }
     // 2. Cordage, strings, papers, coins & tiny trinkets (must precede bow/gear checks!)
     else if any(&[
-        "bowstring", "cordage", "twine", "string", "thread", "ribbon", "coin", "cash", "tael",
-        "scroll", "letter", "slip", "vouch", "ring", "pill", "pills", "needle", "needles",
-        "talisman", "talismans", "stamp", "key", "keys", "feather",
+        "bowstring",
+        "cordage",
+        "twine",
+        "string",
+        "thread",
+        "ribbon",
+        "coin",
+        "cash",
+        "tael",
+        "scroll",
+        "letter",
+        "slip",
+        "vouch",
+        "ring",
+        "pill",
+        "pills",
+        "needle",
+        "needles",
+        "talisman",
+        "talismans",
+        "stamp",
+        "key",
+        "keys",
+        "feather",
     ]) {
         0.05
     }
     // 3. Small medical/herbal salves, sachets, powders, bandages, spices & tea
     else if any(&[
-        "sachet", "salve", "ointment", "paste", "powder", "bandage", "bandages", "spice",
-        "spices", "seasoning", "tea", "ginger", "mushroom", "mushrooms", "herb", "herbs",
-        "packet", "vial", "potion", "medicine", "rehydration", "salt", "dried vegetables",
+        "sachet",
+        "salve",
+        "ointment",
+        "paste",
+        "powder",
+        "bandage",
+        "bandages",
+        "spice",
+        "spices",
+        "seasoning",
+        "tea",
+        "ginger",
+        "mushroom",
+        "mushrooms",
+        "herb",
+        "herbs",
+        "packet",
+        "vial",
+        "potion",
+        "medicine",
+        "rehydration",
+        "salt",
+        "dried vegetables",
         "incense",
     ]) {
         0.10
     }
     // 4. Individual buns, cakes, dried rations & roasted beans
     else if any(&[
-        "bun", "buns", "cake", "cakes", "biscuit", "biscuits", "jerky", "dried meat",
-        "roasted beans", "bread", "fruit",
+        "bun",
+        "buns",
+        "cake",
+        "cakes",
+        "biscuit",
+        "biscuits",
+        "jerky",
+        "dried meat",
+        "roasted beans",
+        "bread",
+        "fruit",
     ]) {
         0.15
     }
     // 5. Small containers, grain bags, splints, gloves, knives, books & small gear
     else if any(&[
-        "cooking oil", "oil", "flask", "canteen", "grain", "grains", "rice", "flour", "splint",
-        "splinting", "gloves", "belt", "pouch", "leg-wraps", "thin cord", "knife", "dagger",
-        "flint", "jade disk", "book", "handbook", "manual",
+        "cooking oil",
+        "oil",
+        "flask",
+        "canteen",
+        "grain",
+        "grains",
+        "rice",
+        "flour",
+        "splint",
+        "splinting",
+        "gloves",
+        "belt",
+        "pouch",
+        "leg-wraps",
+        "thin cord",
+        "knife",
+        "dagger",
+        "flint",
+        "jade disk",
+        "book",
+        "handbook",
+        "manual",
     ]) {
         0.35
     }
@@ -628,23 +741,51 @@ pub fn estimate_item_weight_kg(it: &crate::models::Item) -> f64 {
         10.0
     }
     // 8. Heavy weapons, ingots & raw ore (word-bounded so "tailored" NEVER matches "ore"!)
-    else if any(&["greatsword", "halberd", "maul", "heavy weapon", "ingot", "ore"]) {
+    else if any(&[
+        "greatsword",
+        "halberd",
+        "maul",
+        "heavy weapon",
+        "ingot",
+        "ore",
+    ]) {
         4.5
     }
     // 9. Light armor, shields & full craft tool kits
     else if any(&[
-        "leather armor", "brigandine", "shield", "tool kit", "tool roll", "carpenter",
+        "leather armor",
+        "brigandine",
+        "shield",
+        "tool kit",
+        "tool roll",
+        "carpenter",
     ]) {
         3.5
     }
     // 10. Heavy cookware (iron pots, cauldrons, kettles)
-    else if any(&["iron pot", "cooking pot", "cauldron", "kettle", "skillet", "wok"]) {
+    else if any(&[
+        "iron pot",
+        "cooking pot",
+        "cauldron",
+        "kettle",
+        "skillet",
+        "wok",
+    ]) {
         2.2
     }
     // 11. Full outfits, heavy outerwear, boots & bedding
     else if any(&[
-        "clothing set", "workwear set", "tailored attire", "attire", "outfit", "garment set",
-        "uniform", "cloak", "boots", "bedroll", "blanket",
+        "clothing set",
+        "workwear set",
+        "tailored attire",
+        "attire",
+        "outfit",
+        "garment set",
+        "uniform",
+        "cloak",
+        "boots",
+        "bedroll",
+        "blanket",
     ]) {
         1.4
     }
@@ -903,7 +1044,8 @@ pub fn evaluate_market_prices(
             route_mult = (sum_mult / origins.len() as f64).clamp(1.0, 3.0);
         }
 
-        let extra_pct = market.political_modifier_pct + market.tax_rate_pct + c.monopoly_surcharge_pct;
+        let extra_pct =
+            market.political_modifier_pct + market.tax_rate_pct + c.monopoly_surcharge_pct;
         let extra_mult = (1.0 + (extra_pct as f64 / 100.0)).max(0.25);
         let live_price = ((c.base_price as f64) * sd_mult * seas_mult * route_mult * extra_mult)
             .round()
@@ -1168,7 +1310,10 @@ pub fn travel_injury_factor(proj: &CharacterProjection) -> (f64, Vec<String>) {
     for c in &proj.current.conditions {
         let kl = c.kind.to_lowercase();
         let sl = c.severity.to_lowercase();
-        if matches!(kl.as_str(), "injury" | "wound" | "fatigue" | "exhaustion" | "poison") {
+        if matches!(
+            kl.as_str(),
+            "injury" | "wound" | "fatigue" | "exhaustion" | "poison"
+        ) {
             let pen = match sl.as_str() {
                 "critical" => 0.45,
                 "severe" => 0.30,
@@ -1176,7 +1321,10 @@ pub fn travel_injury_factor(proj: &CharacterProjection) -> (f64, Vec<String>) {
                 _ => 0.08,
             };
             factor *= 1.0 - pen;
-            notes.push(format!("{}: {} ({})", proj.baseline.name, c.name, c.severity));
+            notes.push(format!(
+                "{}: {} ({})",
+                proj.baseline.name, c.name, c.severity
+            ));
         }
     }
     (factor.clamp(0.35, 1.0), notes)
@@ -1185,7 +1333,9 @@ pub fn travel_injury_factor(proj: &CharacterProjection) -> (f64, Vec<String>) {
 /// Helper to build fallback TravelRoutes from legacy `PlaceCurrent.routes` when explicit routes aren't added yet.
 /// Parses both numeric and English-word travel durations ("Two days on foot", "1-2 days", "30 km") and
 /// explicitly marks synthesized/unconfigured distances with `distance_estimated = true` instead of silently faking 18 km!
-pub fn synthesize_routes_from_places(places: &BTreeMap<String, PlaceProjection>) -> Vec<TravelRoute> {
+pub fn synthesize_routes_from_places(
+    places: &BTreeMap<String, PlaceProjection>,
+) -> Vec<TravelRoute> {
     let mut out = Vec::new();
     for (pid, pp) in places {
         for r in &pp.current.routes {
@@ -1268,7 +1418,13 @@ pub fn parse_hours_hint(s: &str) -> Option<f64> {
     let lower = s.to_lowercase();
     let cleaned: String = lower
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { ' ' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     let tokens: Vec<&str> = cleaned.split_whitespace().collect();
     if tokens.is_empty() {
@@ -2093,13 +2249,17 @@ pub fn format_grid_neighborhood_lines(
         }
     }
     if !top.is_empty() {
-        lines.push(format!("- **Bearings to Nearby Landmarks/Places:** {}", top.join(" | ")));
+        lines.push(format!(
+            "- **Bearings to Nearby Landmarks/Places:** {}",
+            top.join(" | ")
+        ));
     }
     lines
 }
 
 /// Computes compact district summaries, terrain/feature histograms, saturation channel inventory,
 /// and high-signal key cells so large high-resolution maps stay token-efficient for LLM contexts.
+#[allow(clippy::type_complexity)]
 pub fn summarize_grid_metadata(
     cells: &[MapGridCell],
     include_gm_secrets: bool,
@@ -2130,7 +2290,9 @@ pub fn summarize_grid_metadata(
         if !include_gm_secrets && c.fog_status.eq_ignore_ascii_case("unexplored") {
             continue;
         }
-        *terrain_counts.entry(c.terrain.to_ascii_lowercase()).or_insert(0) += 1;
+        *terrain_counts
+            .entry(c.terrain.to_ascii_lowercase())
+            .or_insert(0) += 1;
         for f in &c.features {
             *feature_counts.entry(f.to_ascii_lowercase()).or_insert(0) += 1;
         }
@@ -2244,15 +2406,33 @@ mod encumbrance_tests {
     #[test]
     fn test_word_boundary_item_weight_estimates_and_stored_exclusion() {
         // Arrows tagged "weapon" must NOT weigh 1.4 kg each!
-        let arrows = mk_item("Hunting Arrows", 30, false, &["arrows", "hunting", "weapon"], "");
+        let arrows = mk_item(
+            "Hunting Arrows",
+            30,
+            false,
+            &["arrows", "hunting", "weapon"],
+            "",
+        );
         assert!((estimate_item_weight_kg(&arrows) - 0.04).abs() < 1e-6);
 
         // "Tailored" must NOT match "ore" (4.5 kg)!
-        let tailored = mk_item("Tailored Workwear Set", 1, true, &["clothing", "sized-apparel"], "");
+        let tailored = mk_item(
+            "Tailored Workwear Set",
+            1,
+            true,
+            &["clothing", "sized-apparel"],
+            "",
+        );
         assert!((estimate_item_weight_kg(&tailored) - 1.4).abs() < 1e-6);
 
         // "Bowstring" must NOT match "bow" (1.4 kg)!
-        let bstr = mk_item("Bowstring Cordage", 1, false, &["bowstring", "cordage", "gear"], "");
+        let bstr = mk_item(
+            "Bowstring Cordage",
+            1,
+            false,
+            &["bowstring", "cordage", "gear"],
+            "",
+        );
         assert!((estimate_item_weight_kg(&bstr) - 0.05).abs() < 1e-6);
 
         // Small medical sachets, buns, and iron pots get realistic weights
@@ -2260,17 +2440,35 @@ mod encumbrance_tests {
         assert!((estimate_item_weight_kg(&salve) - 0.10).abs() < 1e-6);
         let buns = mk_item("Steamed buns", 4, false, &["food", "consumable"], "");
         assert!((estimate_item_weight_kg(&buns) - 0.15).abs() < 1e-6);
-        let pot = mk_item("Medium Iron Cooking Pot with Lid", 1, false, &["camping", "cooking", "ironware"], "");
+        let pot = mk_item(
+            "Medium Iron Cooking Pot with Lid",
+            1,
+            false,
+            &["camping", "cooking", "ironware"],
+            "",
+        );
         assert!((estimate_item_weight_kg(&pot) - 2.2).abs() < 1e-6);
         let raw_ore = mk_item("Raw Iron Ore", 1, false, &["mining"], "");
         assert!((estimate_item_weight_kg(&raw_ore) - 4.5).abs() < 1e-6);
 
         // Explicit weights in item descriptions must ALWAYS override keyword heuristics!
-        let meat = mk_item("Dried meat", 6, false, &["food", "ration"], "6 kg dried meat purchased from Old Xu.");
+        let meat = mk_item(
+            "Dried meat",
+            6,
+            false,
+            &["food", "ration"],
+            "6 kg dried meat purchased from Old Xu.",
+        );
         assert!((estimate_item_weight_kg(&meat) - 1.0).abs() < 1e-6);
         let salt = mk_item("Salt", 1, false, &["food", "seasoning"], "500 g salt.");
         assert!((estimate_item_weight_kg(&salt) - 0.5).abs() < 1e-6);
-        let veg = mk_item("Dried vegetables", 1, false, &["food"], "1.5 kg dried vegetables.");
+        let veg = mk_item(
+            "Dried vegetables",
+            1,
+            false,
+            &["food"],
+            "1.5 kg dried vegetables.",
+        );
         assert!((estimate_item_weight_kg(&veg) - 1.5).abs() < 1e-6);
         let oil = mk_item("Cooking oil", 1, false, &["food"], "500 ml cooking oil.");
         assert!((estimate_item_weight_kg(&oil) - 0.5).abs() < 1e-6);
@@ -2278,7 +2476,13 @@ mod encumbrance_tests {
         assert!((estimate_item_weight_kg(&tea) - 0.2).abs() < 1e-6);
 
         // Stored items are excluded from carried load and tracked separately
-        let stored_bedroll = mk_item("Bedroll", 1, false, &["camping", "stored"], "Left at inn room");
+        let stored_bedroll = mk_item(
+            "Bedroll",
+            1,
+            false,
+            &["camping", "stored"],
+            "Left at inn room",
+        );
         let baseline: CharacterBaseline = serde_json::from_value(serde_json::json!({
             "id": "pc-1",
             "name": "Test PC",
@@ -2308,8 +2512,16 @@ mod encumbrance_tests {
         };
         let rep = compute_encumbrance(&proj, &BTreeMap::new());
         // Carried: 1.4 (tailored) + 1.2 (30 arrows) + 0.05 (bowstring) = 2.65 kg
-        assert!((rep.total_weight_kg - 2.65).abs() < 1e-6, "Got carried {}", rep.total_weight_kg);
-        assert!((rep.stored_weight_kg - 1.4).abs() < 1e-6, "Got stored {}", rep.stored_weight_kg);
+        assert!(
+            (rep.total_weight_kg - 2.65).abs() < 1e-6,
+            "Got carried {}",
+            rep.total_weight_kg
+        );
+        assert!(
+            (rep.stored_weight_kg - 1.4).abs() < 1e-6,
+            "Got stored {}",
+            rep.stored_weight_kg
+        );
         assert_eq!(rep.load_tier, "light");
         assert_eq!(rep.physical_check_penalty, 0);
         assert_eq!(rep.stored_item_weights.len(), 1);

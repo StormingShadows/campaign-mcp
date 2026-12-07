@@ -226,7 +226,13 @@ pub fn normalize_measurement_key(raw: &str) -> String {
     }
     let compact: String = trimmed
         .chars()
-        .map(|c| if c == '_' || c == '-' { ' ' } else { c.to_ascii_lowercase() })
+        .map(|c| {
+            if c == '_' || c == '-' {
+                ' '
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
         .collect();
     let squashed = compact.split_whitespace().collect::<Vec<_>>().join(" ");
     match squashed.as_str() {
@@ -463,7 +469,11 @@ impl AvatarBodyProfile {
         keys.dedup();
         keys.into_iter()
             .map(|k| {
-                let b = self.baseline_measurements.get(&k).cloned().unwrap_or_default();
+                let b = self
+                    .baseline_measurements
+                    .get(&k)
+                    .cloned()
+                    .unwrap_or_default();
                 let c = self.measurements.get(&k).cloned().unwrap_or_default();
                 let delta = if !b.is_empty() && !c.is_empty() {
                     compute_measurement_delta(&b, &c).unwrap_or_else(|| "—".to_string())
@@ -1561,7 +1571,12 @@ impl RelationshipDimensions {
 
     /// Applies an incremental delta to an emotional/bond axis with optional high-tier inertia
     /// so deep bonds (affection, trust, intimacy, respect, protectiveness) develop gradually!
-    pub fn apply_axis_delta(&mut self, axis: &str, raw_delta: i64, gradual: bool) -> Option<(i64, i64)> {
+    pub fn apply_axis_delta(
+        &mut self,
+        axis: &str,
+        raw_delta: i64,
+        gradual: bool,
+    ) -> Option<(i64, i64)> {
         let key = axis.trim().to_lowercase().replace('-', "_");
         let cur = self.get_axis(&key).unwrap_or(0);
         let is_slow_burn = matches!(
@@ -1612,7 +1627,8 @@ impl RelationshipDimensions {
         let suspicion = self.suspicion.unwrap_or(0);
         let fear = self.fear.unwrap_or(0);
 
-        let pos_depth = (affection * 3 + trust * 3 + intimacy * 2 + warmth + respect + protect) / 11;
+        let pos_depth =
+            (affection * 3 + trust * 3 + intimacy * 2 + warmth + respect + protect) / 11;
         let neg_weight = (resentment * 3 + anger * 2 + suspicion * 2 + fear) / 8;
 
         // Primary stage
@@ -1676,7 +1692,11 @@ impl RelationshipDimensions {
                     }
                     let next_anger = (cur_anger - drop).max(0);
                     if next_anger != cur_anger {
-                        self.anger = if next_anger == 0 { None } else { Some(next_anger) };
+                        self.anger = if next_anger == 0 {
+                            None
+                        } else {
+                            Some(next_anger)
+                        };
                         changed = true;
                     }
                 }
@@ -2280,7 +2300,7 @@ pub fn evaluate_garment_fit(
     } else if notable.is_empty() && pen_parts.is_empty() {
         "well-fitted".to_string()
     } else {
-        let mut s = format!("{fit_status}");
+        let mut s = fit_status.to_string();
         if !notable.is_empty() {
             s.push_str(&format!(": {}", notable.join(", ")));
         }
@@ -2409,10 +2429,22 @@ mod avatar_tests {
         assert_eq!(normalize_measurement_key("hips"), "Hips");
         assert_eq!(normalize_measurement_key("Wing Span"), "Wing Span");
 
-        assert_eq!(compute_measurement_delta("91 cm", "88 cm").as_deref(), Some("-3 cm"));
-        assert_eq!(compute_measurement_delta("~104 cm", "105 cm").as_deref(), Some("+1 cm"));
-        assert_eq!(compute_measurement_delta("49 cm", "49 cm").as_deref(), Some("—"));
-        assert_eq!(compute_measurement_delta("82 kg", "80.5 kg").as_deref(), Some("-1.5 kg"));
+        assert_eq!(
+            compute_measurement_delta("91 cm", "88 cm").as_deref(),
+            Some("-3 cm")
+        );
+        assert_eq!(
+            compute_measurement_delta("~104 cm", "105 cm").as_deref(),
+            Some("+1 cm")
+        );
+        assert_eq!(
+            compute_measurement_delta("49 cm", "49 cm").as_deref(),
+            Some("—")
+        );
+        assert_eq!(
+            compute_measurement_delta("82 kg", "80.5 kg").as_deref(),
+            Some("-1.5 kg")
+        );
         assert_eq!(compute_measurement_delta("178 cm", "70 in"), None);
     }
 
@@ -2428,10 +2460,14 @@ mod avatar_tests {
             clothing_fit: "Hemp jacket hangs loose at the waist and sits slightly snug across the hips.".to_string(),
             ..Default::default()
         };
-        av.baseline_measurements.insert("Shoulders".into(), "49 cm".into());
-        av.baseline_measurements.insert("Chest".into(), "110 cm".into());
-        av.baseline_measurements.insert("Waist".into(), "91 cm".into());
-        av.baseline_measurements.insert("Hips".into(), "104 cm".into());
+        av.baseline_measurements
+            .insert("Shoulders".into(), "49 cm".into());
+        av.baseline_measurements
+            .insert("Chest".into(), "110 cm".into());
+        av.baseline_measurements
+            .insert("Waist".into(), "91 cm".into());
+        av.baseline_measurements
+            .insert("Hips".into(), "104 cm".into());
 
         av.measurements.insert("Shoulders".into(), "49 cm".into());
         av.measurements.insert("Chest".into(), "108 cm".into());
@@ -2442,15 +2478,24 @@ mod avatar_tests {
         assert!(obs.contains("178 cm, 82 kg"));
         assert!(obs.contains("Shoulders 49 cm / Chest 108 cm / Waist 88 cm / Hips 105 cm"));
         assert!(obs.contains("Fit: Hemp jacket"));
-        assert!(!obs.contains("91 cm"), "Observable brief must never leak baseline numbers");
-        assert!(!obs.contains("Layer 5/9"), "Observable brief must stay stranger's-eye view");
+        assert!(
+            !obs.contains("91 cm"),
+            "Observable brief must never leak baseline numbers"
+        );
+        assert!(
+            !obs.contains("Layer 5/9"),
+            "Observable brief must stay stranger's-eye view"
+        );
 
         let delta = av.format_delta_brief();
         assert!(delta.contains("Stage: Still Water Layer 5/9 — Low-Gradient Flow"));
         assert!(delta.contains("Chest 110 cm→108 cm (-2 cm)"));
         assert!(delta.contains("Waist 91 cm→88 cm (-3 cm)"));
         assert!(delta.contains("Hips 104 cm→105 cm (+1 cm)"));
-        assert!(!delta.contains("Shoulders"), "Unchanged measurements should be omitted from compact delta");
+        assert!(
+            !delta.contains("Shoulders"),
+            "Unchanged measurements should be omitted from compact delta"
+        );
     }
 
     #[test]
@@ -2471,8 +2516,10 @@ mod avatar_tests {
             garment_cut: "fitted".into(),
             ..Default::default()
         };
-        tiny.garment_measurements.insert("Waist".into(), "86 cm".into());
-        tiny.garment_measurements.insert("Hips".into(), "96 cm".into());
+        tiny.garment_measurements
+            .insert("Waist".into(), "86 cm".into());
+        tiny.garment_measurements
+            .insert("Hips".into(), "96 cm".into());
         let rep_tiny = evaluate_garment_fit(&tiny, &av).unwrap();
         assert!(!rep_tiny.can_equip);
         assert_eq!(rep_tiny.fit_status, "cannot_fit_too_small");
@@ -2485,10 +2532,18 @@ mod avatar_tests {
             garment_cut: "standard".into(),
             ..Default::default()
         };
-        day1_jacket.garment_measurements.insert("Shoulders".into(), "50 cm".into());
-        day1_jacket.garment_measurements.insert("Chest".into(), "114 cm".into());
-        day1_jacket.garment_measurements.insert("Waist".into(), "97 cm".into());
-        day1_jacket.garment_measurements.insert("Hips".into(), "106 cm".into());
+        day1_jacket
+            .garment_measurements
+            .insert("Shoulders".into(), "50 cm".into());
+        day1_jacket
+            .garment_measurements
+            .insert("Chest".into(), "114 cm".into());
+        day1_jacket
+            .garment_measurements
+            .insert("Waist".into(), "97 cm".into());
+        day1_jacket
+            .garment_measurements
+            .insert("Hips".into(), "106 cm".into());
         let rep_odd = evaluate_garment_fit(&day1_jacket, &av).unwrap();
         assert!(rep_odd.can_equip);
         assert_eq!(rep_odd.fit_status, "odd_taper");
@@ -2501,9 +2556,15 @@ mod avatar_tests {
             garment_cut: "standard".into(),
             ..Default::default()
         };
-        huge_coat.garment_measurements.insert("Shoulders".into(), "57 cm".into());
-        huge_coat.garment_measurements.insert("Chest".into(), "130 cm".into());
-        huge_coat.garment_measurements.insert("Waist".into(), "115 cm".into());
+        huge_coat
+            .garment_measurements
+            .insert("Shoulders".into(), "57 cm".into());
+        huge_coat
+            .garment_measurements
+            .insert("Chest".into(), "130 cm".into());
+        huge_coat
+            .garment_measurements
+            .insert("Waist".into(), "115 cm".into());
         let rep_bag = evaluate_garment_fit(&huge_coat, &av).unwrap();
         assert!(rep_bag.can_equip);
         assert_eq!(rep_bag.fit_status, "baggy");
@@ -2517,10 +2578,18 @@ mod avatar_tests {
             garment_cut: "tailored".into(),
             ..Default::default()
         };
-        tailored.garment_measurements.insert("Shoulders".into(), "49.5 cm".into());
-        tailored.garment_measurements.insert("Chest".into(), "108 cm".into());
-        tailored.garment_measurements.insert("Waist".into(), "90 cm".into());
-        tailored.garment_measurements.insert("Hips".into(), "110 cm".into());
+        tailored
+            .garment_measurements
+            .insert("Shoulders".into(), "49.5 cm".into());
+        tailored
+            .garment_measurements
+            .insert("Chest".into(), "108 cm".into());
+        tailored
+            .garment_measurements
+            .insert("Waist".into(), "90 cm".into());
+        tailored
+            .garment_measurements
+            .insert("Hips".into(), "110 cm".into());
         let rep_fit = evaluate_garment_fit(&tailored, &av).unwrap();
         assert!(rep_fit.can_equip);
         assert_eq!(rep_fit.fit_status, "well_fitted");

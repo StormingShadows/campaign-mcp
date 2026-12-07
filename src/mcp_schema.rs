@@ -94,6 +94,10 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "sync_catalog",
             "reason",
         ],
+        // Perspective keys for the unified GM-secret read wall (H4).
+        "search_history" | "search_events" => &["perspective", "include_gm_secrets"],
+        "search_attachments" => &["perspective", "include_gm_secrets"],
+        "get_item" | "search_items" => &["perspective", "include_gm_secrets"],
         "update_character_condition" => &[
             "action",
             "character_id",
@@ -1053,7 +1057,9 @@ pub fn detect_unstructured_in_structured(tool_name: &str, args: &Value) -> Vec<S
         return warnings;
     };
     let prose = [
-        obj.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+        obj.get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         obj.get("notes").and_then(|v| v.as_str()).unwrap_or(""),
         obj.get("appearance").and_then(|v| v.as_str()).unwrap_or(""),
         obj.get("backstory").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1065,9 +1071,7 @@ pub fn detect_unstructured_in_structured(tool_name: &str, args: &Value) -> Vec<S
         return warnings;
     }
 
-    let has_kv_token = |tokens: &[&str]| -> bool {
-        tokens.iter().any(|tok| prose.contains(tok))
-    };
+    let has_kv_token = |tokens: &[&str]| -> bool { tokens.iter().any(|tok| prose.contains(tok)) };
 
     if matches!(
         tool_name,
@@ -1076,7 +1080,10 @@ pub fn detect_unstructured_in_structured(tool_name: &str, args: &Value) -> Vec<S
         let has_weight_field = obj.get("weight_kg").and_then(|v| v.as_f64()).is_some();
         if !has_weight_field
             && has_kv_token(&["weight:", "mass:", "weighs ", "weight =", "wt:"])
-            && (prose.contains("kg") || prose.contains("lb") || prose.contains("jin") || prose.contains(" g"))
+            && (prose.contains("kg")
+                || prose.contains("lb")
+                || prose.contains("jin")
+                || prose.contains(" g"))
         {
             warnings.push(
                 "Structured-field lint: detected weight text in description/notes while 'weight_kg' was omitted. Pass numeric 'weight_kg' directly so Chronicle automatically syncs item_economics & encumbrance."
@@ -1089,7 +1096,14 @@ pub fn detect_unstructured_in_structured(tool_name: &str, args: &Value) -> Vec<S
             .map(|m| !m.is_empty())
             .unwrap_or(false);
         if !has_garment_field
-            && has_kv_token(&["chest:", "waist:", "shoulders:", "inseam:", "sleeve:", "hips:"])
+            && has_kv_token(&[
+                "chest:",
+                "waist:",
+                "shoulders:",
+                "inseam:",
+                "sleeve:",
+                "hips:",
+            ])
         {
             warnings.push(
                 "Structured-field lint: detected garment measurements in description/notes while 'garment_measurements' was omitted. Pass 'garment_measurements' as a structured map so Chronicle evaluates garment fit automatically."
@@ -1120,9 +1134,7 @@ pub fn detect_unstructured_in_structured(tool_name: &str, args: &Value) -> Vec<S
             .and_then(|v| v.as_object())
             .map(|m| !m.is_empty())
             .unwrap_or(false);
-        if !has_stats
-            && has_kv_token(&["str:", "dex:", "con:", "int:", "wis:", "cha:", "agi:"])
-        {
+        if !has_stats && has_kv_token(&["str:", "dex:", "con:", "int:", "wis:", "cha:", "agi:"]) {
             warnings.push(
                 "Structured-field lint: detected stat lines in prose while 'initial_stats' was omitted. Pass 'initial_stats' as a structured map."
                     .to_string(),
@@ -1325,11 +1337,14 @@ pub fn describe_domain_help(
                 "set_item_economics(item_name, weight_kg, unit_value?, currency?, volume_liters?)",
                 "claim_discovery(discovery_id, claimant_id, item_indices?, status?)"
             ]));
-            groups.insert("3_markets", json!([
+            groups.insert(
+                "3_markets",
+                json!([
                 "upsert_market(place_id, name?, base_currency?, prosperity?, commodities)",
                 "get_market_prices(place_id)",
                 "update_market_supply(place_id, commodity, supply_delta?, demand_delta?, reason?)"
-            ]));
+            ]),
+            );
         }
         "world" => {
             groups.insert("1_time_and_simulation", json!([
@@ -1413,15 +1428,18 @@ pub fn describe_domain_help(
                 "rollback(to_seq)",
                 "compile_docs()"
             ]));
-            groups.insert("2_entity_refactoring", json!([
-                "reclassify(entity_id, from_register, to_register, ...)",
-                "rename_or_merge(register, old_id, new_id, ...)",
-                "delete_entity(register, entity_id, reason?)",
-                "update_character_baseline(character_id, ...)",
-                "update_place_baseline(place_id, ...)",
-                "update_entity_history(history_id, ...)",
-                "update_attachment(attachment_id, ...)"
-            ]));
+            groups.insert(
+                "2_entity_refactoring",
+                json!([
+                    "reclassify(entity_id, from_register, to_register, ...)",
+                    "rename_or_merge(register, old_id, new_id, ...)",
+                    "delete_entity(register, entity_id, reason?)",
+                    "update_character_baseline(character_id, ...)",
+                    "update_place_baseline(place_id, ...)",
+                    "update_entity_history(history_id, ...)",
+                    "update_attachment(attachment_id, ...)"
+                ]),
+            );
         }
         _ => {
             groups.insert("overview", json!([

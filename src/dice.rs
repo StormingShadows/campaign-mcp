@@ -70,7 +70,7 @@ pub fn roll_dice(expression: &str, seed: Option<u64>) -> Result<DiceRollResult> 
         .parse()
         .map_err(|_| anyhow!("Invalid dice sides '{sides_str}' in '{expression}'"))?;
 
-    if sides < 2 || sides > 10_000 {
+    if !(2..=10_000).contains(&sides) {
         bail!("Dice sides must be between 2 and 10000 (got {sides})");
     }
 
@@ -102,7 +102,9 @@ pub fn roll_dice(expression: &str, seed: Option<u64>) -> Result<DiceRollResult> 
     };
 
     let sum: i64 = kept.iter().sum();
-    let total = sum + modifier;
+    let total = sum
+        .checked_add(modifier)
+        .ok_or_else(|| anyhow!("Dice total overflowed: sum {sum} + modifier {modifier}"))?;
 
     let is_natural_max = kept.len() == 1 && kept[0] == sides as i64;
     let is_natural_one = kept.len() == 1 && kept[0] == 1;
@@ -123,13 +125,18 @@ pub fn roll_dice(expression: &str, seed: Option<u64>) -> Result<DiceRollResult> 
 
 fn split_modifier(s: &str) -> Result<(&str, i64)> {
     // Find last '+' or '-' after index 0
-    if let Some(pos) = s.rfind(|c| c == '+' || c == '-') {
+    if let Some(pos) = s.rfind(['+', '-']) {
         if pos > 0 {
             let head = &s[..pos];
             let mod_str = &s[pos..];
             let modifier: i64 = mod_str
                 .parse()
                 .map_err(|_| anyhow!("Invalid dice modifier '{mod_str}' in '{s}'"))?;
+            // Bounded so `sum + modifier` can never overflow i64 regardless of dice count.
+            const MAX_MODIFIER: i64 = 1_000_000_000_000;
+            if modifier.abs() > MAX_MODIFIER {
+                bail!("Dice modifier must be between -{MAX_MODIFIER} and {MAX_MODIFIER}");
+            }
             return Ok((head, modifier));
         }
     }

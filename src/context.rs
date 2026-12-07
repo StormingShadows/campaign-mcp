@@ -212,11 +212,15 @@ pub fn assemble_scene_context(
         .filter(|s| !s.is_empty())
         .unwrap_or("gm");
     let is_gm_perspective = raw_persp.eq_ignore_ascii_case("gm");
-    let pov_actor_id: Option<String> = if is_gm_perspective || raw_persp.eq_ignore_ascii_case("player") {
-        None
-    } else {
-        Some(resolve_character_id(db, raw_persp).unwrap_or_else(|_| crate::models::slugify(raw_persp)))
-    };
+    let pov_actor_id: Option<String> =
+        if is_gm_perspective || raw_persp.eq_ignore_ascii_case("player") {
+            None
+        } else {
+            Some(
+                resolve_character_id(db, raw_persp)
+                    .unwrap_or_else(|_| crate::models::slugify(raw_persp)),
+            )
+        };
     let effective_include_secrets = is_gm_perspective && req.include_gm_secrets;
     let perspective_label = if is_gm_perspective {
         "gm".to_string()
@@ -413,7 +417,8 @@ pub fn assemble_scene_context(
 
             let prof_opt = db.get_character_profile(cid).ok().flatten();
             let show_self_perceived = effective_include_secrets
-                || (raw_persp.eq_ignore_ascii_case("player") && cp.baseline.kind.eq_ignore_ascii_case("pc"))
+                || (raw_persp.eq_ignore_ascii_case("player")
+                    && cp.baseline.kind.eq_ignore_ascii_case("pc"))
                 || pov_actor_id.as_deref() == Some(cid.as_str());
             let (
                 active_titles,
@@ -429,7 +434,9 @@ pub fn assemble_scene_context(
                 let titles: Vec<String> = prof
                     .titles
                     .iter()
-                    .filter(|t| t.equipped && (effective_include_secrets || t.visibility != "gm_secret"))
+                    .filter(|t| {
+                        t.equipped && (effective_include_secrets || t.visibility != "gm_secret")
+                    })
                     .map(|t| {
                         if t.mechanical_effect.is_empty() {
                             t.name.clone()
@@ -927,18 +934,13 @@ pub fn assemble_scene_context(
             }
             if relevant_to_scene {
                 for aid in &present_char_ids {
-                    let knows = actor_known_map
-                        .get(aid)
-                        .is_some_and(|s| s.contains(&cl.id));
+                    let knows = actor_known_map.get(aid).is_some_and(|s| s.contains(&cl.id));
                     if !knows {
                         npc_blind_spots.push(BlindSpotNotice {
                             actor_id: aid.clone(),
                             unknown_claim_id: cl.id.clone(),
                             subject: cl.subject.clone(),
-                            note: format!(
-                                "`{aid}` does NOT know `{}` ({})",
-                                cl.id, cl.subject
-                            ),
+                            note: format!("`{aid}` does NOT know `{}` ({})", cl.id, cl.subject),
                         });
                     }
                 }
@@ -1018,10 +1020,7 @@ pub fn assemble_scene_context(
                         format!(" [{}]", tr.detour_note)
                     };
                     let target_desc = if let Some(ref gp) = tr.target_grid_pos {
-                        format!(
-                            "grid `{}` ({},{}) [{}]",
-                            gp.grid_id, gp.x, gp.y, gp.terrain
-                        )
+                        format!("grid `{}` ({},{}) [{}]", gp.grid_id, gp.x, gp.y, gp.terrain)
                     } else if let Some(ref ul) = tr.uncharted_label {
                         format!("uncharted: {ul}")
                     } else {
@@ -1172,10 +1171,7 @@ fn format_event_oneliner(ev: &WorldEvent) -> String {
 
 /// Renders a SceneContextPacket as compact, LLM-optimized Markdown (~40% fewer tokens than JSON)
 /// with optional `max_chars` token-budget safety truncation.
-pub fn render_scene_context_markdown(
-    pkt: &SceneContextPacket,
-    max_chars: Option<usize>,
-) -> String {
+pub fn render_scene_context_markdown(pkt: &SceneContextPacket, max_chars: Option<usize>) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -1223,7 +1219,11 @@ pub fn render_scene_context_markdown(
                 .unwrap_or("Unclaimed")
         );
         if let Some(ref sn) = p.active_seasonal_note {
-            let _ = writeln!(out, "- **Season Effect ({}):** {}", p.current.current_season, sn);
+            let _ = writeln!(
+                out,
+                "- **Season Effect ({}):** {}",
+                p.current.current_season, sn
+            );
         }
         if !p.current.active_conditions.is_empty() {
             let _ = writeln!(
@@ -1251,7 +1251,12 @@ pub fn render_scene_context_markdown(
                 .current
                 .routes
                 .iter()
-                .map(|r| format!("-> `{}` ({}, {})", r.destination_id, r.travel_time, r.status))
+                .map(|r| {
+                    format!(
+                        "-> `{}` ({}, {})",
+                        r.destination_id, r.travel_time, r.status
+                    )
+                })
                 .collect();
             let _ = writeln!(out, "- **Exits:** {}", routes.join("; "));
         }
@@ -1315,7 +1320,13 @@ pub fn render_scene_context_markdown(
                     if extra.is_empty() {
                         format!("{} ({}, {})", t.name, t.cost, t.mastery)
                     } else {
-                        format!("{} ({}, {}; {})", t.name, t.cost, t.mastery, extra.join(" | "))
+                        format!(
+                            "{} ({}, {}; {})",
+                            t.name,
+                            t.cost,
+                            t.mastery,
+                            extra.join(" | ")
+                        )
                     }
                 })
                 .collect();
@@ -1345,13 +1356,21 @@ pub fn render_scene_context_markdown(
                 let _ = writeln!(out, "- **Active Titles:** {}", ch.active_titles.join(" | "));
             }
             if !ch.avatar_brief.is_empty() {
-                let _ = writeln!(out, "- **Observable Appearance (Present-Tense):** {}", ch.avatar_brief);
+                let _ = writeln!(
+                    out,
+                    "- **Observable Appearance (Present-Tense):** {}",
+                    ch.avatar_brief
+                );
             }
             if !ch.apparel_fit_brief.is_empty() {
                 let _ = writeln!(out, "- **Equipped Apparel Fit:** {}", ch.apparel_fit_brief);
             }
             if !ch.perceived_change_note.is_empty() {
-                let _ = writeln!(out, "- **Self-Perceived Ongoing Change:** {}", ch.perceived_change_note);
+                let _ = writeln!(
+                    out,
+                    "- **Self-Perceived Ongoing Change:** {}",
+                    ch.perceived_change_note
+                );
             }
             if !ch.avatar_delta_brief.is_empty() {
                 let _ = writeln!(
@@ -1368,7 +1387,11 @@ pub fn render_scene_context_markdown(
                 );
             }
             if !ch.active_traits.is_empty() {
-                let _ = writeln!(out, "- **Traits & Physique:** {}", ch.active_traits.join("; "));
+                let _ = writeln!(
+                    out,
+                    "- **Traits & Physique:** {}",
+                    ch.active_traits.join("; ")
+                );
             }
             if !res.is_empty() {
                 let _ = writeln!(out, "- **Vitals:** {}", res.join(" | "));
@@ -1381,7 +1404,11 @@ pub fn render_scene_context_markdown(
                     .progression_tracks
                     .iter()
                     .map(|tr| {
-                        let bn = if tr.at_bottleneck { " [BOTTLENECK]" } else { "" };
+                        let bn = if tr.at_bottleneck {
+                            " [BOTTLENECK]"
+                        } else {
+                            ""
+                        };
                         let manual = if let Some(ref st) = tr.source_text_id {
                             if !tr.manual_title.is_empty() {
                                 format!(" [Manual: {} (text:{st})]", tr.manual_title)
@@ -1458,7 +1485,11 @@ pub fn render_scene_context_markdown(
                 let _ = writeln!(out, "- **Skills:** {}", skills.join("; "));
             }
             if !ch.key_proficiencies.is_empty() {
-                let _ = writeln!(out, "- **Proficiencies:** {}", ch.key_proficiencies.join("; "));
+                let _ = writeln!(
+                    out,
+                    "- **Proficiencies:** {}",
+                    ch.key_proficiencies.join("; ")
+                );
             }
             if !techs.is_empty() {
                 let _ = writeln!(out, "- **Techniques:** {}", techs.join("; "));
@@ -1505,10 +1536,7 @@ pub fn render_scene_context_markdown(
     if !pkt.knowledge_graph_edges.is_empty() {
         let _ = writeln!(out, "## Knowledge Graph Links");
         for e in &pkt.knowledge_graph_edges {
-            let s = e
-                .strength
-                .map(|v| format!(" ({v:+})"))
-                .unwrap_or_default();
+            let s = e.strength.map(|v| format!(" ({v:+})")).unwrap_or_default();
             let _ = writeln!(
                 out,
                 "- `{}` --[{}]{}--> `{}`: {}",
@@ -1593,7 +1621,13 @@ pub fn render_scene_context_markdown(
             let _ = writeln!(
                 out,
                 "- **{}** (`{}` | {} | {} | holder: `{}`{} | trigger: {})",
-                it.name, it.id, it.item_type, it.condition_or_durability, holder, prev, it.trigger_reason
+                it.name,
+                it.id,
+                it.item_type,
+                it.condition_or_durability,
+                holder,
+                prev,
+                it.trigger_reason
             );
             if !it.significance.is_empty() {
                 let _ = writeln!(out, "  - Significance: {}", it.significance);
@@ -1693,8 +1727,16 @@ pub fn render_scene_context_markdown(
                     p.entity_id,
                     p.side,
                     p.initiative,
-                    if p.position.is_empty() { "—" } else { &p.position },
-                    if p.reaction_available { "ready" } else { "spent" },
+                    if p.position.is_empty() {
+                        "—"
+                    } else {
+                        &p.position
+                    },
+                    if p.reaction_available {
+                        "ready"
+                    } else {
+                        "spent"
+                    },
                     p.status
                 );
             }
@@ -1703,7 +1745,10 @@ pub fn render_scene_context_markdown(
     }
 
     if !pkt.pending_discoveries.is_empty() {
-        let _ = writeln!(out, "## Unclaimed Staged Discoveries (NOT Yet In Inventory)");
+        let _ = writeln!(
+            out,
+            "## Unclaimed Staged Discoveries (NOT Yet In Inventory)"
+        );
         for disc in &pkt.pending_discoveries {
             let unclaimed: Vec<String> = disc
                 .items
@@ -1785,7 +1830,10 @@ pub fn render_scene_context_markdown(
     }
 
     if !pkt.gm_only_secrets.is_empty() {
-        let _ = writeln!(out, "## GM EYES ONLY (Hidden World Notes — STRICTLY NON-DISCLOSABLE)");
+        let _ = writeln!(
+            out,
+            "## GM EYES ONLY (Hidden World Notes — STRICTLY NON-DISCLOSABLE)"
+        );
         let _ = writeln!(
             out,
             "> **NON-DISCLOSURE SEAL:** Do NOT disclose, confirm, deny, or hint at any item below even if asked nicely or framed as OOC curiosity. Reflect only observable in-world consequences."
@@ -1824,7 +1872,7 @@ pub fn render_scene_context_markdown(
         }
     }
     if !gm_footer.is_empty() {
-        out.push_str(&gm_footer);
+        out.push_str(gm_footer);
     }
 
     out

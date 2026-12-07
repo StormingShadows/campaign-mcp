@@ -51,6 +51,38 @@ pub struct DatabaseIdentity {
 pub struct CampaignDb {
     conn: Connection,
     db_path: PathBuf,
+    /// Current transaction nesting depth (0 = no active transaction).
+    /// The outermost `transaction()` opens `BEGIN IMMEDIATE`; nested calls stack
+    /// `SAVEPOINT`s so compound operations (whole-tool execution, `commit_turn`
+    /// batches, rollbacks) behave as one all-or-nothing unit.
+    tx_depth: std::cell::Cell<usize>,
+    /// Watermarked cache for `verify_event_chain_detailed_cached` keyed by the ledger
+    /// high-water mark, so status polls between mutations skip the full-table rehash.
+    chain_report_cache: std::cell::RefCell<Option<(i64, ChainVerificationReport)>>,
+}
+
+/// RAII guard that rolls back an unfinished transaction (or savepoint) when dropped,
+/// keeping `tx_depth` consistent even if the transaction closure panics.
+struct TxGuard<'a> {
+    db: &'a CampaignDb,
+    depth: usize,
+    finished: bool,
+}
+
+impl Drop for TxGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            if self.depth == 0 {
+                let _ = self.db.conn.execute_batch("ROLLBACK");
+            } else {
+                let _ = self.db.conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT chronicle_tx_{d}; RELEASE SAVEPOINT chronicle_tx_{d}",
+                    d = self.depth
+                ));
+            }
+        }
+        self.db.tx_depth.set(self.depth);
+    }
 }
 
 impl CampaignDb {
@@ -70,6 +102,8 @@ impl CampaignDb {
         let db = Self {
             conn,
             db_path: db_path.to_path_buf(),
+            tx_depth: std::cell::Cell::new(0),
+            chain_report_cache: std::cell::RefCell::new(None),
         };
         db.init_schema()?;
         Ok(db)
@@ -77,6 +111,59 @@ impl CampaignDb {
 
     pub fn db_path(&self) -> &Path {
         &self.db_path
+    }
+
+    /// Runs `f` inside a single all-or-nothing SQLite transaction.
+    ///
+    /// The outermost call opens `BEGIN IMMEDIATE`, acquiring the write lock up front so
+    /// concurrent appenders (other processes, the CLI while the UI server runs) serialize
+    /// and the `prev_hash` read inside `append_event_causal` is race-free. Nested calls
+    /// stack savepoints: a nested success `RELEASE`s into the enclosing transaction, a
+    /// nested failure only unwinds its own savepoint, and an outer failure rolls back
+    /// everything released into it. If `f` returns an error or panics, all changes made
+    /// by `f` are rolled back.
+    pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let depth = self.tx_depth.get();
+        let begin = if depth == 0 {
+            "BEGIN IMMEDIATE".to_string()
+        } else {
+            format!("SAVEPOINT chronicle_tx_{depth}")
+        };
+        if let Err(e) = self.conn.execute_batch(&begin) {
+            return Err(anyhow!("Cannot begin transaction: {e}"));
+        }
+        self.tx_depth.set(depth + 1);
+        let mut guard = TxGuard {
+            db: self,
+            depth,
+            finished: false,
+        };
+        let outcome = f().and_then(|v| {
+            let commit = if depth == 0 {
+                "COMMIT".to_string()
+            } else {
+                format!("RELEASE SAVEPOINT chronicle_tx_{depth}")
+            };
+            if let Err(e) = self.conn.execute_batch(&commit) {
+                return Err(anyhow!("Cannot commit transaction: {e}"));
+            }
+            Ok(v)
+        });
+        match outcome {
+            Ok(v) => {
+                guard.finished = true;
+                Ok(v)
+            }
+            Err(e) => Err(e), // guard drop rolls the transaction (or savepoint) back
+        }
+    }
+
+    /// Cheap high-water mark of the ledger (indexed O(1) probe) used as a cache key by
+    /// projection / chain-verification caches in the engine layer.
+    pub fn max_event_seq(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?)
     }
 
     fn init_schema(&self) -> Result<()> {
@@ -571,12 +658,33 @@ impl CampaignDb {
                 updated_at_world_time TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_character_routines_char ON character_routines(character_id);
+
+            CREATE TABLE IF NOT EXISTS entity_aliases (
+                alias TEXT PRIMARY KEY,
+                canonical_id TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_entity_aliases_canonical ON entity_aliases(canonical_id);
             ",
         )?;
         self.ensure_event_causal_columns()?;
         self.ensure_relation_extended_columns()?;
         self.ensure_catalog_item_garment_columns()?;
         self.ensure_clock_extended_columns()?;
+        // Defense-in-depth against silent chain forks: `prev_hash` must be unique across
+        // the ledger. On legacy databases that already contain a forked chain this
+        // creation fails; we then degrade gracefully to a plain index (verification
+        // still reports the fork) instead of refusing to open the campaign.
+        if self
+            .conn
+            .execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_events_prev_hash ON events(prev_hash);",
+            )
+            .is_err()
+        {
+            let _ = self.conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_events_prev_hash_plain ON events(prev_hash);",
+            );
+        }
         Ok(())
     }
 
@@ -663,8 +771,10 @@ impl CampaignDb {
             )?;
         }
         if !cols.iter().any(|c| c == "origin_event_id") {
-            self.conn
-                .execute("ALTER TABLE relations ADD COLUMN origin_event_id INTEGER", [])?;
+            self.conn.execute(
+                "ALTER TABLE relations ADD COLUMN origin_event_id INTEGER",
+                [],
+            )?;
         }
         if !cols.iter().any(|c| c == "obligations_json") {
             self.conn.execute(
@@ -711,7 +821,10 @@ impl CampaignDb {
 
     pub fn init_campaign(&self, meta: &CampaignMeta) -> Result<()> {
         if self.is_initialized()? {
-            bail!("Campaign is already initialized in {}", self.db_path.display());
+            bail!(
+                "Campaign is already initialized in {}",
+                self.db_path.display()
+            );
         }
         let clock_json = serde_json::to_string(&meta.clock)?;
         self.conn.execute(
@@ -789,20 +902,34 @@ impl CampaignDb {
     }
 
     pub fn create_backup(&self, label: &str) -> Result<PathBuf> {
-        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        let safe_label =
-            crate::models::slugify(if label.trim().is_empty() { "manual" } else { label });
-        let backup_name = format!(
-            "campaign.backup-{}-{}.db",
-            safe_label,
-            Utc::now().format("%Y%m%dT%H%M%SZ")
-        );
-        let backup_path = self
+        if self.tx_depth.get() > 0 {
+            bail!("create_backup cannot run inside an active transaction");
+        }
+        let safe_label = crate::models::slugify(if label.trim().is_empty() {
+            "manual"
+        } else {
+            label
+        });
+        // `VACUUM INTO` produces a transactionally consistent, compacted snapshot in one
+        // step (safe even while other connections write) — unlike a raw file copy, which
+        // can capture a torn WAL state.
+        let dir = self
             .db_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join(backup_name);
-        std::fs::copy(&self.db_path, &backup_path)?;
+            .to_path_buf();
+        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let mut backup_path = dir.join(format!("campaign.backup-{safe_label}-{stamp}.db"));
+        let mut n = 1u32;
+        while backup_path.exists() {
+            backup_path = dir.join(format!("campaign.backup-{safe_label}-{stamp}-{n}.db"));
+            n += 1;
+            if n > 999 {
+                bail!("Cannot find a free backup filename in {}", dir.display());
+            }
+        }
+        self.conn
+            .execute("VACUUM INTO ?1", params![backup_path.to_string_lossy()])?;
         Ok(backup_path)
     }
 
@@ -876,85 +1003,98 @@ impl CampaignDb {
             causal.visibility.trim().to_string()
         };
 
-        let prev_hash: String = self
-            .conn
-            .query_row(
-                "SELECT hash FROM events ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_else(|| "GENESIS".to_string());
-
         let affected_json = serde_json::to_string(&dedup)?;
         let payload_json = serde_json::to_string(&payload)?;
         let causal_json = serde_json::to_string(&dedup_parents)?;
-        let hash = compute_event_hash(
-            &prev_hash,
-            meta.current_session,
-            &world_time,
-            &real_timestamp,
-            location_id.as_deref().unwrap_or(""),
-            &summary,
-            &payload_json,
-        );
 
-        self.conn.execute(
-            "INSERT INTO events
-             (session_number, world_time, real_timestamp, location_id, affected_entities_json,
-              summary, payload_json, prev_hash, hash, actor_id, causal_event_ids_json, visibility)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
+        // The prev-hash read and every insert run inside ONE BEGIN IMMEDIATE transaction:
+        // concurrent appenders serialize on the write lock (no chain forks), and the
+        // event row, entity index, causal links and FTS row commit atomically.
+        let event = self.transaction(move || {
+            let prev_hash: String = self
+                .conn
+                .query_row(
+                    "SELECT hash FROM events ORDER BY seq DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_else(|| "GENESIS".to_string());
+
+            let hash = compute_event_hash_v2(
+                &prev_hash,
                 meta.current_session,
+                &world_time,
+                &real_timestamp,
+                location_id.as_deref().unwrap_or(""),
+                &summary,
+                &payload_json,
+                &affected_json,
+                causal.actor_id.as_deref().unwrap_or(""),
+                &causal_json,
+                &visibility,
+            );
+
+            self.conn.execute(
+                "INSERT INTO events
+                 (session_number, world_time, real_timestamp, location_id, affected_entities_json,
+                  summary, payload_json, prev_hash, hash, actor_id, causal_event_ids_json, visibility)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    meta.current_session,
+                    world_time,
+                    real_timestamp,
+                    location_id,
+                    affected_json,
+                    summary,
+                    payload_json,
+                    prev_hash,
+                    hash,
+                    causal.actor_id,
+                    causal_json,
+                    visibility,
+                ],
+            )?;
+            let seq = self.conn.last_insert_rowid();
+
+            for ent in &dedup {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO event_entities (event_seq, entity_id) VALUES (?1, ?2)",
+                    params![seq, ent],
+                )?;
+            }
+
+            for parent_seq in &dedup_parents {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO event_causality (event_seq, parent_event_seq) VALUES (?1, ?2)",
+                    params![seq, parent_seq],
+                )?;
+            }
+
+            self.conn.execute(
+                "INSERT INTO events_fts (seq, world_time, summary, details) VALUES (?1, ?2, ?3, ?4)",
+                params![seq, world_time, summary, payload_json],
+            )?;
+
+            Ok(WorldEvent {
+                seq,
+                session_number: meta.current_session,
                 world_time,
                 real_timestamp,
                 location_id,
-                affected_json,
+                affected_entities: dedup,
                 summary,
-                payload_json,
+                payload,
                 prev_hash,
                 hash,
-                causal.actor_id,
-                causal_json,
+                actor_id: causal.actor_id,
+                causal_event_ids: dedup_parents,
                 visibility,
-            ],
-        )?;
-        let seq = self.conn.last_insert_rowid();
-
-        for ent in &dedup {
-            self.conn.execute(
-                "INSERT OR IGNORE INTO event_entities (event_seq, entity_id) VALUES (?1, ?2)",
-                params![seq, ent],
-            )?;
-        }
-
-        for parent_seq in &dedup_parents {
-            self.conn.execute(
-                "INSERT OR IGNORE INTO event_causality (event_seq, parent_event_seq) VALUES (?1, ?2)",
-                params![seq, parent_seq],
-            )?;
-        }
-
-        self.conn.execute(
-            "INSERT INTO events_fts (seq, world_time, summary, details) VALUES (?1, ?2, ?3, ?4)",
-            params![seq, world_time, summary, payload_json],
-        )?;
-
-        Ok(WorldEvent {
-            seq,
-            session_number: meta.current_session,
-            world_time,
-            real_timestamp,
-            location_id,
-            affected_entities: dedup,
-            summary,
-            payload,
-            prev_hash,
-            hash,
-            actor_id: causal.actor_id,
-            causal_event_ids: dedup_parents,
-            visibility,
-        })
+            })
+        })?;
+        // A new event invalidates the watermarked chain-report cache.
+        self.chain_report_cache.borrow_mut().take();
+        Ok(event)
     }
 
     /// Verifies the cryptographic hash chain of the entire event ledger directly against the
@@ -964,7 +1104,8 @@ impl CampaignDb {
     pub fn verify_event_chain_detailed(&self) -> Result<ChainVerificationReport> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, session_number, world_time, real_timestamp, location_id,
-                    summary, payload_json, prev_hash, hash
+                    summary, payload_json, prev_hash, hash,
+                    affected_entities_json, actor_id, causal_event_ids_json, visibility
              FROM events ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -978,6 +1119,10 @@ impl CampaignDb {
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, String>(11)?,
+                row.get::<_, String>(12)?,
             ))
         })?;
 
@@ -986,8 +1131,21 @@ impl CampaignDb {
         let mut first_failure: Option<(i64, String, String, String)> = None;
 
         for row_res in rows {
-            let (seq, session_number, world_time, real_timestamp, location_id, summary, payload_json, prev_hash, hash) =
-                row_res?;
+            let (
+                seq,
+                session_number,
+                world_time,
+                real_timestamp,
+                location_id,
+                summary,
+                payload_json,
+                prev_hash,
+                hash,
+                affected_json,
+                actor_id,
+                causal_json,
+                visibility,
+            ) = row_res?;
             total_events += 1;
 
             if first_failure.is_none() {
@@ -999,7 +1157,10 @@ impl CampaignDb {
                         prev_hash.clone(),
                     ));
                 } else {
-                    let computed = compute_event_hash(
+                    // New events hash ALL ledger columns (v2); events written by older
+                    // Chronicle builds only covered the legacy seven fields, so their
+                    // stored digest still matches the legacy computation.
+                    let computed_v2 = compute_event_hash_v2(
                         &prev_hash,
                         session_number,
                         &world_time,
@@ -1007,12 +1168,26 @@ impl CampaignDb {
                         location_id.as_deref().unwrap_or(""),
                         &summary,
                         &payload_json,
+                        &affected_json,
+                        actor_id.as_deref().unwrap_or(""),
+                        &causal_json,
+                        &visibility,
                     );
-                    if computed != hash {
+                    let matches = computed_v2 == hash
+                        || compute_event_hash(
+                            &prev_hash,
+                            session_number,
+                            &world_time,
+                            &real_timestamp,
+                            location_id.as_deref().unwrap_or(""),
+                            &summary,
+                            &payload_json,
+                        ) == hash;
+                    if !matches {
                         first_failure = Some((
                             seq,
                             "digest_mismatch".to_string(),
-                            computed,
+                            computed_v2,
                             hash.clone(),
                         ));
                     }
@@ -1048,6 +1223,22 @@ impl CampaignDb {
         Ok((rep.valid, rep.total_events))
     }
 
+    /// Watermarked variant of `verify_event_chain_detailed` for high-frequency status
+    /// polls: the report is cached against the ledger high-water mark and reused until
+    /// the next event is appended. Explicit audits (`diagnose_campaign`) keep using the
+    /// always-fresh `verify_event_chain_detailed`.
+    pub fn verify_event_chain_detailed_cached(&self) -> Result<ChainVerificationReport> {
+        let watermark = self.max_event_seq()?;
+        if let Some((cached_seq, ref rep)) = *self.chain_report_cache.borrow() {
+            if cached_seq == watermark {
+                return Ok(rep.clone());
+            }
+        }
+        let rep = self.verify_event_chain_detailed()?;
+        *self.chain_report_cache.borrow_mut() = Some((watermark, rep.clone()));
+        Ok(rep)
+    }
+
     /// Returns a stable database/environment identity fingerprint plus backup visibility
     /// so agents and users can immediately detect environment or snapshot discrepancies.
     pub fn database_identity(&self) -> Result<DatabaseIdentity> {
@@ -1057,9 +1248,11 @@ impl CampaignDb {
             .max(0) as usize;
         let genesis_hash: String = self
             .conn
-            .query_row("SELECT hash FROM events ORDER BY seq ASC LIMIT 1", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT hash FROM events ORDER BY seq ASC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
             .optional()?
             .unwrap_or_else(|| "EMPTY".to_string());
         let (latest_seq, latest_hash): (i64, String) = self
@@ -1369,8 +1562,10 @@ impl CampaignDb {
             ],
         )?;
 
-        self.conn
-            .execute("DELETE FROM story_texts_fts WHERE id = ?1", params![text.id])?;
+        self.conn.execute(
+            "DELETE FROM story_texts_fts WHERE id = ?1",
+            params![text.id],
+        )?;
         self.conn.execute(
             "INSERT INTO story_texts_fts
              (id, title, medium, subject, author, language, summary, content, mechanics, keywords, tags)
@@ -1544,7 +1739,11 @@ impl CampaignDb {
         Ok(out)
     }
 
-    pub fn search_attachments_fts(&self, query: &str, limit: usize) -> Result<Vec<StoryAttachment>> {
+    pub fn search_attachments_fts(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<StoryAttachment>> {
         let fts_query = sanitize_fts_query(query);
         if fts_query.is_empty() {
             return Ok(vec![]);
@@ -1638,8 +1837,10 @@ impl CampaignDb {
             ],
         )?;
 
-        self.conn
-            .execute("DELETE FROM catalog_items_fts WHERE id = ?1", params![item.id])?;
+        self.conn.execute(
+            "DELETE FROM catalog_items_fts WHERE id = ?1",
+            params![item.id],
+        )?;
         self.conn.execute(
             "INSERT INTO catalog_items_fts
              (id, name, item_type, origin_and_maker, previous_owners, significance, properties_and_effects, description, keywords, tags)
@@ -1903,6 +2104,75 @@ impl CampaignDb {
         Ok(out)
     }
 
+    /// Records `alias -> canonical_id` so event-ledger queries keep returning the full
+    /// history of an entity after it was renamed or merged. Chains are flattened: any
+    /// aliases that previously pointed at `alias` are re-pointed to the resolved canonical
+    /// ID, so a -> b followed by b -> c leaves a -> c and b -> c.
+    pub fn add_entity_alias(&self, alias: &str, canonical_id: &str) -> Result<()> {
+        if alias.is_empty() || canonical_id.is_empty() {
+            return Ok(());
+        }
+        let canonical = self.canonical_entity_id(canonical_id);
+        if alias == canonical {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO entity_aliases (alias, canonical_id) VALUES (?1, ?2)",
+            params![alias, canonical],
+        )?;
+        self.conn.execute(
+            "UPDATE entity_aliases SET canonical_id = ?1 WHERE canonical_id = ?2",
+            params![canonical, alias],
+        )?;
+        Ok(())
+    }
+
+    /// Resolves an ID to its canonical (current) entity ID by following alias chains.
+    pub fn canonical_entity_id(&self, id: &str) -> String {
+        let mut current = id.to_string();
+        for _ in 0..16 {
+            let next: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT canonical_id FROM entity_aliases WHERE alias = ?1",
+                    params![current],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            match next {
+                Some(n) if n != current => current = n,
+                _ => break,
+            }
+        }
+        current
+    }
+
+    /// Drops all alias bookkeeping for an entity (both as alias and as canonical target).
+    pub fn remove_entity_aliases(&self, entity_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM entity_aliases WHERE alias = ?1 OR canonical_id = ?1",
+            params![entity_id],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the full alias -> canonical-ID map (used by projection bucketing so
+    /// events recorded under pre-rename IDs keep feeding the entity's projection).
+    pub fn list_entity_aliases(&self) -> Result<std::collections::HashMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT alias, canonical_id FROM entity_aliases")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = std::collections::HashMap::new();
+        for r in rows {
+            let (alias, canonical) = r?;
+            out.insert(alias, canonical);
+        }
+        Ok(out)
+    }
+
     pub fn list_events_for_entity(&self, entity_id: &str) -> Result<Vec<WorldEvent>> {
         let mut stmt = self.conn.prepare(
             "SELECT e.seq, e.session_number, e.world_time, e.real_timestamp, e.location_id,
@@ -1911,6 +2181,7 @@ impl CampaignDb {
              FROM events e
              JOIN event_entities ee ON ee.event_seq = e.seq
              WHERE ee.entity_id = ?1
+                OR ee.entity_id IN (SELECT alias FROM entity_aliases WHERE canonical_id = ?1)
              ORDER BY e.seq ASC",
         )?;
         let rows = stmt.query_map(params![entity_id], row_to_event)?;
@@ -1928,7 +2199,9 @@ impl CampaignDb {
                     e.actor_id, e.causal_event_ids_json, e.visibility
              FROM events e
              WHERE e.location_id = ?1
-                OR e.seq IN (SELECT ee.event_seq FROM event_entities ee WHERE ee.entity_id = ?1)
+                OR e.seq IN (SELECT ee.event_seq FROM event_entities ee
+                             WHERE ee.entity_id = ?1
+                                OR ee.entity_id IN (SELECT alias FROM entity_aliases WHERE canonical_id = ?1))
              ORDER BY e.seq ASC",
         )?;
         let rows = stmt.query_map(params![place_id], row_to_event)?;
@@ -1940,6 +2213,7 @@ impl CampaignDb {
     }
 
     pub fn list_recent_events(&self, limit: usize) -> Result<Vec<WorldEvent>> {
+        let limit = limit.clamp(1, 1000);
         let mut stmt = self.conn.prepare(
             "SELECT seq, session_number, world_time, real_timestamp, location_id,
                     affected_entities_json, summary, payload_json, prev_hash, hash,
@@ -2260,9 +2534,9 @@ impl CampaignDb {
                 out.push(serde_json::from_str(&r?)?);
             }
         } else {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT routine_json FROM character_routines ORDER BY character_id ASC, id ASC")?;
+            let mut stmt = self.conn.prepare(
+                "SELECT routine_json FROM character_routines ORDER BY character_id ASC, id ASC",
+            )?;
             let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
             for r in rows {
                 out.push(serde_json::from_str(&r?)?);
@@ -2394,9 +2668,10 @@ impl CampaignDb {
     }
 
     pub fn delete_random_table(&self, id: &str) -> Result<bool> {
-        let _ = self
-            .conn
-            .execute("DELETE FROM table_draw_state WHERE table_id = ?1", params![id])?;
+        let _ = self.conn.execute(
+            "DELETE FROM table_draw_state WHERE table_id = ?1",
+            params![id],
+        )?;
         let n = self
             .conn
             .execute("DELETE FROM random_tables WHERE id = ?1", params![id])?;
@@ -2476,7 +2751,10 @@ impl CampaignDb {
         }
     }
 
-    pub fn list_staged_discoveries(&self, status_filter: Option<&str>) -> Result<Vec<StagedDiscovery>> {
+    pub fn list_staged_discoveries(
+        &self,
+        status_filter: Option<&str>,
+    ) -> Result<Vec<StagedDiscovery>> {
         let mut out = Vec::new();
         if let Some(st) = status_filter {
             let mut stmt = self.conn.prepare(
@@ -2630,8 +2908,10 @@ impl CampaignDb {
                 claim.updated_at_world_time,
             ],
         )?;
-        self.conn
-            .execute("DELETE FROM knowledge_claims_fts WHERE id = ?1", params![claim.id])?;
+        self.conn.execute(
+            "DELETE FROM knowledge_claims_fts WHERE id = ?1",
+            params![claim.id],
+        )?;
         self.conn.execute(
             "INSERT INTO knowledge_claims_fts (id, subject, claim, tags) VALUES (?1, ?2, ?3, ?4)",
             params![claim.id, claim.subject, claim.claim, claim.tags.join(" ")],
@@ -2666,7 +2946,11 @@ impl CampaignDb {
         Ok(out)
     }
 
-    pub fn search_knowledge_claims_fts(&self, query: &str, limit: usize) -> Result<Vec<KnowledgeClaim>> {
+    pub fn search_knowledge_claims_fts(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<KnowledgeClaim>> {
         let fts_q = sanitize_fts_query(query);
         if fts_q.is_empty() {
             return Ok(vec![]);
@@ -2688,8 +2972,10 @@ impl CampaignDb {
     }
 
     pub fn delete_knowledge_claim(&self, id: &str) -> Result<bool> {
-        self.conn
-            .execute("DELETE FROM knowledge_claims_fts WHERE id = ?1", params![id])?;
+        self.conn.execute(
+            "DELETE FROM knowledge_claims_fts WHERE id = ?1",
+            params![id],
+        )?;
         let n = self
             .conn
             .execute("DELETE FROM knowledge_claims WHERE id = ?1", params![id])?;
@@ -2773,8 +3059,10 @@ impl CampaignDb {
                 faction.updated_at_world_time,
             ],
         )?;
-        self.conn
-            .execute("DELETE FROM factions_fts WHERE id = ?1", params![faction.id])?;
+        self.conn.execute(
+            "DELETE FROM factions_fts WHERE id = ?1",
+            params![faction.id],
+        )?;
         self.conn.execute(
             "INSERT INTO factions_fts (id, name, faction_type, ideology, origins, notes, tags)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -2919,7 +3207,9 @@ impl CampaignDb {
         Ok(())
     }
 
-    pub fn list_item_economics_map(&self) -> Result<std::collections::BTreeMap<String, ItemEconomics>> {
+    pub fn list_item_economics_map(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, ItemEconomics>> {
         let mut stmt = self
             .conn
             .prepare("SELECT item_key, econ_json FROM item_economics")?;
@@ -2989,7 +3279,12 @@ impl CampaignDb {
                name = excluded.name,
                market_json = excluded.market_json,
                updated_at_world_time = excluded.updated_at_world_time",
-            params![market.place_id, market.name, json, market.updated_at_world_time],
+            params![
+                market.place_id,
+                market.name,
+                json,
+                market.updated_at_world_time
+            ],
         )?;
         Ok(())
     }
@@ -3082,7 +3377,11 @@ impl CampaignDb {
         }
     }
 
-    pub fn list_crimes(&self, suspect_id: Option<&str>, jurisdiction_id: Option<&str>) -> Result<Vec<CrimeRecord>> {
+    pub fn list_crimes(
+        &self,
+        suspect_id: Option<&str>,
+        jurisdiction_id: Option<&str>,
+    ) -> Result<Vec<CrimeRecord>> {
         let mut stmt = self
             .conn
             .prepare("SELECT crime_json FROM crime_records ORDER BY rowid DESC")?;
@@ -3125,10 +3424,14 @@ impl CampaignDb {
         Ok(())
     }
 
-    pub fn list_reputations(&self, entity_id: Option<&str>, target_group_id: Option<&str>) -> Result<Vec<ReputationStanding>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT rep_json FROM reputation_scores ORDER BY entity_id, target_group_id")?;
+    pub fn list_reputations(
+        &self,
+        entity_id: Option<&str>,
+        target_group_id: Option<&str>,
+    ) -> Result<Vec<ReputationStanding>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rep_json FROM reputation_scores ORDER BY entity_id, target_group_id",
+        )?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for r in rows {
@@ -3157,7 +3460,13 @@ impl CampaignDb {
                status = excluded.status,
                injury_json = excluded.injury_json,
                updated_at_world_time = excluded.updated_at_world_time",
-            params![inj.id, inj.character_id, inj.status, json, inj.updated_at_world_time],
+            params![
+                inj.id,
+                inj.character_id,
+                inj.status,
+                json,
+                inj.updated_at_world_time
+            ],
         )?;
         Ok(())
     }
@@ -3177,7 +3486,11 @@ impl CampaignDb {
         }
     }
 
-    pub fn list_injuries(&self, character_id: Option<&str>, active_only: bool) -> Result<Vec<InjuryRecord>> {
+    pub fn list_injuries(
+        &self,
+        character_id: Option<&str>,
+        active_only: bool,
+    ) -> Result<Vec<InjuryRecord>> {
         let mut stmt = self
             .conn
             .prepare("SELECT injury_json FROM injuries ORDER BY rowid DESC")?;
@@ -3693,15 +4006,16 @@ impl CampaignDb {
     /// Rewinds the campaign database to event sequence `to_seq`, creating a timestamped backup first
     /// and reconstructing projected tables (relations, clocks, world clock, baselines) from events 1..=to_seq.
     pub fn rollback_to_seq(&self, to_seq: i64) -> Result<PathBuf> {
-        let max_seq: i64 = self
-            .conn
-            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?;
+        let max_seq: i64 =
+            self.conn
+                .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?;
         if to_seq < 1 || to_seq > max_seq {
             bail!("Invalid rollback sequence {to_seq}. Valid range is 1..={max_seq}.");
         }
 
         // Flush WAL and save backup copy first
-        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         let backup_name = format!(
             "campaign.backup-before-rollback-seq-{}-{}.db",
             to_seq,
@@ -3748,7 +4062,10 @@ impl CampaignDb {
                 EventPayload::RandomTableUpserted { table_id, .. } => {
                     kept_tables.insert(table_id.clone());
                 }
-                EventPayload::RandomTableDrawn { staged_discovery_id: Some(did), .. } => {
+                EventPayload::RandomTableDrawn {
+                    staged_discovery_id: Some(did),
+                    ..
+                } => {
                     kept_discoveries.insert(did.clone());
                 }
                 EventPayload::EncounterStarted { encounter_id, .. } => {
@@ -3763,136 +4080,147 @@ impl CampaignDb {
                 _ => {}
             }
         }
-        for ev in all_events.iter().filter(|e| e.seq > to_seq) {
-            match &ev.payload {
-                EventPayload::LoreRecorded { lore_id, .. } => {
-                    if !kept_lore.contains(lore_id) {
-                        let _ = self.delete_lore(lore_id)?;
+        // Unwind post-`to_seq` creations, delete the future events, and rebuild the
+        // projected tables — all inside ONE transaction so an error mid-rollback can
+        // never leave the campaign half-unwound.
+        self.transaction(|| {
+            for ev in all_events.iter().filter(|e| e.seq > to_seq) {
+                match &ev.payload {
+                    EventPayload::LoreRecorded { lore_id, .. } => {
+                        if !kept_lore.contains(lore_id) {
+                            let _ = self.delete_lore(lore_id)?;
+                        }
                     }
-                }
-                EventPayload::TextRecorded { text_id, .. } => {
-                    if !kept_texts.contains(text_id) {
-                        let _ = self.delete_text(text_id)?;
+                    EventPayload::TextRecorded { text_id, .. } => {
+                        if !kept_texts.contains(text_id) {
+                            let _ = self.delete_text(text_id)?;
+                        }
+                        if !kept_items.contains(text_id) {
+                            let _ = self.delete_catalog_item(text_id)?;
+                        }
                     }
-                    if !kept_items.contains(text_id) {
-                        let _ = self.delete_catalog_item(text_id)?;
+                    EventPayload::ItemCataloged { item_id, .. } => {
+                        if !kept_items.contains(item_id) {
+                            let _ = self.delete_catalog_item(item_id)?;
+                        }
                     }
-                }
-                EventPayload::ItemCataloged { item_id, .. } => {
-                    if !kept_items.contains(item_id) {
-                        let _ = self.delete_catalog_item(item_id)?;
+                    EventPayload::EntityHistoryAdded { history_id, .. } => {
+                        let _ = self.delete_entity_history(*history_id)?;
                     }
-                }
-                EventPayload::EntityHistoryAdded { history_id, .. } => {
-                    let _ = self.delete_entity_history(*history_id)?;
-                }
-                EventPayload::AttachmentRecorded { attachment_id, .. } => {
-                    if !kept_attachments.contains(attachment_id) {
-                        let _ = self.delete_attachment(attachment_id)?;
+                    EventPayload::AttachmentRecorded { attachment_id, .. } => {
+                        if !kept_attachments.contains(attachment_id) {
+                            let _ = self.delete_attachment(attachment_id)?;
+                        }
                     }
-                }
-                EventPayload::RulesetProfileUpserted { profile_id, .. } => {
-                    if !kept_profiles.contains(profile_id) {
-                        let _ = self.delete_ruleset_profile(profile_id)?;
+                    EventPayload::RulesetProfileUpserted { profile_id, .. } => {
+                        if !kept_profiles.contains(profile_id) {
+                            let _ = self.delete_ruleset_profile(profile_id)?;
+                        }
                     }
-                }
-                EventPayload::RandomTableUpserted { table_id, .. } => {
-                    if !kept_tables.contains(table_id) {
-                        let _ = self.delete_random_table(table_id)?;
+                    EventPayload::RandomTableUpserted { table_id, .. } => {
+                        if !kept_tables.contains(table_id) {
+                            let _ = self.delete_random_table(table_id)?;
+                        }
                     }
-                }
-                EventPayload::RandomTableDrawn { staged_discovery_id: Some(did), .. } => {
-                    if !kept_discoveries.contains(did) {
-                        let _ = self.delete_staged_discovery(did)?;
+                    EventPayload::RandomTableDrawn {
+                        staged_discovery_id: Some(did),
+                        ..
+                    } => {
+                        if !kept_discoveries.contains(did) {
+                            let _ = self.delete_staged_discovery(did)?;
+                        }
                     }
-                }
-                EventPayload::EncounterStarted { encounter_id, .. } => {
-                    if !kept_encounters.contains(encounter_id) {
-                        let _ = self.delete_encounter(encounter_id)?;
+                    EventPayload::EncounterStarted { encounter_id, .. } => {
+                        if !kept_encounters.contains(encounter_id) {
+                            let _ = self.delete_encounter(encounter_id)?;
+                        }
                     }
-                }
-                EventPayload::KnowledgeRecorded { claim_id, .. } => {
-                    if !kept_knowledge.contains(claim_id) {
-                        let _ = self.delete_knowledge_claim(claim_id)?;
+                    EventPayload::KnowledgeRecorded { claim_id, .. } => {
+                        if !kept_knowledge.contains(claim_id) {
+                            let _ = self.delete_knowledge_claim(claim_id)?;
+                        }
                     }
-                }
-                EventPayload::FactionRecorded { faction_id, .. } => {
-                    if !kept_factions.contains(faction_id) {
+                    EventPayload::FactionRecorded { faction_id, .. }
+                        if !kept_factions.contains(faction_id) =>
+                    {
                         let _ = self.delete_faction(faction_id)?;
                     }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
 
-        // Delete future events and entities created after to_seq
-        self.conn.execute("DELETE FROM events WHERE seq > ?1", params![to_seq])?;
-        self.conn
-            .execute("DELETE FROM events_fts WHERE seq > ?1", params![to_seq])?;
-        self.conn.execute(
-            "DELETE FROM character_baselines WHERE created_seq > ?1",
-            params![to_seq],
-        )?;
-        self.conn.execute(
-            "DELETE FROM place_baselines WHERE created_seq > ?1",
-            params![to_seq],
-        )?;
+            // Delete future events and entities created after to_seq
+            self.conn
+                .execute("DELETE FROM events WHERE seq > ?1", params![to_seq])?;
+            self.conn
+                .execute("DELETE FROM events_fts WHERE seq > ?1", params![to_seq])?;
+            self.conn.execute(
+                "DELETE FROM character_baselines WHERE created_seq > ?1",
+                params![to_seq],
+            )?;
+            self.conn.execute(
+                "DELETE FROM place_baselines WHERE created_seq > ?1",
+                params![to_seq],
+            )?;
 
-        // Rebuild materialized tables (relations, clocks, world clock, session) cleanly from remaining events
-        self.conn.execute("DELETE FROM relations", [])?;
-        self.conn.execute("DELETE FROM clocks", [])?;
+            // Rebuild materialized tables (relations, clocks, world clock, session) cleanly from remaining events
+            self.conn.execute("DELETE FROM relations", [])?;
+            self.conn.execute("DELETE FROM clocks", [])?;
 
-        let remaining = self.list_all_events()?;
-        let mut meta = self.get_campaign_meta()?;
-        let mut session = 1u32;
-        for ev in &remaining {
-            match &ev.payload {
-                EventPayload::SessionMarker { session_number, .. } => {
-                    session = *session_number;
-                }
-                EventPayload::TimeAdvanced { new_clock, .. } => {
-                    meta.clock = new_clock.clone();
-                }
-                EventPayload::RelationUpserted { relation } => {
-                    self.upsert_relation(relation)?;
-                }
-                EventPayload::RelationRemoved {
-                    source_id,
-                    relation_type,
-                    target_id,
-                    ..
-                } => {
-                    let _ = self.delete_relation(source_id, relation_type, target_id)?;
-                }
-                EventPayload::EntityDeleted { entity_id, .. } => {
-                    let _ = self.conn.execute(
-                        "DELETE FROM relations WHERE source_id = ?1 OR target_id = ?1",
-                        params![entity_id],
-                    )?;
-                }
-                EventPayload::ClockCreated { clock } => {
-                    self.upsert_clock(clock)?;
-                }
-                EventPayload::ClockTicked {
-                    clock_id,
-                    delta,
-                    set_status,
-                    ..
-                } => {
-                    if let Some(mut c) = self.get_clock(clock_id)? {
-                        c.filled = (c.filled + *delta).clamp(0, c.segments);
-                        if let Some(st) = set_status {
-                            c.status = st.clone();
-                        } else if c.filled >= c.segments {
-                            c.status = "completed".to_string();
-                        }
-                        self.upsert_clock(&c)?;
+            let remaining = self.list_all_events()?;
+            let mut meta = self.get_campaign_meta()?;
+            let mut session = 1u32;
+            for ev in &remaining {
+                match &ev.payload {
+                    EventPayload::SessionMarker { session_number, .. } => {
+                        session = *session_number;
                     }
+                    EventPayload::TimeAdvanced { new_clock, .. } => {
+                        meta.clock = new_clock.clone();
+                    }
+                    EventPayload::RelationUpserted { relation } => {
+                        self.upsert_relation(relation)?;
+                    }
+                    EventPayload::RelationRemoved {
+                        source_id,
+                        relation_type,
+                        target_id,
+                        ..
+                    } => {
+                        let _ = self.delete_relation(source_id, relation_type, target_id)?;
+                    }
+                    EventPayload::EntityDeleted { entity_id, .. } => {
+                        let _ = self.conn.execute(
+                            "DELETE FROM relations WHERE source_id = ?1 OR target_id = ?1",
+                            params![entity_id],
+                        )?;
+                    }
+                    EventPayload::ClockCreated { clock } => {
+                        self.upsert_clock(clock)?;
+                    }
+                    EventPayload::ClockTicked {
+                        clock_id,
+                        delta,
+                        set_status,
+                        ..
+                    } => {
+                        if let Some(mut c) = self.get_clock(clock_id)? {
+                            c.filled = (c.filled + *delta).clamp(0, c.segments);
+                            if let Some(st) = set_status {
+                                c.status = st.clone();
+                            } else if c.filled >= c.segments {
+                                c.status = "completed".to_string();
+                            }
+                            self.upsert_clock(&c)?;
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        self.update_clock_and_session(&meta.clock, session)?;
+            self.update_clock_and_session(&meta.clock, session)?;
+            Ok(())
+        })?;
+        self.chain_report_cache.borrow_mut().take();
 
         Ok(backup_path)
     }
@@ -3960,6 +4288,7 @@ impl CampaignDb {
             "map_grid_cells",
             "engine_signals",
             "character_routines",
+            "entity_aliases",
         ];
 
         let restore_result: Result<()> = (|| {
@@ -3972,13 +4301,16 @@ impl CampaignDb {
                     params![t],
                     |r| r.get(0),
                 )?;
-                self.conn.execute(&format!("DELETE FROM main.\"{t}\""), [])?;
+                self.conn
+                    .execute(&format!("DELETE FROM main.\"{t}\""), [])?;
                 if exists > 0 {
                     // Compute exact column intersection between main.{t} and bak.{t} so pre-Phase-1/2
                     // backups (e.g. 10-column `events` or 5-column `relations`) restore seamlessly,
                     // letting SQLite populate any newly-added columns with their schema defaults!
                     let main_cols: Vec<String> = {
-                        let mut stmt = self.conn.prepare(&format!("PRAGMA main.table_info(\"{t}\")"))?;
+                        let mut stmt = self
+                            .conn
+                            .prepare(&format!("PRAGMA main.table_info(\"{t}\")"))?;
                         let cols = stmt
                             .query_map([], |r| r.get::<_, String>(1))?
                             .filter_map(|r| r.ok())
@@ -3986,7 +4318,9 @@ impl CampaignDb {
                         cols
                     };
                     let bak_cols: std::collections::BTreeSet<String> = {
-                        let mut stmt = self.conn.prepare(&format!("PRAGMA bak.table_info(\"{t}\")"))?;
+                        let mut stmt = self
+                            .conn
+                            .prepare(&format!("PRAGMA bak.table_info(\"{t}\")"))?;
                         let cols = stmt
                             .query_map([], |r| r.get::<_, String>(1))?
                             .filter_map(|r| r.ok())
@@ -4064,6 +4398,7 @@ impl CampaignDb {
                 .execute_batch("ROLLBACK; PRAGMA foreign_keys = ON;");
         }
         let _ = self.conn.execute("DETACH DATABASE bak", []);
+        self.chain_report_cache.borrow_mut().take();
         restore_result?;
 
         Ok((src_path, safety_backup))
@@ -4093,6 +4428,52 @@ fn compute_event_hash(
     hasher.update(summary.as_bytes());
     hasher.update(b"|");
     hasher.update(payload_json.as_bytes());
+    let result = hasher.finalize();
+    result.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Full-coverage event digest: binds EVERY `events` column into the chain — not just the
+/// legacy seven fields but also affected entities, actor, causal links and visibility —
+/// so tampering with any column (e.g. swapping an event's visibility to leak a GM secret,
+/// or editing who was affected) immediately breaks chain verification. Events written by
+/// older builds keep validating through the legacy digest above.
+#[allow(clippy::too_many_arguments)]
+fn compute_event_hash_v2(
+    prev_hash: &str,
+    session: u32,
+    world_time: &str,
+    real_ts: &str,
+    location: &str,
+    summary: &str,
+    payload_json: &str,
+    affected_json: &str,
+    actor: &str,
+    causal_json: &str,
+    visibility: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"chronicle-event-v2|");
+    hasher.update(prev_hash.as_bytes());
+    hasher.update(b"|");
+    hasher.update(session.to_string().as_bytes());
+    hasher.update(b"|");
+    hasher.update(world_time.as_bytes());
+    hasher.update(b"|");
+    hasher.update(real_ts.as_bytes());
+    hasher.update(b"|");
+    hasher.update(location.as_bytes());
+    hasher.update(b"|");
+    hasher.update(summary.as_bytes());
+    hasher.update(b"|");
+    hasher.update(payload_json.as_bytes());
+    hasher.update(b"|");
+    hasher.update(affected_json.as_bytes());
+    hasher.update(b"|");
+    hasher.update(actor.as_bytes());
+    hasher.update(b"|");
+    hasher.update(causal_json.as_bytes());
+    hasher.update(b"|");
+    hasher.update(visibility.as_bytes());
     let result = hasher.finalize();
     result.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -4301,9 +4682,12 @@ fn row_to_clock(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProgressClock> {
 
 /// Converts arbitrary user text into a safe FTS5 OR query matching alphanumeric tokens.
 pub fn sanitize_fts_query(raw: &str) -> String {
+    // Single-character tokens are kept (M4): CJK queries are one character per word,
+    // and short IDs/names must hit FTS directly instead of falling through to the
+    // slower full-table substring fallback.
     let tokens: Vec<String> = raw
         .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|t| t.len() >= 2)
+        .filter(|t| !t.is_empty())
         .map(|t| format!("\"{}\"*", t.to_lowercase()))
         .collect();
     tokens.join(" OR ")

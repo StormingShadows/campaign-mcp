@@ -143,7 +143,9 @@ pub fn evaluate_live_signals(
                 return true;
             }
         }
-        entity_ids.iter().any(|e| focus.contains(e) || pc_ids.contains(e))
+        entity_ids
+            .iter()
+            .any(|e| focus.contains(e) || pc_ids.contains(e))
     };
 
     for sig in all_stored {
@@ -178,7 +180,11 @@ pub fn evaluate_live_signals(
         if suppressed_dedup.contains(&norm.dedup_key) {
             return;
         }
-        if !matches_focus(&norm.entity_ids, norm.location_id.as_deref(), &norm.severity) {
+        if !matches_focus(
+            &norm.entity_ids,
+            norm.location_id.as_deref(),
+            &norm.severity,
+        ) {
             return;
         }
         by_dedup.entry(norm.dedup_key.clone()).or_insert(norm);
@@ -189,7 +195,7 @@ pub fn evaluate_live_signals(
     // 1. Character-level live checks (PCs + scene-focused characters)
     for (cid, cp) in all_chars {
         let is_pc = pc_ids.contains(cid);
-        let in_focus = is_pc || focus_entities.map_or(true, |f| f.contains(cid));
+        let in_focus = is_pc || focus_entities.is_none_or(|f| f.contains(cid));
         if !in_focus {
             continue;
         }
@@ -230,11 +236,17 @@ pub fn evaluate_live_signals(
                     if pct >= 75 {
                         push_derived(EngineSignal {
                             id: String::new(),
-                            dedup_key: format!("prog_near:{cid}:{}:{}:{}", tr.track_id, tr.major_stage_index, tr.sub_stage),
+                            dedup_key: format!(
+                                "prog_near:{cid}:{}:{}:{}",
+                                tr.track_id, tr.major_stage_index, tr.sub_stage
+                            ),
                             code: "PROGRESSION_NEARING_THRESHOLD".to_string(),
                             severity: "info".to_string(),
                             category: "progression".to_string(),
-                            title: format!("{} — '{}' Nearing Next Stage ({pct}%)", cp.baseline.name, tr.name),
+                            title: format!(
+                                "{} — '{}' Nearing Next Stage ({pct}%)",
+                                cp.baseline.name, tr.name
+                            ),
                             summary: format!(
                                 "{} is at {} with {}/{} XP ({} XP remaining to next layer/stage).",
                                 cp.baseline.name,
@@ -286,7 +298,10 @@ pub fn evaluate_live_signals(
                     created_at_world_time: world_time.to_string(),
                     updated_at_world_time: world_time.to_string(),
                 });
-            } else if matches!(fit.discomfort_tier.as_str(), "binding_chafing" | "awkward_drape") {
+            } else if matches!(
+                fit.discomfort_tier.as_str(),
+                "binding_chafing" | "awkward_drape"
+            ) {
                 let is_binding = fit.discomfort_tier == "binding_chafing";
                 push_derived(EngineSignal {
                     id: String::new(),
@@ -297,12 +312,21 @@ pub fn evaluate_live_signals(
                     title: if is_binding {
                         format!("{} — Tight / Binding Equipped Apparel", cp.baseline.name)
                     } else {
-                        format!("{} — Ill-Fitting / Odd-Tapered Equipped Apparel", cp.baseline.name)
+                        format!(
+                            "{} — Ill-Fitting / Odd-Tapered Equipped Apparel",
+                            cp.baseline.name
+                        )
                     },
-                    summary: format!("{}'s worn clothing fits poorly: {}", cp.baseline.name, fit.brief),
+                    summary: format!(
+                        "{}'s worn clothing fits poorly: {}",
+                        cp.baseline.name, fit.brief
+                    ),
                     entity_ids: vec![cid.clone()],
                     location_id: cp.current.current_location.clone(),
-                    suggested_actions: vec!["Tailor garment measurements or switch to better-proportioned attire.".to_string()],
+                    suggested_actions: vec![
+                        "Tailor garment measurements or switch to better-proportioned attire."
+                            .to_string(),
+                    ],
                     visibility: "public".to_string(),
                     status: "active".to_string(),
                     source_event_seq: None,
@@ -341,7 +365,9 @@ pub fn evaluate_live_signals(
         if let Ok(injuries) = db.list_injuries(Some(cid), false) {
             for inj in injuries {
                 let sev_l = inj.severity.to_ascii_lowercase();
-                if sev_l == "critical" || (!inj.treated && matches!(sev_l.as_str(), "moderate" | "severe")) {
+                if sev_l == "critical"
+                    || (!inj.treated && matches!(sev_l.as_str(), "moderate" | "severe"))
+                {
                     let sig_sev = if sev_l == "critical" || sev_l == "severe" {
                         "critical"
                     } else {
@@ -428,7 +454,10 @@ pub fn evaluate_live_signals(
     // 2. Clocks (filled active clocks or 1 segment away from completion)
     if let Ok(clocks) = db.list_clocks() {
         for cl in clocks {
-            if !cl.status.eq_ignore_ascii_case("active") && !(cl.status.eq_ignore_ascii_case("completed") && !cl.consequence_on_fill.is_empty()) {
+            let is_active = cl.status.eq_ignore_ascii_case("active");
+            let is_completed_with_consequence =
+                cl.status.eq_ignore_ascii_case("completed") && !cl.consequence_on_fill.is_empty();
+            if !is_active && !is_completed_with_consequence {
                 continue;
             }
             if cl.status.eq_ignore_ascii_case("active") && cl.filled >= cl.segments {
@@ -473,7 +502,10 @@ pub fn evaluate_live_signals(
                     code: "CLOCK_NEAR_COMPLETION".to_string(),
                     severity: "warning".to_string(),
                     category: "clock".to_string(),
-                    title: format!("Clock Imminent: '{}' ({}/{})", cl.name, cl.filled, cl.segments),
+                    title: format!(
+                        "Clock Imminent: '{}' ({}/{})",
+                        cl.name, cl.filled, cl.segments
+                    ),
                     summary: format!(
                         "Clock '{}' is 1 segment from completion ({}/{}). {}",
                         cl.name, cl.filled, cl.segments, cl.description
@@ -534,7 +566,9 @@ pub fn evaluate_live_signals(
                         let in_jur = jurisdictions
                             .iter()
                             .find(|j| j.id == cr.jurisdiction_id)
-                            .is_some_and(|j| j.place_ids.is_empty() || j.place_ids.contains(cur_loc));
+                            .is_some_and(|j| {
+                                j.place_ids.is_empty() || j.place_ids.contains(cur_loc)
+                            });
                         if in_jur {
                             push_derived(EngineSignal {
                                 id: String::new(),
@@ -588,7 +622,9 @@ pub fn evaluate_live_signals(
                         summary: rep.disrupted_supply_lines.join(" | "),
                         entity_ids: vec![pid.to_string()],
                         location_id: Some(pid.to_string()),
-                        suggested_actions: vec![format!("economy(action='get_market_prices', place_id='{pid}')")],
+                        suggested_actions: vec![format!(
+                            "economy(action='get_market_prices', place_id='{pid}')"
+                        )],
                         visibility: "public".to_string(),
                         status: "active".to_string(),
                         source_event_seq: None,
@@ -601,14 +637,23 @@ pub fn evaluate_live_signals(
     }
 
     // 6. Recurring Figure / Patron / Rival / Fixer Convergence Radar (strictly GM-secret!)
-    let mut watched_npcs: Vec<(&String, &CharacterProjection, crate::autonomy::CharacterProfileExt)> =
-        Vec::new();
+    let mut watched_npcs: Vec<(
+        &String,
+        &CharacterProjection,
+        crate::autonomy::CharacterProfileExt,
+    )> = Vec::new();
     for (cid, cp) in all_chars {
         let st = cp.current.alive_status.to_ascii_lowercase();
         if cp.baseline.kind.eq_ignore_ascii_case("pc")
             || matches!(
                 st.as_str(),
-                "dead" | "deceased" | "incapacitated" | "imprisoned" | "missing" | "coma" | "unconscious"
+                "dead"
+                    | "deceased"
+                    | "incapacitated"
+                    | "imprisoned"
+                    | "missing"
+                    | "coma"
+                    | "unconscious"
             )
         {
             continue;
@@ -640,8 +685,7 @@ pub fn evaluate_live_signals(
             }
             let grids = db.list_map_grids().unwrap_or_default();
             let mut settlement_parent: BTreeMap<String, String> = BTreeMap::new();
-            let mut grid_place_xy: BTreeMap<String, BTreeMap<String, (i32, i32)>> =
-                BTreeMap::new();
+            let mut grid_place_xy: BTreeMap<String, BTreeMap<String, (i32, i32)>> = BTreeMap::new();
             let mut grid_scale_km: BTreeMap<String, f64> = BTreeMap::new();
 
             for (pid, p) in all_places {
@@ -673,9 +717,10 @@ pub fn evaluate_live_signals(
             }
             for r in &routes {
                 if r.distance_km <= 2.0 {
-                    if all_places.get(&r.to_place_id).is_some_and(|p| {
-                        p.baseline.place_type.eq_ignore_ascii_case("settlement")
-                    }) {
+                    if all_places
+                        .get(&r.to_place_id)
+                        .is_some_and(|p| p.baseline.place_type.eq_ignore_ascii_case("settlement"))
+                    {
                         settlement_parent
                             .entry(r.from_place_id.clone())
                             .or_insert_with(|| r.to_place_id.clone());
@@ -750,8 +795,14 @@ pub fn evaluate_live_signals(
                     }
                     // 3. Regional 2D map grid distance <= convergence_radius_km
                     else {
-                        let mut best_grid_match: Option<(f64, String, i32, i32, &'static str, String)> =
-                            None;
+                        let mut best_grid_match: Option<(
+                            f64,
+                            String,
+                            i32,
+                            i32,
+                            &'static str,
+                            String,
+                        )> = None;
                         for (gid, pmap) in &grid_place_xy {
                             let Some(&ckm) = grid_scale_km.get(gid) else {
                                 continue;
@@ -801,14 +852,8 @@ pub fn evaluate_live_signals(
                                         .as_ref()
                                         .is_none_or(|(best_d, ..)| dist_km < *best_d)
                                     {
-                                        best_grid_match = Some((
-                                            dist_km,
-                                            gid.clone(),
-                                            nx,
-                                            ny,
-                                            bearing,
-                                            nlabel,
-                                        ));
+                                        best_grid_match =
+                                            Some((dist_km, gid.clone(), nx, ny, bearing, nlabel));
                                     }
                                 }
                             }
@@ -858,7 +903,9 @@ pub fn evaluate_live_signals(
                             .conveyance
                             .as_ref()
                             .filter(|c| !c.label.trim().is_empty())
-                            .map(|c| format!(" Traveling via {} [{}].", c.label.trim(), c.signature))
+                            .map(|c| {
+                                format!(" Traveling via {} [{}].", c.label.trim(), c.signature)
+                            })
                             .unwrap_or_default();
                         let alias_frag = m
                             .incognito_alias
@@ -923,7 +970,11 @@ pub fn evaluate_live_signals(
         b_dir
             .cmp(&a_dir)
             .then_with(|| severity_rank(&b.severity).cmp(&severity_rank(&a.severity)))
-            .then_with(|| b.source_event_seq.unwrap_or(0).cmp(&a.source_event_seq.unwrap_or(0)))
+            .then_with(|| {
+                b.source_event_seq
+                    .unwrap_or(0)
+                    .cmp(&a.source_event_seq.unwrap_or(0))
+            })
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(out)

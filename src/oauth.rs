@@ -21,6 +21,12 @@ pub struct OAuthStore {
     /// Brute-force lockout state for `POST /oauth/authorize`.
     failed_auth_attempts: u32,
     auth_locked_until: Option<Instant>,
+    /// Failure counter + lockout for `POST /oauth/token` (invalid grants, bad client
+    /// credentials, failed PKCE).
+    token_failed_attempts: u32,
+    token_locked_until: Option<Instant>,
+    /// Sliding-window timestamps of recent dynamic client registrations (rate limit).
+    register_times: Vec<Instant>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +73,35 @@ pub struct OAuthHttpResponse {
     pub extra_headers: Vec<(String, String)>,
 }
 
+/// A redirect URI is acceptable only if it is a well-formed absolute `https://` URL, or an
+/// `http://` URL on a loopback host (`localhost`, `127.0.0.1`, `[::1]`) for native clients,
+/// and contains no control characters (which would allow response splitting / header
+/// injection through the `Location` header).
+fn redirect_uri_is_acceptable(uri: &str) -> bool {
+    if uri.is_empty()
+        || uri.len() > 2048
+        || uri
+            .chars()
+            .any(|c| c.is_ascii_control() || c == ' ' || c == '"' || c == '<' || c == '>')
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = uri.split_once("://") else {
+        return false;
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme == "https" {
+        return true;
+    }
+    if scheme != "http" {
+        return false;
+    }
+    // Plain HTTP is only tolerated on loopback (RFC 8252 native-app pattern).
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
 impl OAuthStore {
     pub fn new(admin_secret: String) -> Self {
         Self {
@@ -77,6 +112,9 @@ impl OAuthStore {
             refresh_tokens: BTreeMap::new(),
             failed_auth_attempts: 0,
             auth_locked_until: None,
+            token_failed_attempts: 0,
+            token_locked_until: None,
+            register_times: Vec::new(),
         }
     }
 
@@ -92,6 +130,19 @@ impl OAuthStore {
         let now = Instant::now();
         self.access_tokens.retain(|_, v| v.expires_at > now);
         self.access_tokens.contains_key(token)
+    }
+
+    /// Fails the token endpoint and counts the failure towards the brute-force lockout.
+    fn token_fail(&mut self, error: &str, description: &str) -> OAuthHttpResponse {
+        self.token_failed_attempts += 1;
+        if self.token_failed_attempts >= 10 {
+            self.token_locked_until = Some(Instant::now() + Duration::from_secs(60));
+        }
+        json_resp(
+            401,
+            "Unauthorized",
+            json!({ "error": error, "error_description": description }),
+        )
     }
 
     /// RFC 9728 OAuth 2.0 Protected Resource Metadata
@@ -152,6 +203,47 @@ impl OAuthStore {
                 json!({ "error": "invalid_redirect_uri", "error_description": "redirect_uris must contain at least one URI" }),
             );
         }
+        if redirect_uris.len() > 10 {
+            return json_resp(
+                400,
+                "Bad Request",
+                json!({ "error": "invalid_redirect_uri", "error_description": "redirect_uris may contain at most 10 URIs" }),
+            );
+        }
+        if let Some(bad) = redirect_uris
+            .iter()
+            .find(|u| !redirect_uri_is_acceptable(u))
+        {
+            return json_resp(
+                400,
+                "Bad Request",
+                json!({ "error": "invalid_redirect_uri", "error_description": format!("Redirect URI '{bad}' is invalid: absolute https:// URLs (or http:// on loopback) only") }),
+            );
+        }
+
+        // Rate limit dynamic registration so an unauthenticated endpoint cannot flood
+        // server memory (max 20 registrations per sliding minute).
+        let now = Instant::now();
+        self.register_times
+            .retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+        if self.register_times.len() >= 20 {
+            return OAuthHttpResponse {
+                status: 429,
+                status_text: "Too Many Requests",
+                content_type: "application/json; charset=utf-8".to_string(),
+                body: json!({ "error": "slow_down", "error_description": "Too many dynamic client registrations; retry in a minute" }).to_string().into_bytes(),
+                extra_headers: vec![("Retry-After".to_string(), "60".to_string())],
+            };
+        }
+        // Bound the total client store so long-lived public servers cannot be flooded.
+        if self.clients.len() >= 500 {
+            return json_resp(
+                400,
+                "Bad Request",
+                json!({ "error": "invalid_client_metadata", "error_description": "Client registry is full; restart the server or reuse an existing registration" }),
+            );
+        }
+        self.register_times.push(now);
 
         let client_name = payload
             .get("client_name")
@@ -222,6 +314,29 @@ impl OAuthStore {
                 "<h2>Invalid OAuth Authorization Request</h2><p>Required parameters: response_type=code, client_id, redirect_uri.</p>",
             );
         }
+        // OAuth 2.1: PKCE with S256 is mandatory for every authorization flow, and the
+        // redirect target must be an https (or loopback http) URI without control bytes.
+        if code_challenge.is_empty() {
+            return html_resp(
+                400,
+                "Bad Request",
+                "<h2>PKCE Required</h2><p>This server requires OAuth 2.1 PKCE: pass code_challenge (S256 of your code_verifier) and code_challenge_method=S256.</p>",
+            );
+        }
+        if code_challenge_method != "S256" {
+            return html_resp(
+                400,
+                "Bad Request",
+                "<h2>Invalid code_challenge_method</h2><p>Only code_challenge_method=S256 is supported (the 'plain' method is rejected per OAuth 2.1).</p>",
+            );
+        }
+        if !redirect_uri_is_acceptable(&redirect_uri) {
+            return html_resp(
+                400,
+                "Bad Request",
+                "<h2>Invalid redirect_uri</h2><p>Only absolute https:// redirect URIs (or http:// on localhost) are accepted.</p>",
+            );
+        }
 
         // If client was dynamically registered, ensure redirect_uri matches one of its registered URIs
         let client_label = if let Some(c) = self.clients.get(&client_id) {
@@ -272,7 +387,25 @@ impl OAuthStore {
             .unwrap_or_else(|| "approve".to_string());
 
         if client_id.is_empty() || redirect_uri.is_empty() {
-            return html_resp(400, "Bad Request", "<h2>Missing client_id or redirect_uri</h2>");
+            return html_resp(
+                400,
+                "Bad Request",
+                "<h2>Missing client_id or redirect_uri</h2>",
+            );
+        }
+        if code_challenge.is_empty() || code_challenge_method != "S256" {
+            return html_resp(
+                400,
+                "Bad Request",
+                "<h2>PKCE (S256) Required</h2><p>This server requires OAuth 2.1 PKCE with code_challenge_method=S256.</p>",
+            );
+        }
+        if !redirect_uri_is_acceptable(&redirect_uri) {
+            return html_resp(
+                400,
+                "Bad Request",
+                "<h2>Invalid redirect_uri</h2><p>Only absolute https:// redirect URIs (or http:// on localhost) are accepted.</p>",
+            );
         }
 
         if let Some(c) = self.clients.get(&client_id) {
@@ -284,10 +417,7 @@ impl OAuthStore {
         if decision == "deny" {
             let loc = append_query_params(
                 &redirect_uri,
-                &[
-                    ("error", "access_denied"),
-                    ("state", state.as_str()),
-                ],
+                &[("error", "access_denied"), ("state", state.as_str())],
             );
             return redirect_resp(&loc);
         }
@@ -507,59 +637,146 @@ impl OAuthStore {
         self.access_tokens.retain(|_, v| v.expires_at > now);
         self.refresh_tokens.retain(|_, v| v.expires_at > now);
 
+        // Brute-force lockout for the token endpoint (bad codes, bad client credentials,
+        // failed PKCE verification all count).
+        if let Some(until) = self.token_locked_until {
+            if until > now {
+                let secs = (until - now).as_secs().max(1);
+                return OAuthHttpResponse {
+                    status: 429,
+                    status_text: "Too Many Requests",
+                    content_type: "application/json; charset=utf-8".to_string(),
+                    body: json!({ "error": "slow_down", "error_description": format!("Too many failed token attempts. Retry in {secs}s.") }).to_string().into_bytes(),
+                    extra_headers: vec![("Retry-After".to_string(), secs.to_string())],
+                };
+            }
+            self.token_locked_until = None;
+            self.token_failed_attempts = 0;
+        }
+
+        // Extract HTTP Basic client credentials (RFC 6749 §2.3.1) if present.
+        let (basic_id, basic_secret) = headers
+            .get("authorization")
+            .and_then(|v| {
+                v.strip_prefix("Basic ")
+                    .or_else(|| v.strip_prefix("basic "))
+            })
+            .and_then(|b64| {
+                base64_standard_decode(b64.trim()).and_then(|raw| String::from_utf8(raw).ok())
+            })
+            .and_then(|decoded| {
+                decoded
+                    .split_once(':')
+                    .map(|(i, s)| (url_decode(i), url_decode(s)))
+            })
+            .unwrap_or_default();
+
         match grant_type {
             "authorization_code" => {
                 let code = params.get("code").cloned().unwrap_or_default();
+                let client_id = params
+                    .get("client_id")
+                    .cloned()
+                    .unwrap_or_else(|| basic_id.clone());
                 let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
                 let code_verifier = params.get("code_verifier").cloned().unwrap_or_default();
 
                 let Some(rec) = self.auth_codes.remove(&code) else {
-                    return json_resp(
-                        400,
-                        "Bad Request",
-                        json!({ "error": "invalid_grant", "error_description": "Authorization code is invalid or expired" }),
-                    );
+                    return self
+                        .token_fail("invalid_grant", "Authorization code is invalid or expired");
                 };
 
-                if !redirect_uri.is_empty() && redirect_uri != rec.redirect_uri {
-                    return json_resp(
-                        400,
-                        "Bad Request",
-                        json!({ "error": "invalid_grant", "error_description": "redirect_uri mismatch" }),
+                // Client identification is mandatory, and confidential clients (those
+                // issued a secret at registration) must authenticate with it.
+                if client_id.is_empty() {
+                    return self.token_fail(
+                        "invalid_client",
+                        "client_id is required at the token endpoint",
                     );
                 }
-
-                // Verify PKCE code_verifier if code_challenge was provided during /oauth/authorize
-                if let Some(ref challenge) = rec.code_challenge {
-                    let ok = match rec.code_challenge_method.as_str() {
-                        "S256" => {
-                            let digest = Sha256::digest(code_verifier.as_bytes());
-                            let computed = base64url_nopad(&digest);
-                            constant_time_eq(computed.as_bytes(), challenge.as_bytes())
+                if client_id != rec.client_id {
+                    return self.token_fail(
+                        "invalid_grant",
+                        "client_id does not match the authorization request",
+                    );
+                }
+                if let Some(registered) = self.clients.get(&client_id) {
+                    if let Some(ref expected_secret) = registered.client_secret {
+                        let provided = params
+                            .get("client_secret")
+                            .cloned()
+                            .unwrap_or_else(|| basic_secret.clone());
+                        if provided.is_empty()
+                            || !constant_time_eq(provided.as_bytes(), expected_secret.as_bytes())
+                        {
+                            return self.token_fail(
+                                "invalid_client",
+                                "Client authentication failed (missing or wrong client_secret)",
+                            );
                         }
-                        "plain" => constant_time_eq(code_verifier.as_bytes(), challenge.as_bytes()),
-                        _ => false,
-                    };
-                    if !ok {
-                        return json_resp(
-                            400,
-                            "Bad Request",
-                            json!({ "error": "invalid_grant", "error_description": "PKCE code_verifier verification failed" }),
-                        );
                     }
                 }
 
+                // The redirect_uri is REQUIRED and must match the authorization request
+                // exactly (RFC 6749 §4.1.3).
+                if redirect_uri.is_empty() || redirect_uri != rec.redirect_uri {
+                    return self.token_fail(
+                        "invalid_grant",
+                        "redirect_uri is required and must match the authorization request",
+                    );
+                }
+
+                // PKCE verification is mandatory: /oauth/authorize only mints codes with a
+                // S256 challenge, so a missing/incorrect verifier always fails here.
+                let challenge = rec.code_challenge.as_deref().unwrap_or("");
+                let ok = match rec.code_challenge_method.as_str() {
+                    "S256" => {
+                        let digest = Sha256::digest(code_verifier.as_bytes());
+                        let computed = base64url_nopad(&digest);
+                        constant_time_eq(computed.as_bytes(), challenge.as_bytes())
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return self
+                        .token_fail("invalid_grant", "PKCE code_verifier verification failed");
+                }
+
+                self.token_failed_attempts = 0;
                 self.mint_tokens(&rec.client_id, &rec.scope)
             }
             "refresh_token" => {
                 let rt = params.get("refresh_token").cloned().unwrap_or_default();
+                let client_id = params
+                    .get("client_id")
+                    .cloned()
+                    .unwrap_or_else(|| basic_id.clone());
                 let Some(rec) = self.refresh_tokens.remove(&rt) else {
-                    return json_resp(
-                        400,
-                        "Bad Request",
-                        json!({ "error": "invalid_grant", "error_description": "Refresh token is invalid or expired" }),
-                    );
+                    return self.token_fail("invalid_grant", "Refresh token is invalid or expired");
                 };
+                if !client_id.is_empty() && client_id != rec.client_id {
+                    return self.token_fail(
+                        "invalid_grant",
+                        "client_id does not match the token's client",
+                    );
+                }
+                if let Some(registered) = self.clients.get(&rec.client_id) {
+                    if let Some(ref expected_secret) = registered.client_secret {
+                        let provided = params
+                            .get("client_secret")
+                            .cloned()
+                            .unwrap_or_else(|| basic_secret.clone());
+                        if provided.is_empty()
+                            || !constant_time_eq(provided.as_bytes(), expected_secret.as_bytes())
+                        {
+                            return self.token_fail(
+                                "invalid_client",
+                                "Client authentication failed (missing or wrong client_secret)",
+                            );
+                        }
+                    }
+                }
+                self.token_failed_attempts = 0;
                 self.mint_tokens(&rec.client_id, &rec.scope)
             }
             other => json_resp(
@@ -807,6 +1024,58 @@ fn url_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Zero-dependency RFC 4648 standard base64 decoder (for HTTP Basic client credentials).
+/// Returns `None` on any non-base64 input instead of panicking.
+fn base64_standard_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let bytes: Vec<u8> = match bytes.strip_suffix(b"==") {
+        Some(stripped) => {
+            let mut v = stripped.to_vec();
+            v.push(b'A');
+            v.push(b'A');
+            v
+        }
+        None => match bytes.strip_suffix(b"=") {
+            Some(stripped) => {
+                let mut v = stripped.to_vec();
+                v.push(b'A');
+                v
+            }
+            None => bytes,
+        },
+    };
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) || bytes.len() > 8192 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.as_chunks::<4>().0 {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = val(chunk[2])?;
+        let d = val(chunk[3])?;
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push((n >> 16) as u8);
+        out.push((n >> 8) as u8);
+        out.push(n as u8);
+    }
+    // Strip the bytes that came from the re-added padding.
+    let pad = input.bytes().rev().take_while(|&b| b == b'=').count();
+    if pad > 0 {
+        out.truncate(out.len() - pad);
+    }
+    Some(out)
 }
 
 /// Zero-dependency RFC 4648 base64url encoder without `=` padding (used for PKCE S256 & tokens).

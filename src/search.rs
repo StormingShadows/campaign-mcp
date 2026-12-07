@@ -1,4 +1,7 @@
 use crate::db::CampaignDb;
+
+/// Hard upper bound for any single search result page (M7: bounded resource use).
+pub const MAX_SEARCH_LIMIT: usize = 500;
 use crate::models::{
     slugify, CatalogItem, CharacterProjection, EntityHistoryEntry, EventPayload, GraphRelation,
     LoreEntry, PlaceProjection, ProgressClock, StoryAttachment, StoryText, WorldEvent,
@@ -275,6 +278,14 @@ pub struct EventSearchFilter {
     pub seq_to: Option<i64>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// When false, `gm_secret` events are filtered out before the limit is applied so
+    /// player-perspective searches never leak hidden ledger entries.
+    #[serde(default = "default_true")]
+    pub include_gm_secrets: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Multi-dimensional "Search By" filter for Knowledge Graph Relations.
@@ -471,10 +482,7 @@ fn matches_character(cp: &CharacterProjection, f: &CharacterSearchFilter) -> boo
                 b.notes
             )
             .to_lowercase();
-            let skill_match = c
-                .skills
-                .iter()
-                .any(|s| s.name.to_lowercase().contains(&ql));
+            let skill_match = c.skills.iter().any(|s| s.name.to_lowercase().contains(&ql));
             let tech_match = c
                 .techniques
                 .iter()
@@ -650,9 +658,12 @@ pub fn search_places(db: &CampaignDb, filter: &PlaceSearchFilter) -> Result<Vec<
             }
             if let Ok(explicit_routes) = db.list_travel_routes() {
                 for tr in explicit_routes {
-                    if tr.from_place_id.eq_ignore_ascii_case(&ds) || tr.from_place_id.contains(&ds) {
+                    if tr.from_place_id.eq_ignore_ascii_case(&ds) || tr.from_place_id.contains(&ds)
+                    {
                         set.insert(tr.to_place_id);
-                    } else if tr.to_place_id.eq_ignore_ascii_case(&ds) || tr.to_place_id.contains(&ds) {
+                    } else if tr.to_place_id.eq_ignore_ascii_case(&ds)
+                        || tr.to_place_id.contains(&ds)
+                    {
                         set.insert(tr.from_place_id);
                     }
                 }
@@ -684,14 +695,19 @@ fn matches_place(pp: &PlaceProjection, f: &PlaceSearchFilter) -> bool {
         if !ql.is_empty() {
             let hay = format!(
                 "{} {} {} {} {} {} {} {}",
-                b.id, b.name, b.place_type, b.terrain, b.climate, b.description, b.notes,
+                b.id,
+                b.name,
+                b.place_type,
+                b.terrain,
+                b.climate,
+                b.description,
+                b.notes,
                 c.current_weather
             )
             .to_lowercase();
-            let lm_match = c
-                .landmarks
-                .iter()
-                .any(|l| l.name.to_lowercase().contains(&ql) || l.description.to_lowercase().contains(&ql));
+            let lm_match = c.landmarks.iter().any(|l| {
+                l.name.to_lowercase().contains(&ql) || l.description.to_lowercase().contains(&ql)
+            });
             if !hay.contains(&ql) && !lm_match {
                 return false;
             }
@@ -847,7 +863,7 @@ fn matches_place(pp: &PlaceProjection, f: &PlaceSearchFilter) -> bool {
 }
 
 pub fn search_lore_filtered(db: &CampaignDb, filter: &LoreSearchFilter) -> Result<Vec<LoreEntry>> {
-    let limit = filter.limit.unwrap_or(25);
+    let limit = filter.limit.unwrap_or(25).min(MAX_SEARCH_LIMIT);
     let base: Vec<LoreEntry> = if let Some(ref q) = filter.query {
         if !q.trim().is_empty() {
             let fts = db.search_lore_fts(q, 100)?;
@@ -916,7 +932,7 @@ pub fn search_lore_filtered(db: &CampaignDb, filter: &LoreSearchFilter) -> Resul
 }
 
 pub fn search_texts_filtered(db: &CampaignDb, filter: &TextSearchFilter) -> Result<Vec<StoryText>> {
-    let limit = filter.limit.unwrap_or(25);
+    let limit = filter.limit.unwrap_or(25).min(MAX_SEARCH_LIMIT);
     let base: Vec<StoryText> = if let Some(ref q) = filter.query {
         if !q.trim().is_empty() {
             let fts = db.search_texts_fts(q, 100)?;
@@ -1031,7 +1047,7 @@ pub fn search_attachments_filtered(
     db: &CampaignDb,
     filter: &AttachmentSearchFilter,
 ) -> Result<Vec<StoryAttachment>> {
-    let limit = filter.limit.unwrap_or(25);
+    let limit = filter.limit.unwrap_or(25).min(MAX_SEARCH_LIMIT);
     let base: Vec<StoryAttachment> = if let Some(ref q) = filter.query {
         if !q.trim().is_empty() {
             let fts = db.search_attachments_fts(q, 100)?;
@@ -1060,14 +1076,20 @@ pub fn search_attachments_filtered(
     for a in base {
         if let Some(ref cat) = filter.category {
             if !cat.trim().is_empty()
-                && !a.category.to_lowercase().contains(&cat.trim().to_lowercase())
+                && !a
+                    .category
+                    .to_lowercase()
+                    .contains(&cat.trim().to_lowercase())
             {
                 continue;
             }
         }
         if let Some(ref mt) = filter.mime_type {
             if !mt.trim().is_empty()
-                && !a.mime_type.to_lowercase().contains(&mt.trim().to_lowercase())
+                && !a
+                    .mime_type
+                    .to_lowercase()
+                    .contains(&mt.trim().to_lowercase())
             {
                 continue;
             }
@@ -1103,8 +1125,11 @@ pub fn search_attachments_filtered(
     Ok(out)
 }
 
-pub fn search_items_filtered(db: &CampaignDb, filter: &ItemSearchFilter) -> Result<Vec<CatalogItem>> {
-    let limit = filter.limit.unwrap_or(25);
+pub fn search_items_filtered(
+    db: &CampaignDb,
+    filter: &ItemSearchFilter,
+) -> Result<Vec<CatalogItem>> {
+    let limit = filter.limit.unwrap_or(25).min(MAX_SEARCH_LIMIT);
     let base: Vec<CatalogItem> = if let Some(ref q) = filter.query {
         if !q.trim().is_empty() {
             let fts = db.search_catalog_items_fts(q, 100)?;
@@ -1193,9 +1218,7 @@ pub fn search_items_filtered(db: &CampaignDb, filter: &ItemSearchFilter) -> Resu
         }
         if let Some(ref kw) = filter.keyword {
             let kl = kw.trim().to_lowercase();
-            if !kl.is_empty()
-                && !item.keywords.iter().any(|k| k.to_lowercase().contains(&kl))
-            {
+            if !kl.is_empty() && !item.keywords.iter().any(|k| k.to_lowercase().contains(&kl)) {
                 continue;
             }
         }
@@ -1220,9 +1243,13 @@ pub fn search_items_filtered(db: &CampaignDb, filter: &ItemSearchFilter) -> Resu
                     .map(|m| m.eq_ignore_ascii_case("any") || m.eq_ignore_ascii_case("or"))
                     .unwrap_or(false);
                 let ok = if match_any {
-                    wanted.iter().any(|w| item_norm.iter().any(|t| t == w || t.contains(w)))
+                    wanted
+                        .iter()
+                        .any(|w| item_norm.iter().any(|t| t == w || t.contains(w)))
                 } else {
-                    wanted.iter().all(|w| item_norm.iter().any(|t| t == w || t.contains(w)))
+                    wanted
+                        .iter()
+                        .all(|w| item_norm.iter().any(|t| t == w || t.contains(w)))
                 };
                 if !ok {
                     continue;
@@ -1255,7 +1282,9 @@ pub fn search_items_filtered(db: &CampaignDb, filter: &ItemSearchFilter) -> Resu
     Ok(out)
 }
 
-pub fn compute_catalog_tag_facets(items: &[CatalogItem]) -> std::collections::BTreeMap<String, usize> {
+pub fn compute_catalog_tag_facets(
+    items: &[CatalogItem],
+) -> std::collections::BTreeMap<String, usize> {
     let mut facets = std::collections::BTreeMap::new();
     for item in items {
         for tag in crate::models::normalize_item_tags(&item.tags) {
@@ -1298,8 +1327,10 @@ pub fn search_character_inventory(
     };
 
     let mut total_inventory_count = 0usize;
-    let mut tag_facets: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    let mut group_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut tag_facets: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut group_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     let mut hits: Vec<InventorySearchHit> = Vec::new();
 
     let mut wanted_tags = crate::models::normalize_item_tags(&filter.tags);
@@ -1325,17 +1356,14 @@ pub fn search_character_inventory(
         .as_deref()
         .map(|s| s.trim().to_lowercase())
         .unwrap_or_default();
-    let limit = filter.limit.unwrap_or(200);
+    let limit = filter.limit.unwrap_or(200).min(MAX_SEARCH_LIMIT);
 
     for cp in chars {
         for item in cp.current.equipment {
             total_inventory_count += 1;
             let norm_tags = crate::models::normalize_item_tags(&item.tags);
-            let group = crate::models::primary_item_group(
-                &norm_tags,
-                item.slot.as_deref(),
-                &item.name,
-            );
+            let group =
+                crate::models::primary_item_group(&norm_tags, item.slot.as_deref(), &item.name);
             for t in &norm_tags {
                 *tag_facets.entry(t.clone()).or_insert(0) += 1;
             }
@@ -1394,11 +1422,7 @@ pub fn search_character_inventory(
                     continue;
                 }
             }
-            if !excl_tags.is_empty()
-                && excl_tags
-                    .iter()
-                    .any(|x| norm_tags.iter().any(|t| t == x))
-            {
+            if !excl_tags.is_empty() && excl_tags.iter().any(|x| norm_tags.iter().any(|t| t == x)) {
                 continue;
             }
 
@@ -1426,7 +1450,7 @@ pub fn search_histories_filtered(
     db: &CampaignDb,
     filter: &HistorySearchFilter,
 ) -> Result<Vec<EntityHistoryEntry>> {
-    let limit = filter.limit.unwrap_or(40);
+    let limit = filter.limit.unwrap_or(40).min(MAX_SEARCH_LIMIT);
     let base: Vec<EntityHistoryEntry> = if let Some(ref q) = filter.query {
         if !q.trim().is_empty() {
             let fts = db.search_histories_fts(q, 100)?;
@@ -1503,7 +1527,7 @@ pub fn search_events_filtered(
     db: &CampaignDb,
     filter: &EventSearchFilter,
 ) -> Result<Vec<WorldEvent>> {
-    let limit = filter.limit.unwrap_or(50);
+    let limit = filter.limit.unwrap_or(50).min(MAX_SEARCH_LIMIT);
     let base: Vec<WorldEvent> = if let Some(ref q) = filter.query {
         if !q.trim().is_empty() {
             let fts = db.search_events_fts(q, 200)?;
@@ -1579,6 +1603,9 @@ pub fn search_events_filtered(
             if ev.seq > st {
                 continue;
             }
+        }
+        if !filter.include_gm_secrets && ev.visibility.eq_ignore_ascii_case("gm_secret") {
+            continue;
         }
         out.push(ev);
     }
@@ -1823,12 +1850,7 @@ pub fn character_to_hit(cp: CharacterProjection) -> CharacterSearchHit {
         faction: cp.baseline.faction,
         alive_status: cp.current.alive_status,
         current_location: cp.current.current_location,
-        conditions: cp
-            .current
-            .conditions
-            .into_iter()
-            .map(|c| c.name)
-            .collect(),
+        conditions: cp.current.conditions.into_iter().map(|c| c.name).collect(),
         tags: cp.baseline.tags,
     }
 }

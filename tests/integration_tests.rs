@@ -1,4 +1,4 @@
-﻿use chronicle::context::SceneContextRequest;
+use chronicle::context::SceneContextRequest;
 use chronicle::engine::CampaignEngine;
 use chronicle::mcp::{execute_tool, export_tool_schemas};
 use chronicle::models::{
@@ -27,16 +27,29 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
         day: 44,
         hour: 16,
         minute: 30,
-        seasons: vec!["Spring".into(), "Summer".into(), "Autumn".into(), "Winter".into()],
+        seasons: vec![
+            "Spring".into(),
+            "Summer".into(),
+            "Autumn".into(),
+            "Winter".into(),
+        ],
         days_per_season: 90,
         global_weather: "Overcast".into(),
     };
     engine
-        .init_campaign("Fixture Campaign", "Integration test fixture", "2d10 + mod", Some(clock))
+        .init_campaign(
+            "Fixture Campaign",
+            "Integration test fixture",
+            "2d10 + mod",
+            Some(clock),
+        )
         .unwrap();
 
     let mut place_a_seasons = BTreeMap::new();
-    place_a_seasons.insert("Autumn".into(), "Cold mountain winds sweep the ridge.".into());
+    place_a_seasons.insert(
+        "Autumn".into(),
+        "Cold mountain winds sweep the ridge.".into(),
+    );
     place_a_seasons.insert("Winter".into(), "Heavy snow blocks northern passes.".into());
     engine
         .create_place(PlaceBaseline {
@@ -111,8 +124,22 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
     stats.insert("Agility".into(), 15);
     stats.insert("Spirit".into(), 14);
     let mut resources = BTreeMap::new();
-    resources.insert("HP".into(), ResourcePool { current: 40, max: 40, unit: String::new() });
-    resources.insert("Qi".into(), ResourcePool { current: 30, max: 30, unit: "pts".into() });
+    resources.insert(
+        "HP".into(),
+        ResourcePool {
+            current: 40,
+            max: 40,
+            unit: String::new(),
+        },
+    );
+    resources.insert(
+        "Qi".into(),
+        ResourcePool {
+            current: 30,
+            max: 30,
+            unit: "pts".into(),
+        },
+    );
 
     engine
         .create_character(CharacterBaseline {
@@ -171,7 +198,14 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
         .unwrap();
 
     let mut npc_res = BTreeMap::new();
-    npc_res.insert("HP".into(), ResourcePool { current: 45, max: 45, unit: String::new() });
+    npc_res.insert(
+        "HP".into(),
+        ResourcePool {
+            current: 45,
+            max: 45,
+            unit: String::new(),
+        },
+    );
     engine
         .create_character(CharacterBaseline {
             id: "archivist-bren".into(),
@@ -293,9 +327,13 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
                 read_status: "read".into(),
                 read_by: vec!["archivist-bren".into()],
                 holder_or_location_id: Some("watch-keep".into()),
-                summary: "Heavy leather-bound volume detailing the founding of the border keeps.".into(),
-                content: "In Year 12, seven monoliths were raised to calm the volcanic frontier.".into(),
-                mechanics_or_unlocks: vec!["Reveals historical origin of the seven monoliths".into()],
+                summary: "Heavy leather-bound volume detailing the founding of the border keeps."
+                    .into(),
+                content: "In Year 12, seven monoliths were raised to calm the volcanic frontier."
+                    .into(),
+                mechanics_or_unlocks: vec![
+                    "Reveals historical origin of the seven monoliths".into()
+                ],
                 gm_notes: "Omits the Synod's secret excavation treaty.".into(),
                 keywords: vec!["accord".into(), "monoliths".into()],
                 tags: vec!["history".into()],
@@ -340,12 +378,29 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
         .unwrap();
 
     // Play events
-    engine.advance_time(240, Some("Ash-Mist".into()), Some("Travel to hollow".into())).unwrap();
-    engine.move_character("aria-vale", "glass-hollow", "Scouted forest road").unwrap();
     engine
-        .roll_and_optionally_log("2d10+4", Some("aria-vale".into()), Some("glass-hollow".into()), "Shrine ambush", true, Some(42))
+        .advance_time(
+            240,
+            Some("Ash-Mist".into()),
+            Some("Travel to hollow".into()),
+        )
         .unwrap();
-    engine.modify_resource("aria-vale", "HP", Some(-9), None, None, None, "Echo strike").unwrap();
+    engine
+        .move_character("aria-vale", "glass-hollow", "Scouted forest road")
+        .unwrap();
+    engine
+        .roll_and_optionally_log(
+            "2d10+4",
+            Some("aria-vale".into()),
+            Some("glass-hollow".into()),
+            "Shrine ambush",
+            true,
+            Some(42),
+        )
+        .unwrap();
+    engine
+        .modify_resource("aria-vale", "HP", Some(-9), None, None, None, "Echo strike")
+        .unwrap();
     engine
         .add_condition(
             "aria-vale",
@@ -418,7 +473,12 @@ fn test_fresh_empty_campaign_initialization() {
     let tmp = TempDir::new().unwrap();
     let engine = CampaignEngine::open(tmp.path()).unwrap();
     let meta = engine
-        .init_campaign("Fresh World", "Blank campaign ready for play", "Custom", None)
+        .init_campaign(
+            "Fresh World",
+            "Blank campaign ready for play",
+            "Custom",
+            None,
+        )
         .unwrap();
     assert_eq!(meta.name, "Fresh World");
     assert!(engine.list_characters().unwrap().is_empty());
@@ -460,7 +520,10 @@ fn test_projection_markdown_texts_and_hash_chain() {
         .unwrap();
     assert_eq!(updated_text.read_status, "deciphered");
     assert!(updated_text.read_by.contains(&"aria-vale".to_string()));
-    assert_eq!(updated_text.holder_or_location_id.as_deref(), Some("aria-vale"));
+    assert_eq!(
+        updated_text.holder_or_location_id.as_deref(),
+        Some("aria-vale")
+    );
 
     // Verify Character Markdown has 3 ordered sections + reading event in log
     let char_md = std::fs::read_to_string(tmp.path().join("docs/characters/aria-vale.md")).unwrap();
@@ -478,7 +541,8 @@ fn test_projection_markdown_texts_and_hash_chain() {
     assert!(place_md.contains("[Aria Vale](../characters/aria-vale.md)"));
 
     // Verify specialized Books/Scrolls Markdown
-    let text_md = std::fs::read_to_string(tmp.path().join("docs/texts/scroll-of-binding.md")).unwrap();
+    let text_md =
+        std::fs::read_to_string(tmp.path().join("docs/texts/scroll-of-binding.md")).unwrap();
     assert!(text_md.contains("## 1. Artifact & Bibliographic Profile"));
     assert!(text_md.contains("## 2. Readable In-World Text & Passages"));
     assert!(text_md.contains("## 3. Story Revelations, Rituals & Unlocks"));
@@ -505,7 +569,10 @@ fn test_scene_context_texts_lore_and_season_rollover() {
         .unwrap();
 
     assert!(ctx.triggered_lore.iter().any(|l| l.id == "shrine-secret"));
-    assert!(ctx.relevant_texts.iter().any(|t| t.id == "scroll-of-binding"));
+    assert!(ctx
+        .relevant_texts
+        .iter()
+        .any(|t| t.id == "scroll-of-binding"));
 
     // Player-safe view strips gm_secret lore and text gm_notes
     let safe_ctx = engine
@@ -518,12 +585,21 @@ fn test_scene_context_texts_lore_and_season_rollover() {
             perspective: None,
         })
         .unwrap();
-    assert!(!safe_ctx.triggered_lore.iter().any(|l| l.id == "shrine-secret"));
-    let scroll = safe_ctx.relevant_texts.iter().find(|t| t.id == "scroll-of-binding").unwrap();
+    assert!(!safe_ctx
+        .triggered_lore
+        .iter()
+        .any(|l| l.id == "shrine-secret"));
+    let scroll = safe_ctx
+        .relevant_texts
+        .iter()
+        .find(|t| t.id == "scroll-of-binding")
+        .unwrap();
     assert!(scroll.gm_notes.is_empty());
 
     // Advance 50 days -> rolls Autumn into Winter
-    let (clock, changed, _) = engine.advance_time(50 * 1440, Some("Blizzard".into()), None).unwrap();
+    let (clock, changed, _) = engine
+        .advance_time(50 * 1440, Some("Blizzard".into()), None)
+        .unwrap();
     assert!(changed);
     assert_eq!(clock.season, "Winter");
 }
@@ -542,7 +618,9 @@ fn test_time_travel_and_rollback() {
         .seq
         - 1;
 
-    let hist = engine.get_character("aria-vale", Some(pre_dmg_seq)).unwrap();
+    let hist = engine
+        .get_character("aria-vale", Some(pre_dmg_seq))
+        .unwrap();
     assert_eq!(hist.current.resources["HP"].current, 40);
 
     let (backup, _) = engine.rollback_to_seq(pre_dmg_seq).unwrap();
@@ -679,8 +757,22 @@ fn test_search_by_texts_batch_turn_and_ai_exports() {
     assert_eq!(batch["committed_actions"], 3);
 
     // Verify universal schema exports (35 tools)
-    assert!(export_tool_schemas("openai").unwrap().as_array().unwrap().len() >= 34);
-    assert!(export_tool_schemas("anthropic").unwrap().as_array().unwrap().len() >= 34);
+    assert!(
+        export_tool_schemas("openai")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len()
+            >= 34
+    );
+    assert!(
+        export_tool_schemas("anthropic")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len()
+            >= 34
+    );
 }
 
 #[test]
@@ -701,9 +793,12 @@ fn test_web_gui_rest_and_mcp_stdio() {
     assert_eq!(texts_json["count"], 1);
     assert_eq!(texts_json["texts"][0]["id"], "scroll-of-binding");
 
-    let (status, _, body) = dispatch_http(&engine, "GET", "/api/docs/texts/scroll-of-binding.md", b"");
+    let (status, _, body) =
+        dispatch_http(&engine, "GET", "/api/docs/texts/scroll-of-binding.md", b"");
     assert_eq!(status, 200);
-    assert!(String::from_utf8(body).unwrap().contains("Seventh Binding Ritual"));
+    assert!(String::from_utf8(body)
+        .unwrap()
+        .contains("Seventh Binding Ritual"));
 
     let (status, _, body) = dispatch_http(&engine, "GET", "/api/openapi.json", b"");
     assert_eq!(status, 200);
@@ -724,8 +819,16 @@ fn test_web_gui_rest_and_mcp_stdio() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-03-26"}}}}"#).unwrap();
-        writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
-        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#).unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}}"#
+        )
+        .unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{{"uri":"chronicle://texts/scroll-of-binding"}}}}"#).unwrap();
     }
     let output = child.wait_with_output().unwrap();
@@ -790,14 +893,19 @@ fn test_chatgpt_streamable_http_mcp_annotations_search_and_fetch() {
     let tools = list_resp["result"]["tools"].as_array().unwrap();
     assert!(tools.len() >= 36);
     for t in tools {
-        let ann = t.get("annotations").expect("every tool must have MCP annotations for ChatGPT");
+        let ann = t
+            .get("annotations")
+            .expect("every tool must have MCP annotations for ChatGPT");
         assert!(ann["readOnlyHint"].is_boolean());
         assert!(ann["destructiveHint"].is_boolean());
         assert!(ann["openWorldHint"].is_boolean());
     }
     let search_tool = tools.iter().find(|t| t["name"] == "search").unwrap();
     assert_eq!(search_tool["annotations"]["readOnlyHint"], true);
-    let rollback_tool = tools.iter().find(|t| t["name"] == "rollback_to_event").unwrap();
+    let rollback_tool = tools
+        .iter()
+        .find(|t| t["name"] == "rollback_to_event")
+        .unwrap();
     assert_eq!(rollback_tool["annotations"]["destructiveHint"], true);
     let commit_tool = tools.iter().find(|t| t["name"] == "commit_turn").unwrap();
     assert_eq!(commit_tool["annotations"]["readOnlyHint"], false);
@@ -812,14 +920,23 @@ fn test_chatgpt_streamable_http_mcp_annotations_search_and_fetch() {
     assert_eq!(status, 200);
     let search_resp: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(search_resp["result"]["isError"], false);
-    let results = search_resp["result"]["structuredContent"]["results"].as_array().unwrap();
+    let results = search_resp["result"]["structuredContent"]["results"]
+        .as_array()
+        .unwrap();
     assert!(results.iter().any(|r| r["id"] == "text:scroll-of-binding"));
     let first_url = results[0]["url"].as_str().unwrap();
     assert!(first_url.starts_with("http://127.0.0.1:7878/api/docs/"));
     // Verify text content is also valid JSON matching structuredContent
-    let text_json: serde_json::Value =
-        serde_json::from_str(search_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(text_json["results"].as_array().unwrap().len(), results.len());
+    let text_json: serde_json::Value = serde_json::from_str(
+        search_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        text_json["results"].as_array().unwrap().len(),
+        results.len()
+    );
 
     // 5. ChatGPT Connector standard `fetch` tool
     let (status, _, body) = dispatch_http(
@@ -885,7 +1002,10 @@ fn test_attached_reference_docs_copy_and_addressable_retrieval() {
 
     assert_eq!(imported["id"], "frontier-map-notes");
     assert_eq!(imported["reference_id"], "attachment:frontier-map-notes");
-    assert_eq!(imported["mcp_uri"], "chronicle://attachments/frontier-map-notes");
+    assert_eq!(
+        imported["mcp_uri"],
+        "chronicle://attachments/frontier-map-notes"
+    );
     assert_eq!(
         imported["relative_path"],
         "docs/attachments/files/frontier-map-notes.md"
@@ -897,8 +1017,7 @@ fn test_attached_reference_docs_copy_and_addressable_retrieval() {
         .join("docs/attachments/files/frontier-map-notes.md")
         .exists());
     let card_md =
-        std::fs::read_to_string(tmp.path().join("docs/attachments/frontier-map-notes.md"))
-            .unwrap();
+        std::fs::read_to_string(tmp.path().join("docs/attachments/frontier-map-notes.md")).unwrap();
     assert!(card_md.contains("## 1. Addressable File Reference"));
     assert!(card_md.contains("files/frontier-map-notes.md"));
 
@@ -957,7 +1076,8 @@ fn test_attached_reference_docs_copy_and_addressable_retrieval() {
         .any(|a| a.id == "frontier-map-notes"));
 
     // 4. Verify HTTP file serving (/api/attachments/<id>/file) & ChatGPT MCP search/fetch
-    let (status, ct, bytes) = dispatch_http(&engine, "GET", "/api/attachments/shrine-sketch/file", b"");
+    let (status, ct, bytes) =
+        dispatch_http(&engine, "GET", "/api/attachments/shrine-sketch/file", b"");
     assert_eq!(status, 200);
     assert_eq!(ct, "image/png");
     assert_eq!(&bytes[..4], &[0x89, b'P', b'N', b'G']);
@@ -985,8 +1105,14 @@ fn test_carryable_books_items_histories_and_create_reference_doc() {
     // 1. Verify physical books/scrolls/manuals/records created via upsert_text are automatically
     //    synced as carryable CatalogItems AND synced into character inventories when held/transferred!
     let scroll_item = engine.get_catalog_item("scroll-of-binding").unwrap();
-    assert_eq!(scroll_item.linked_text_id.as_deref(), Some("scroll-of-binding"));
-    assert_eq!(scroll_item.current_holder_id.as_deref(), Some("glass-hollow"));
+    assert_eq!(
+        scroll_item.linked_text_id.as_deref(),
+        Some("scroll-of-binding")
+    );
+    assert_eq!(
+        scroll_item.current_holder_id.as_deref(),
+        Some("glass-hollow")
+    );
 
     // Aria picks up and reads the scroll -> should sync into Aria's inventory AND update CatalogItem previous_owners
     execute_tool(
@@ -1010,7 +1136,10 @@ fn test_carryable_books_items_histories_and_create_reference_doc() {
         "Carryable book/scroll should appear in Aria's carried inventory"
     );
     let scroll_item_after = engine.get_catalog_item("scroll-of-binding").unwrap();
-    assert_eq!(scroll_item_after.current_holder_id.as_deref(), Some("aria-vale"));
+    assert_eq!(
+        scroll_item_after.current_holder_id.as_deref(),
+        Some("aria-vale")
+    );
     assert!(scroll_item_after
         .previous_owners
         .contains(&"glass-hollow".to_string()));
@@ -1161,8 +1290,7 @@ fn test_carryable_books_items_histories_and_create_reference_doc() {
     .unwrap();
 
     // Verify compiled docs include ## Historical Chronicle sections
-    let place_md =
-        std::fs::read_to_string(tmp.path().join("docs/places/glass-hollow.md")).unwrap();
+    let place_md = std::fs::read_to_string(tmp.path().join("docs/places/glass-hollow.md")).unwrap();
     assert!(place_md.contains("## Historical Chronicle"));
     assert!(place_md.contains("The Vitrification Cataclysm"));
 
@@ -1234,7 +1362,12 @@ fn test_carryable_books_items_histories_and_create_reference_doc() {
     let item_detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(item_detail["histories"].as_array().unwrap().len(), 1);
 
-    let (status, _, body) = dispatch_http(&engine, "GET", "/api/histories?entity_kind=establishment", b"");
+    let (status, _, body) = dispatch_http(
+        &engine,
+        "GET",
+        "/api/histories?entity_kind=establishment",
+        b"",
+    );
     assert_eq!(status, 200);
     let hist_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(hist_json["count"], 1);
@@ -1323,11 +1456,22 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
     let diag = execute_tool(&engine, "diagnose_campaign", json!({})).unwrap();
     assert_eq!(diag["healthy"], false);
     let findings = diag["findings"].as_array().unwrap();
-    assert!(findings.iter().any(|f| f["code"] == "MISLABELED_LORE_AS_TEXT" && f["entity_id"] == "grimoire-of-ash-echoes"));
-    assert!(findings.iter().any(|f| f["code"] == "MISLABELED_LORE_AS_ITEM" && f["entity_id"] == "sunfire-lantern"));
-    assert!(findings.iter().any(|f| f["code"] == "HISTORY_KIND_MISMATCH"));
-    assert!(findings.iter().any(|f| f["code"] == "DUPLICATE_NAME_SAME_REGISTER" && f["register"] == "lore"));
-    assert!(findings.iter().any(|f| f["code"] == "ORPHANED_DOC_FILE" && f["entity_id"] == "lore/stale-ghost.md"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "MISLABELED_LORE_AS_TEXT"
+            && f["entity_id"] == "grimoire-of-ash-echoes"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "MISLABELED_LORE_AS_ITEM" && f["entity_id"] == "sunfire-lantern"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "HISTORY_KIND_MISMATCH"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "DUPLICATE_NAME_SAME_REGISTER" && f["register"] == "lore"));
+    assert!(findings
+        .iter()
+        .any(|f| f["code"] == "ORPHANED_DOC_FILE" && f["entity_id"] == "lore/stale-ghost.md"));
 
     let (status, _, body) = dispatch_http(&engine, "GET", "/api/diagnostics", b"");
     assert_eq!(status, 200);
@@ -1348,7 +1492,11 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
     .unwrap();
     assert_eq!(rc_text["to_id"], "grimoire-of-ash-echoes");
     assert_eq!(rc_text["removed_source"], true);
-    assert!(engine.db().get_lore("grimoire-of-ash-echoes").unwrap().is_none());
+    assert!(engine
+        .db()
+        .get_lore("grimoire-of-ash-echoes")
+        .unwrap()
+        .is_none());
     assert!(engine.get_text("grimoire-of-ash-echoes").is_ok());
     // Also auto-synced as carryable CatalogItem!
     assert!(engine.get_catalog_item("grimoire-of-ash-echoes").is_ok());
@@ -1382,7 +1530,11 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
     )
     .unwrap();
     assert_eq!(
-        engine.get_character("aria-vale", None).unwrap().baseline.title,
+        engine
+            .get_character("aria-vale", None)
+            .unwrap()
+            .baseline
+            .title,
         "Senior Echo Scout"
     );
 
@@ -1397,7 +1549,11 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
     )
     .unwrap();
     assert_eq!(
-        engine.get_place("glass-hollow", None).unwrap().baseline.climate,
+        engine
+            .get_place("glass-hollow", None)
+            .unwrap()
+            .baseline
+            .climate,
         "Cold alpine basin"
     );
 
@@ -1412,7 +1568,12 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
     )
     .unwrap();
     assert_eq!(
-        engine.db().get_entity_history_by_id(bad_hist_id).unwrap().unwrap().entity_kind,
+        engine
+            .db()
+            .get_entity_history_by_id(bad_hist_id)
+            .unwrap()
+            .unwrap()
+            .entity_kind,
         "character"
     );
 
@@ -1458,7 +1619,11 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
     )
     .unwrap();
     assert_eq!(deleted["deleted"], true);
-    assert!(engine.db().get_entity_history_by_id(bad_hist_id).unwrap().is_none());
+    assert!(engine
+        .db()
+        .get_entity_history_by_id(bad_hist_id)
+        .unwrap()
+        .is_none());
 
     // Also fix the 2 broken parent_place references ("north-marches") caught by diagnostics!
     execute_tool(
@@ -1496,7 +1661,10 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
 
     let lore_res = execute_tool(&engine, "get_lore", json!({ "lore_id": "leyline-laws" })).unwrap();
     assert_eq!(lore_res["lore"]["id"], "leyline-laws");
-    assert!(lore_res["doc_path"].as_str().unwrap().contains("leyline-laws.md"));
+    assert!(lore_res["doc_path"]
+        .as_str()
+        .unwrap()
+        .contains("leyline-laws.md"));
 
     let clock_upd = execute_tool(
         &engine,
@@ -1511,10 +1679,16 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
     .unwrap();
     assert_eq!(clock_upd["clock"]["segments"], 8);
 
-    let backup_res = execute_tool(&engine, "backup_campaign", json!({ "label": "pre-audit" })).unwrap();
+    let backup_res =
+        execute_tool(&engine, "backup_campaign", json!({ "label": "pre-audit" })).unwrap();
     let backup_path = std::path::PathBuf::from(backup_res["backup_path"].as_str().unwrap());
     assert!(backup_path.exists());
-    let backup_filename = backup_path.file_name().unwrap().to_str().unwrap().to_string();
+    let backup_filename = backup_path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
 
     // 9. Verify rollback_to_event cleanly unwinds newly created lore, histories, items, relations AND prunes stale .md docs!
     let seq_before_temp = engine.db().list_all_events().unwrap().last().unwrap().seq;
@@ -1553,8 +1727,16 @@ fn test_diagnostics_editing_reclassify_merge_and_cleanup() {
         json!({ "to_seq": seq_before_temp }),
     )
     .unwrap();
-    assert!(engine.db().get_lore("temp-guild-rollback-test").unwrap().is_none());
-    assert!(engine.db().get_entity_history_by_id(hist_temp_id).unwrap().is_none());
+    assert!(engine
+        .db()
+        .get_lore("temp-guild-rollback-test")
+        .unwrap()
+        .is_none());
+    assert!(engine
+        .db()
+        .get_entity_history_by_id(hist_temp_id)
+        .unwrap()
+        .is_none());
     assert!(!tmp
         .path()
         .join("docs/lore/commerce/temp-guild-rollback-test.md")
@@ -1583,7 +1765,9 @@ fn test_oauth21_pkce_dcr_and_protected_hosted_mcp() {
     let mut engine = CampaignEngine::open(tmp.path()).unwrap();
     seed_test_fixture(&mut engine);
 
-    let oauth = Arc::new(Mutex::new(OAuthStore::new("gm-secret-passphrase".to_string())));
+    let oauth = Arc::new(Mutex::new(OAuthStore::new(
+        "gm-secret-passphrase".to_string(),
+    )));
     let origin = "https://chronicle-colab.trycloudflare.com";
 
     // 1. Unauthenticated POST /mcp must return 401 + WWW-Authenticate pointing to RFC 9728 metadata
@@ -1616,7 +1800,10 @@ fn test_oauth21_pkce_dcr_and_protected_hosted_mcp() {
     );
     assert_eq!(status, 200);
     let prm: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(prm["resource"], "https://chronicle-colab.trycloudflare.com/mcp");
+    assert_eq!(
+        prm["resource"],
+        "https://chronicle-colab.trycloudflare.com/mcp"
+    );
 
     let (status, _, _, body) = dispatch_http_with_oauth(
         &engine,
@@ -1629,8 +1816,14 @@ fn test_oauth21_pkce_dcr_and_protected_hosted_mcp() {
     );
     assert_eq!(status, 200);
     let asm: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(asm["token_endpoint"], "https://chronicle-colab.trycloudflare.com/oauth/token");
-    assert_eq!(asm["registration_endpoint"], "https://chronicle-colab.trycloudflare.com/oauth/register");
+    assert_eq!(
+        asm["token_endpoint"],
+        "https://chronicle-colab.trycloudflare.com/oauth/token"
+    );
+    assert_eq!(
+        asm["registration_endpoint"],
+        "https://chronicle-colab.trycloudflare.com/oauth/register"
+    );
 
     // 3. RFC 7591 Dynamic Client Registration
     let (status, _, _, body) = dispatch_http_with_oauth(
@@ -1663,7 +1856,9 @@ fn test_oauth21_pkce_dcr_and_protected_hosted_mcp() {
         b"",
     );
     assert_eq!(status, 200);
-    assert!(String::from_utf8(body).unwrap().contains("ChatGPT Remote MCP"));
+    assert!(String::from_utf8(body)
+        .unwrap()
+        .contains("ChatGPT Remote MCP"));
 
     // 5. Submit consent form with WRONG passphrase -> 403 Forbidden
     let bad_form = format!(
@@ -1729,7 +1924,10 @@ fn test_oauth21_pkce_dcr_and_protected_hosted_mcp() {
 
     // 8. Authenticated POST /mcp succeeds with the OAuth access_token!
     let mut auth_hdrs = BTreeMap::new();
-    auth_hdrs.insert("authorization".to_string(), format!("Bearer {access_token}"));
+    auth_hdrs.insert(
+        "authorization".to_string(),
+        format!("Bearer {access_token}"),
+    );
     let (status, _, _, body) = dispatch_http_with_oauth(
         &engine,
         &oauth,
@@ -1756,7 +1954,10 @@ fn test_oauth21_pkce_dcr_and_protected_hosted_mcp() {
     );
     assert_eq!(status, 200);
     let tok2: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert!(tok2["access_token"].as_str().unwrap().starts_with("chr_at_"));
+    assert!(tok2["access_token"]
+        .as_str()
+        .unwrap()
+        .starts_with("chr_at_"));
 }
 
 #[test]
@@ -1789,15 +1990,8 @@ fn test_chunked_transfer_encoding_and_well_known_variants() {
         "/.well-known/openid-configuration/mcp",
         "/mcp/.well-known/openid-configuration",
     ] {
-        let (status, _, _, body) = dispatch_http_with_oauth(
-            &engine,
-            &oauth,
-            origin,
-            "GET",
-            path,
-            BTreeMap::new(),
-            b"",
-        );
+        let (status, _, _, body) =
+            dispatch_http_with_oauth(&engine, &oauth, origin, "GET", path, BTreeMap::new(), b"");
         assert_eq!(status, 200, "Discovery path {path} should return 200");
         assert!(!body.is_empty());
     }
@@ -1845,7 +2039,15 @@ fn test_chunked_transfer_encoding_and_well_known_variants() {
             .as_str()
             .unwrap()
             .to_string();
-        let form = format!("client_id={cid}&redirect_uri=https%3A%2F%2Fexample.com%2Fcb&passphrase=gm-pass&decision=approve");
+        // OAuth 2.1: authorize requires an S256 PKCE challenge; token exchange requires
+        // client_id + redirect_uri + code_verifier.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = {
+            use sha2::{Digest, Sha256};
+            let d = Sha256::digest(verifier.as_bytes());
+            chronicle::oauth::base64url_nopad(&d)
+        };
+        let form = format!("client_id={cid}&redirect_uri=https%3A%2F%2Fexample.com%2Fcb&passphrase=gm-pass&decision=approve&code_challenge={challenge}&code_challenge_method=S256");
         let (st, _, hdrs, _) = dispatch_http_with_oauth(
             &engine,
             &oauth,
@@ -1856,9 +2058,21 @@ fn test_chunked_transfer_encoding_and_well_known_variants() {
             form.as_bytes(),
         );
         assert_eq!(st, 302);
-        let loc = hdrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).unwrap().1.clone();
-        let code = loc.split("code=").nth(1).unwrap().split('&').next().unwrap().to_string();
-        let tok_form = format!("grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fexample.com%2Fcb");
+        let loc = hdrs
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+            .unwrap()
+            .1
+            .clone();
+        let code = loc
+            .split("code=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .to_string();
+        let tok_form = format!("grant_type=authorization_code&code={code}&client_id={cid}&redirect_uri=https%3A%2F%2Fexample.com%2Fcb&code_verifier={verifier}");
         let (st, _, _, tok_body) = dispatch_http_with_oauth(
             &engine,
             &oauth,
@@ -1984,11 +2198,21 @@ fn test_phase1_resolution_profiles_tables_staged_loot_and_encounters() {
 
     // Check every expected hydrated modifier is present in the breakdown!
     let mods = preview["modifiers"].as_array().unwrap();
-    assert!(mods.iter().any(|m| m["source"] == "skill:Climbing and rough terrain" && m["value"] == 2));
-    assert!(mods.iter().any(|m| m["source"] == "equipment:Hemp Climbing Rope" && m["value"] == 1));
-    assert!(mods.iter().any(|m| m["source"] == "condition:Sprained Wrist" && m["value"] == -2));
-    assert!(mods.iter().any(|m| m["source"] == "weather:Heavy Rain" && m["value"] == -2));
-    assert!(mods.iter().any(|m| m["source"] == "place_condition:Loose Wet Ridge" && m["value"] == -1));
+    assert!(mods
+        .iter()
+        .any(|m| m["source"] == "skill:Climbing and rough terrain" && m["value"] == 2));
+    assert!(mods
+        .iter()
+        .any(|m| m["source"] == "equipment:Hemp Climbing Rope" && m["value"] == 1));
+    assert!(mods
+        .iter()
+        .any(|m| m["source"] == "condition:Sprained Wrist" && m["value"] == -2));
+    assert!(mods
+        .iter()
+        .any(|m| m["source"] == "weather:Heavy Rain" && m["value"] == -2));
+    assert!(mods
+        .iter()
+        .any(|m| m["source"] == "place_condition:Loose Wet Ridge" && m["value"] == -1));
     let expected_sum: i64 = mods.iter().map(|m| m["value"].as_i64().unwrap()).sum();
     assert_eq!(preview["modifier"], expected_sum);
 
@@ -2027,7 +2251,10 @@ fn test_phase1_resolution_profiles_tables_staged_loot_and_encounters() {
     .unwrap();
     let children = engine.db().list_causal_children(check_ev_id).unwrap();
     assert_eq!(children.len(), 1);
-    assert_eq!(children[0].seq, consequence_ev["event_seq"].as_i64().unwrap());
+    assert_eq!(
+        children[0].seq,
+        consequence_ev["event_seq"].as_i64().unwrap()
+    );
 
     // Confirm injury persists in subsequent scene context retrieval (Acceptance Test G)
     let ctx = execute_tool(
@@ -2222,11 +2449,19 @@ fn test_phase1_resolution_profiles_tables_staged_loot_and_encounters() {
         }),
     )
     .unwrap();
-    assert!(tmp.path().join("docs/tables/merchant-cart-loot.md").exists());
+    assert!(tmp
+        .path()
+        .join("docs/tables/merchant-cart-loot.md")
+        .exists());
     assert_eq!(tbl_res["table"]["version"], 1);
 
     // Draw 2 items without replacement in Spring -> winter-furs-only MUST be filtered out!
-    let aria_items_before = engine.get_character("aria-vale", None).unwrap().current.equipment.len();
+    let aria_items_before = engine
+        .get_character("aria-vale", None)
+        .unwrap()
+        .current
+        .equipment
+        .len();
     let draw = execute_tool(
         &engine,
         "draw_random_table",
@@ -2248,7 +2483,12 @@ fn test_phase1_resolution_profiles_tables_staged_loot_and_encounters() {
     assert_eq!(draw["draws"].as_array().unwrap().len(), 2);
     // CRITICAL: Loot MUST NOT be auto-granted into Aria's inventory on draw!
     assert_eq!(
-        engine.get_character("aria-vale", None).unwrap().current.equipment.len(),
+        engine
+            .get_character("aria-vale", None)
+            .unwrap()
+            .current
+            .equipment
+            .len(),
         aria_items_before
     );
     let disc_id = draw["staged_discovery"]["id"].as_str().unwrap().to_string();
@@ -2269,7 +2509,12 @@ fn test_phase1_resolution_profiles_tables_staged_loot_and_encounters() {
     assert_eq!(claim["claimed_items"].as_array().unwrap().len(), 1);
     assert_eq!(claim["discovery"]["status"], "partially_claimed");
     assert!(
-        engine.get_character("aria-vale", None).unwrap().current.equipment.len()
+        engine
+            .get_character("aria-vale", None)
+            .unwrap()
+            .current
+            .equipment
+            .len()
             > aria_items_before
     );
 
@@ -2283,7 +2528,10 @@ fn test_phase1_resolution_profiles_tables_staged_loot_and_encounters() {
             "item_indices": [0]
         }),
     );
-    assert!(dup_err.is_err(), "Re-claiming an already claimed discovery item must fail");
+    assert!(
+        dup_err.is_err(),
+        "Re-claiming an already claimed discovery item must fail"
+    );
 
     // Stateful without-replacement deck check: drawing again from the same deck_scope yields 0 entries until reset!
     let empty_draw = execute_tool(
@@ -2336,7 +2584,10 @@ fn test_phase1_resolution_profiles_tables_staged_loot_and_encounters() {
     )
     .unwrap();
     let enc_id = enc_start["encounter"]["id"].as_str().unwrap().to_string();
-    assert!(tmp.path().join(format!("docs/encounters/{enc_id}.md")).exists());
+    assert!(tmp
+        .path()
+        .join(format!("docs/encounters/{enc_id}.md"))
+        .exists());
 
     // Take an action with a resource delta & condition, then spend a reaction
     execute_tool(
@@ -2553,7 +2804,10 @@ fn test_phase2_epistemic_knowledge_autonomy_factions_and_pov_context() {
             "to_actor_ids": ["archivist-bren"]
         }),
     );
-    assert!(illegal_prop.is_err(), "Unaware NPC cannot truthfully propagate unknown claim");
+    assert!(
+        illegal_prop.is_err(),
+        "Unaware NPC cannot truthfully propagate unknown claim"
+    );
 
     //    Merchant Lin CAN propagate what he actually observed (with confidence decay + rumor drift!)
     let ok_prop = execute_tool(
@@ -2691,7 +2945,12 @@ fn test_phase2_epistemic_knowledge_autonomy_factions_and_pov_context() {
         .iter()
         .any(|c| c["claim_id"] == "aria-secret-manual-plan"));
     // Capacity constraints & projected upkeep must be computed deterministically
-    assert!(dossier["projected_upkeep"]["daily_rations"].as_i64().unwrap() >= 3);
+    assert!(
+        dossier["projected_upkeep"]["daily_rations"]
+            .as_i64()
+            .unwrap()
+            >= 3
+    );
     assert!(dossier["capacity_constraints"]
         .as_array()
         .unwrap()
@@ -2716,7 +2975,10 @@ fn test_phase2_epistemic_knowledge_autonomy_factions_and_pov_context() {
             ]
         }),
     );
-    assert!(epistemic_fail.is_err(), "Autonomy commit must reject actions relying on unlearned claims");
+    assert!(
+        epistemic_fail.is_err(),
+        "Autonomy commit must reject actions relying on unlearned claims"
+    );
 
     // Phase B Validator Guard 2: Spending more silver than faction owns MUST be blocked!
     let resource_fail = execute_tool(
@@ -2730,7 +2992,10 @@ fn test_phase2_epistemic_knowledge_autonomy_factions_and_pov_context() {
             "faction_resource_deltas": [{ "resource": "silver_taels", "delta": -999 }]
         }),
     );
-    assert!(resource_fail.is_err(), "Autonomy commit must block spending non-existent faction resources");
+    assert!(
+        resource_fail.is_err(),
+        "Autonomy commit must block spending non-existent faction resources"
+    );
 
     // Phase B Valid Commit: Gao independently fortifies camp, consumes 6 grain, advances his goal!
     let committed = execute_tool(
@@ -2768,7 +3033,10 @@ fn test_phase2_epistemic_knowledge_autonomy_factions_and_pov_context() {
 
     // Verify SHA-256 chain integrity across all Phase 1 + Phase 2 events!
     let (chain_ok, _) = engine.db().verify_event_chain().unwrap();
-    assert!(chain_ok, "SHA-256 hash chain must remain valid after Phase 2");
+    assert!(
+        chain_ok,
+        "SHA-256 hash chain must remain valid after Phase 2"
+    );
 }
 
 #[test]
@@ -2887,7 +3155,10 @@ fn test_phase3_and_phase4_travel_ripple_economy_law_injuries_crafting_and_advanc
     .unwrap();
     assert_eq!(plan_before["viable"], true);
     assert_eq!(plan_before["total_distance_km"], 10.0);
-    assert!(plan_before["rerouted_around"].as_array().unwrap().is_empty());
+    assert!(plan_before["rerouted_around"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let prices_before = execute_tool(
         &engine,
@@ -2895,7 +3166,9 @@ fn test_phase3_and_phase4_travel_ripple_economy_law_injuries_crafting_and_advanc
         json!({ "action": "get_market_prices", "place_id": "river-market" }),
     )
     .unwrap();
-    let grain_price_before = prices_before["commodities"][0]["live_price"].as_i64().unwrap();
+    let grain_price_before = prices_before["commodities"][0]["live_price"]
+        .as_i64()
+        .unwrap();
     assert_eq!(grain_price_before, 20);
 
     // DESTROY OLD STONE BRIDGE!
@@ -2944,12 +3217,17 @@ fn test_phase3_and_phase4_travel_ripple_economy_law_injuries_crafting_and_advanc
         json!({ "action": "get_market_prices", "place_id": "river-market" }),
     )
     .unwrap();
-    let grain_price_after = prices_after["commodities"][0]["live_price"].as_i64().unwrap();
+    let grain_price_after = prices_after["commodities"][0]["live_price"]
+        .as_i64()
+        .unwrap();
     assert!(
         grain_price_after > grain_price_before,
         "Destroyed bridge must raise grain price (before={grain_price_before}, after={grain_price_after})"
     );
-    assert!(!prices_after["disrupted_supply_lines"].as_array().unwrap().is_empty());
+    assert!(!prices_after["disrupted_supply_lines"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     // Advance travel along the detour & explore destination
     let adv_travel = execute_tool(
@@ -2966,7 +3244,12 @@ fn test_phase3_and_phase4_travel_ripple_economy_law_injuries_crafting_and_advanc
     .unwrap();
     assert!(adv_travel["event_seq"].as_i64().is_some());
     assert_eq!(
-        engine.get_character("aria-vale", None).unwrap().current.current_location.as_deref(),
+        engine
+            .get_character("aria-vale", None)
+            .unwrap()
+            .current
+            .current_location
+            .as_deref(),
         Some("river-market")
     );
 
@@ -3248,7 +3531,10 @@ fn test_phase3_and_phase4_travel_ripple_economy_law_injuries_crafting_and_advanc
 
     // Final SHA-256 ledger integrity check across ALL 4 phases!
     let (chain_ok, total_ev) = engine.db().verify_event_chain().unwrap();
-    assert!(chain_ok, "SHA-256 hash chain must remain 100% valid across Phases 1-4");
+    assert!(
+        chain_ok,
+        "SHA-256 hash chain must remain 100% valid across Phases 1-4"
+    );
     assert!(total_ev > 20);
 }
 
@@ -3266,7 +3552,12 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     // =========================================================================
     // 1. P0 #3.1: database_identity in campaign_status + backup reporting
     // =========================================================================
-    let bkp = execute_tool(&engine, "backup_campaign", json!({ "label": "audit-check" })).unwrap();
+    let bkp = execute_tool(
+        &engine,
+        "backup_campaign",
+        json!({ "label": "audit-check" }),
+    )
+    .unwrap();
     assert!(bkp["backup_path"].as_str().is_some());
 
     let status = execute_tool(&engine, "campaign_status", json!({})).unwrap();
@@ -3450,11 +3741,10 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
         }),
     )
     .unwrap();
-    assert!(unknown_dry["warnings"]
-        .as_array()
+    assert!(unknown_dry["warnings"].as_array().unwrap().iter().any(|w| w
+        .as_str()
         .unwrap()
-        .iter()
-        .any(|w| w.as_str().unwrap().contains("Unknown skill 'Nonexistent Skill'")));
+        .contains("Unknown skill 'Nonexistent Skill'")));
 
     let unknown_live = execute_tool(
         &engine,
@@ -3473,7 +3763,10 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
         .as_array()
         .unwrap()
         .iter()
-        .any(|w| w.as_str().unwrap().contains("Unknown skill 'Nonexistent Skill'")));
+        .any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("Unknown skill 'Nonexistent Skill'")));
 
     // Strict validation rejects unknown skill BEFORE rolling (both dry_run and live!)
     let strict_err = execute_tool(
@@ -3488,7 +3781,10 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
             "strict_validation": true
         }),
     );
-    assert!(strict_err.is_err(), "strict_validation: true must reject unknown skill");
+    assert!(
+        strict_err.is_err(),
+        "strict_validation: true must reject unknown skill"
+    );
 
     // Contest validation
     let contest_warn = execute_tool(
@@ -3620,26 +3916,44 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
         .or_else(|| pc_ctx["context_markdown"].as_str())
         .or_else(|| pc_ctx["markdown"].as_str())
         .unwrap();
-    assert!(!pc_md.contains("SECRET_BODY_MECHANISM_MARKER"), "GM-secret lore leaked to PC POV!");
-    assert!(!pc_md.contains("SECRET_CLAIM_TRUTH_MARKER"), "GM-secret knowledge claim leaked to PC POV!");
-    assert!(!pc_md.contains("SECRET_HISTORY_MARKER"), "GM-secret history leaked to PC POV!");
-    assert!(!pc_md.contains("SECRET_RELATION_MARKER"), "GM-secret relation leaked to PC POV!");
+    assert!(
+        !pc_md.contains("SECRET_BODY_MECHANISM_MARKER"),
+        "GM-secret lore leaked to PC POV!"
+    );
+    assert!(
+        !pc_md.contains("SECRET_CLAIM_TRUTH_MARKER"),
+        "GM-secret knowledge claim leaked to PC POV!"
+    );
+    assert!(
+        !pc_md.contains("SECRET_HISTORY_MARKER"),
+        "GM-secret history leaked to PC POV!"
+    );
+    assert!(
+        !pc_md.contains("SECRET_RELATION_MARKER"),
+        "GM-secret relation leaked to PC POV!"
+    );
 
     // =========================================================================
     // 5. HTTP Security Hardening: OAuth brute-force lockout + HTTP file guard
     // =========================================================================
     let mut store = OAuthStore::new("super-secret-gm-key".to_string());
-    let bad_form = b"client_id=test&redirect_uri=https://example.com/cb&passphrase=wrong&decision=approve";
+    let bad_form = b"client_id=test&redirect_uri=https://example.com/cb&passphrase=wrong&decision=approve&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URrbu3J8XPbbmQ&code_challenge_method=S256";
     for attempt in 1..=4 {
         let r = store.handle_authorize_post(bad_form);
         assert_eq!(r.status, 403, "Attempt {attempt} should return 403");
     }
     let r5 = store.handle_authorize_post(bad_form);
-    assert_eq!(r5.status, 429, "5th failed passphrase attempt must trigger 429 lockout");
-    assert!(r5.extra_headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("retry-after")));
+    assert_eq!(
+        r5.status, 429,
+        "5th failed passphrase attempt must trigger 429 lockout"
+    );
+    assert!(r5
+        .extra_headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("retry-after")));
     // Even the right passphrase is rejected during active lockout
     let r_locked = store.handle_authorize_post(
-        b"client_id=test&redirect_uri=https://example.com/cb&passphrase=super-secret-gm-key&decision=approve",
+        b"client_id=test&redirect_uri=https://example.com/cb&passphrase=super-secret-gm-key&decision=approve&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URrbu3J8XPbbmQ&code_challenge_method=S256",
     );
     assert_eq!(r_locked.status, 429);
 
@@ -3733,6 +4047,7 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
         let mut stmt = conn
             .prepare("SELECT seq, session_number, world_time, real_timestamp, location_id, summary, payload_json FROM events ORDER BY seq ASC")
             .unwrap();
+        #[allow(clippy::type_complexity)]
         let rows: Vec<(i64, u32, String, String, Option<String>, String, String)> = stmt
             .query_map([], |r| {
                 Ok((
@@ -3766,7 +4081,11 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
             hasher.update(sum.as_bytes());
             hasher.update(b"|");
             hasher.update(pjson.as_bytes());
-            let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            let hash: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             conn.execute(
                 "UPDATE events SET prev_hash = ?1, hash = ?2 WHERE seq = ?3",
                 rusqlite::params![prev, hash, seq],
@@ -3784,7 +4103,10 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     );
     let diag = diagnose_campaign(&engine).unwrap();
     assert!(
-        !diag.findings.iter().any(|i| i.code == "LEDGER_CHAIN_INVALID"),
+        !diag
+            .findings
+            .iter()
+            .any(|i| i.code == "LEDGER_CHAIN_INVALID"),
         "diagnose_campaign must not flag legacy schema evolution as tampering"
     );
 
@@ -3814,10 +4136,19 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     let tmp_bak = TempDir::new().unwrap();
     let mut eng_bak = CampaignEngine::open(tmp_bak.path()).unwrap();
     seed_test_fixture(&mut eng_bak);
-    let bkp_res = execute_tool(&eng_bak, "backup_campaign", json!({ "label": "legacy-10col" })).unwrap();
+    let bkp_res = execute_tool(
+        &eng_bak,
+        "backup_campaign",
+        json!({ "label": "legacy-10col" }),
+    )
+    .unwrap();
     let bkp_path = std::path::PathBuf::from(bkp_res["backup_path"].as_str().unwrap());
     let bkp_name = bkp_path.file_name().unwrap().to_string_lossy().to_string();
-    let orig_events = eng_bak.db().verify_event_chain_detailed().unwrap().total_events;
+    let orig_events = eng_bak
+        .db()
+        .verify_event_chain_detailed()
+        .unwrap()
+        .total_events;
 
     // Downgrade the backup snapshot's `events` table to 10 columns & `relations` to 5 columns
     // (exactly matching a pre-Phase-1 Chronicle backup!) and drop a Phase-2 table (`factions`).
@@ -3862,6 +4193,60 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
              PRAGMA foreign_keys = ON;",
         )
         .unwrap();
+        // A REAL pre-Phase-1 backup carries legacy (v1) digests that only cover the ten
+        // surviving columns. Recompute the v1 chain over the downgraded snapshot so the
+        // fixture faithfully simulates an old Chronicle backup (post-Phase-2 builds hash
+        // all thirteen columns, which cannot survive dropping the extra columns).
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, session_number, world_time, real_timestamp, location_id,
+                        summary, payload_json FROM events ORDER BY seq ASC",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect::<Vec<_>>();
+        drop(stmt);
+        let mut prev = "GENESIS".to_string();
+        for (seq, sess, wt, ts, loc, sum, pjson) in rows {
+            let mut hasher = Sha256::new();
+            hasher.update(prev.as_bytes());
+            hasher.update(b"|");
+            hasher.update(sess.to_string().as_bytes());
+            hasher.update(b"|");
+            hasher.update(wt.as_bytes());
+            hasher.update(b"|");
+            hasher.update(ts.as_bytes());
+            hasher.update(b"|");
+            hasher.update(loc.as_deref().unwrap_or("").as_bytes());
+            hasher.update(b"|");
+            hasher.update(sum.as_bytes());
+            hasher.update(b"|");
+            hasher.update(pjson.as_bytes());
+            let hash: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            conn.execute(
+                "UPDATE events SET prev_hash = ?1, hash = ?2 WHERE seq = ?3",
+                rusqlite::params![prev, hash, seq],
+            )
+            .unwrap();
+            prev = hash;
+        }
     }
 
     // Mutate live DB after backup so we prove restore actually rewinds cleanly
@@ -3872,7 +4257,11 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     )
     .unwrap();
     assert_eq!(
-        eng_bak.db().verify_event_chain_detailed().unwrap().total_events,
+        eng_bak
+            .db()
+            .verify_event_chain_detailed()
+            .unwrap()
+            .total_events,
         orig_events + 1
     );
 
@@ -3885,7 +4274,10 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     .unwrap();
     assert!(restored["restored_from"].as_str().is_some());
     let post_chain = eng_bak.db().verify_event_chain_detailed().unwrap();
-    assert!(post_chain.valid, "Hash chain must remain valid after cross-version backup restore");
+    assert!(
+        post_chain.valid,
+        "Hash chain must remain valid after cross-version backup restore"
+    );
     assert_eq!(post_chain.total_events, orig_events);
 
     // =========================================================================
@@ -3908,8 +4300,19 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
         )
         .unwrap();
     }
-    let bounded_char = execute_tool(&eng_bak, "get_character", json!({ "character_id": "aria-vale" })).unwrap();
-    assert_eq!(bounded_char["character"]["event_log"].as_array().unwrap().len(), 10);
+    let bounded_char = execute_tool(
+        &eng_bak,
+        "get_character",
+        json!({ "character_id": "aria-vale" }),
+    )
+    .unwrap();
+    assert_eq!(
+        bounded_char["character"]["event_log"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
     assert!(bounded_char["total_event_count"].as_u64().unwrap() > 10);
     let full_char = execute_tool(
         &eng_bak,
@@ -3917,7 +4320,13 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
         json!({ "character_id": "aria-vale", "event_log_limit": 0 }),
     )
     .unwrap();
-    assert!(full_char["character"]["event_log"].as_array().unwrap().len() > 10);
+    assert!(
+        full_char["character"]["event_log"]
+            .as_array()
+            .unwrap()
+            .len()
+            > 10
+    );
 
     // Over HTTP (/mcp), local host path prefixes MUST be stripped from campaign_status & get_character
     let status_rpc = json!({
@@ -3959,7 +4368,11 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     assert_eq!(batch["event_seqs"].as_array().unwrap().len(), 3);
     assert!(!batch["world_time"].as_str().unwrap().is_empty());
     let receipt = batch["receipt"].as_str().unwrap();
-    assert!(receipt.contains("advance_time") && receipt.contains("resolve_check") && receipt.contains("log_event"));
+    assert!(
+        receipt.contains("advance_time")
+            && receipt.contains("resolve_check")
+            && receipt.contains("log_event")
+    );
 
     // Verify search_knowledge has readOnlyHint: true
     let tools = chronicle::mcp::all_tool_definitions();
@@ -3972,7 +4385,11 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     assert_eq!(sk_tool["annotations"]["readOnlyHint"], true);
 
     // Shorthand 1-call beat checkpointing via commit_turn (advance_minutes + trailing log, no actions required!)
-    let ev_before_shorthand = eng_bak.db().verify_event_chain_detailed().unwrap().total_events;
+    let ev_before_shorthand = eng_bak
+        .db()
+        .verify_event_chain_detailed()
+        .unwrap()
+        .total_events;
     let beat = execute_tool(
         &eng_bak,
         "commit_turn",
@@ -3991,7 +4408,11 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     assert_eq!(beat["committed_actions"], 2);
     assert_eq!(beat["event_seqs"].as_array().unwrap().len(), 2);
     assert_eq!(
-        eng_bak.db().verify_event_chain_detailed().unwrap().total_events,
+        eng_bak
+            .db()
+            .verify_event_chain_detailed()
+            .unwrap()
+            .total_events,
         ev_before_shorthand + 2
     );
 
@@ -4010,7 +4431,11 @@ fn test_audit_fixes_hash_chain_schema_compat_routes_skill_validation_and_secret_
     assert!(ctx_str.contains("Agreed to Escort Caravan"));
 
     // Previously unlogged mutators (set_item_economics, update_place_spatial) now append ledger events
-    let ev_before_mut = eng_bak.db().verify_event_chain_detailed().unwrap().total_events;
+    let ev_before_mut = eng_bak
+        .db()
+        .verify_event_chain_detailed()
+        .unwrap()
+        .total_events;
     execute_tool(
         &eng_bak,
         "manage_economy",
@@ -4116,7 +4541,10 @@ fn test_verbatim_chunked_file_reads_dnd_skill_table_xp_and_dc_rubric() {
             break;
         }
     }
-    assert!(chunk_calls >= 3, "Expected >= 3 chunks for 15k+ char file, got {chunk_calls}");
+    assert!(
+        chunk_calls >= 3,
+        "Expected >= 3 chunks for 15k+ char file, got {chunk_calls}"
+    );
     assert_eq!(
         reassembled, big_doc,
         "Reassembled multi-chunk read_campaign_file content must be 100% verbatim!"
@@ -4211,11 +4639,15 @@ fn test_verbatim_chunked_file_reads_dnd_skill_table_xp_and_dc_rubric() {
     assert_eq!(check1["dc_breakdown"]["final_dc"], 22);
     let mods1 = check1["modifiers"].as_array().unwrap();
     assert!(
-        mods1.iter().any(|m| m["source"] == "stat:Dexterity" && m["value"] == 4),
+        mods1
+            .iter()
+            .any(|m| m["source"] == "stat:Dexterity" && m["value"] == 4),
         "Dexterity 18 must auto-hydrate as +4 for Stealth! Got: {mods1:?}"
     );
     assert!(
-        mods1.iter().any(|m| m["source"] == "skill:Stealth" && m["value"] == 0),
+        mods1
+            .iter()
+            .any(|m| m["source"] == "skill:Stealth" && m["value"] == 0),
         "Untrained standard skill Stealth should add +0 proficiency, got: {mods1:?}"
     );
     // Automatic Skill XP awarded on live check!
@@ -4259,16 +4691,26 @@ fn test_verbatim_chunked_file_reads_dnd_skill_table_xp_and_dc_rubric() {
         let roll = chk["roll"].as_i64().unwrap();
         let total = chk["total"].as_i64().unwrap();
         let mods = chk["modifiers"].as_array().unwrap();
-        assert!(mods.iter().any(|m| m["source"] == "stat:Dexterity" && m["value"] == 4));
-        assert!(mods.iter().any(|m| m["source"] == "skill:Stealth" && m["value"] == 4));
+        assert!(mods
+            .iter()
+            .any(|m| m["source"] == "stat:Dexterity" && m["value"] == 4));
+        assert!(mods
+            .iter()
+            .any(|m| m["source"] == "skill:Stealth" && m["value"] == 4));
         assert!(total >= roll + 8 || chk["modifier"].as_i64().unwrap() != 8);
         if total > 20 {
             saw_over_20 = true;
-            assert!(matches!(chk["outcome"].as_str().unwrap(), "success" | "critical_success"));
+            assert!(matches!(
+                chk["outcome"].as_str().unwrap(),
+                "success" | "critical_success"
+            ));
             break;
         }
     }
-    assert!(saw_over_20, "d20 + stat (+4) + skill proficiency (+4) must exceed 20 on high rolls!");
+    assert!(
+        saw_over_20,
+        "d20 + stat (+4) + skill proficiency (+4) must exceed 20 on high rolls!"
+    );
 
     // Final ledger chain remains 100% valid
     let chain = engine.db().verify_event_chain_detailed().unwrap();
@@ -4276,8 +4718,16 @@ fn test_verbatim_chunked_file_reads_dnd_skill_table_xp_and_dc_rubric() {
 
     // 3. Auto-scaled Skill XP on a 0-100 custom XP curve (no more 1-afternoon Mastery!)
     let curve_100 = vec![
-        chronicle::mechanics::SkillXpThreshold { rank: "Unfamiliar".into(), min_xp: 0, bonus: 0 },
-        chronicle::mechanics::SkillXpThreshold { rank: "Mastery".into(), min_xp: 100, bonus: 5 },
+        chronicle::mechanics::SkillXpThreshold {
+            rank: "Unfamiliar".into(),
+            min_xp: 0,
+            bonus: 0,
+        },
+        chronicle::mechanics::SkillXpThreshold {
+            rank: "Mastery".into(),
+            min_xp: 100,
+            bonus: 5,
+        },
     ];
     let small_xp = chronicle::mechanics::calculate_skill_xp_gain("success", 15, &curve_100);
     assert!(
@@ -4286,9 +4736,9 @@ fn test_verbatim_chunked_file_reads_dnd_skill_table_xp_and_dc_rubric() {
     );
 
     // 4. Web GM Studio OAuth Sign-In (`POST /oauth/ui-login` -> unlocks `/api/status`)
-    let oauth = std::sync::Arc::new(std::sync::Mutex::new(
-        chronicle::oauth::OAuthStore::new("gm-ui-pass-123".to_string()),
-    ));
+    let oauth = std::sync::Arc::new(std::sync::Mutex::new(chronicle::oauth::OAuthStore::new(
+        "gm-ui-pass-123".to_string(),
+    )));
     let (st_unauth, _, _, _) = chronicle::web::dispatch_http_with_oauth(
         &engine,
         &oauth,
@@ -4413,7 +4863,12 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     )
     .unwrap();
 
-    let ladders = execute_tool(&engine, "manage_progression", json!({ "action": "list_ladders" })).unwrap();
+    let ladders = execute_tool(
+        &engine,
+        "manage_progression",
+        json!({ "action": "list_ladders" }),
+    )
+    .unwrap();
     assert_eq!(ladders["count"], 5);
 
     // 2. Enroll THREE parallel tracks simultaneously on Aria Vale!
@@ -4521,7 +4976,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     )
     .unwrap();
     assert_eq!(bt_ok["succeeded"], true);
-    assert_eq!(bt_ok["track"]["major_stage_name"], "Foundation Establishment");
+    assert_eq!(
+        bt_ok["track"]["major_stage_name"],
+        "Foundation Establishment"
+    );
     assert_eq!(bt_ok["track"]["sub_stage"], 1);
     assert_eq!(bt_ok["track"]["at_bottleneck"], false);
     assert_eq!(bt_ok["track"]["check_modifier"], 3);
@@ -4545,11 +5003,13 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     .unwrap();
     let mods = med_chk["modifiers"].as_array().unwrap();
     assert!(
-        mods.iter().any(|m| m["source"] == "progression:qi-cultivation" && m["value"] == 3),
+        mods.iter()
+            .any(|m| m["source"] == "progression:qi-cultivation" && m["value"] == 3),
         "Expected progression:qi-cultivation (+3) auto-hydrated! Got: {mods:?}"
     );
     assert!(
-        mods.iter().any(|m| m["source"] == "progression:still-water-manual" && m["value"] == 2),
+        mods.iter()
+            .any(|m| m["source"] == "progression:still-water-manual" && m["value"] == 2),
         "Expected progression:still-water-manual (+2) auto-hydrated! Got: {mods:?}"
     );
 
@@ -4576,7 +5036,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
             "xp": 100
         }),
     );
-    assert!(halt_err.is_err(), "Halted track must refuse XP advancement until cleared");
+    assert!(
+        halt_err.is_err(),
+        "Halted track must refuse XP advancement until cleared"
+    );
 
     // 7. Flat D&D Level 1-20 & Sci-Fi Tier 1-5 ladders work identically on another character
     execute_tool(
@@ -4621,7 +5084,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
         json!({ "character_ids": ["aria-vale"], "perspective": "gm", "format": "markdown" }),
     )
     .unwrap();
-    let gm_str = gm_ctx.as_str().or_else(|| gm_ctx["context_markdown"].as_str()).unwrap();
+    let gm_str = gm_ctx
+        .as_str()
+        .or_else(|| gm_ctx["context_markdown"].as_str())
+        .unwrap();
     assert!(gm_str.contains("Foundation Establishment"));
     assert!(gm_str.contains("SECRET_BLUEPRINT_MISMATCH_MARKER"));
 
@@ -4631,7 +5097,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
         json!({ "character_ids": ["aria-vale"], "perspective": "aria-vale", "include_gm_secrets": true, "format": "markdown" }),
     )
     .unwrap();
-    let pc_str = pc_ctx.as_str().or_else(|| pc_ctx["context_markdown"].as_str()).unwrap();
+    let pc_str = pc_ctx
+        .as_str()
+        .or_else(|| pc_ctx["context_markdown"].as_str())
+        .unwrap();
     assert!(pc_str.contains("Foundation Establishment"));
     assert!(
         !pc_str.contains("SECRET_BLUEPRINT_MISMATCH_MARKER"),
@@ -4639,9 +5108,9 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     );
 
     // 9. Web GM Studio UI & REST Progression endpoints verification
-    let oauth = std::sync::Arc::new(std::sync::Mutex::new(
-        chronicle::oauth::OAuthStore::new("gm-prog-pass".to_string()),
-    ));
+    let oauth = std::sync::Arc::new(std::sync::Mutex::new(chronicle::oauth::OAuthStore::new(
+        "gm-prog-pass".to_string(),
+    )));
     let (st_ui, _, _, ui_body) = chronicle::web::dispatch_http_with_oauth(
         &engine,
         &oauth,
@@ -4686,7 +5155,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     assert_eq!(st_char, 200);
     let char_json: serde_json::Value = serde_json::from_slice(&char_body).unwrap();
     assert_eq!(char_json["progression_tracks"].as_array().unwrap().len(), 3);
-    assert_eq!(char_json["progression_ladders"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        char_json["progression_ladders"].as_array().unwrap().len(),
+        5
+    );
 
     let (st_prog, _, _, prog_body) = chronicle::web::dispatch_http_with_oauth(
         &engine,
@@ -4762,7 +5234,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     )
     .unwrap();
     assert_eq!(stg_reset["track"]["current_xp"], 0);
-    assert_eq!(stg_reset["track"]["major_stage_name"], "Foundation Establishment");
+    assert_eq!(
+        stg_reset["track"]["major_stage_name"],
+        "Foundation Establishment"
+    );
 
     // 10c. Full track reset back to Stage 0, Sub-stage 1, 0 XP
     let full_reset = execute_tool(
@@ -4795,7 +5270,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     )
     .unwrap();
     assert_eq!(rem["removed"], true);
-    assert!(engine.list_character_progressions("archivist-bren").unwrap().is_empty());
+    assert!(engine
+        .list_character_progressions("archivist-bren")
+        .unwrap()
+        .is_empty());
 
     // 10e. Skill XP negative delta (revert) & reset_xp recalculate rank/modifier downwards cleanly!
     execute_tool(
@@ -4810,7 +5288,12 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     )
     .unwrap();
     let after_award = engine.get_character("aria-vale", None).unwrap();
-    let st_awarded = after_award.current.skills.iter().find(|s| s.name == "Stealth").unwrap();
+    let st_awarded = after_award
+        .current
+        .skills
+        .iter()
+        .find(|s| s.name == "Stealth")
+        .unwrap();
     assert!(st_awarded.xp >= 500);
     assert_ne!(st_awarded.rank, "Untrained");
 
@@ -4873,7 +5356,10 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
         }),
     )
     .unwrap();
-    assert_eq!(linked_track["track"]["source_text_id"], "still-water-manual");
+    assert_eq!(
+        linked_track["track"]["source_text_id"],
+        "still-water-manual"
+    );
     assert_eq!(
         linked_track["track"]["manual_title"],
         "Still Water Mirroring the Moon Codex"
@@ -4922,7 +5408,8 @@ fn test_stateful_progression_xianxia_parallel_manuals_bottlenecks_and_scifi_leve
     engine.compile_docs().unwrap();
     let aria_md_manual =
         std::fs::read_to_string(tmp.path().join("docs/characters/aria-vale.md")).unwrap();
-    assert!(aria_md_manual.contains("[Still Water Mirroring the Moon Codex](../texts/still-water-manual.md)"));
+    assert!(aria_md_manual
+        .contains("[Still Water Mirroring the Moon Codex](../texts/still-water-manual.md)"));
     assert!(aria_md_manual.contains("9-count exhale"));
     assert!(aria_md_manual.contains("Mirror Moon Palm"));
     assert!(aria_md_manual.contains("counter-clockwise"));
@@ -5087,7 +5574,13 @@ fn test_dedicated_player_character_sheet_avatar_titles_and_segregated_xp() {
     .unwrap();
 
     // 4. Segregated Stat Training XP (auto-promotes +1 live stat, reverts negative XP, spends free stat point)
-    let before_con = *engine.get_character("aria-vale", None).unwrap().current.stats.get("Constitution").unwrap_or(&0);
+    let before_con = *engine
+        .get_character("aria-vale", None)
+        .unwrap()
+        .current
+        .stats
+        .get("Constitution")
+        .unwrap_or(&0);
     let st_xp = execute_tool(
         &engine,
         "manage_player_character",
@@ -5102,7 +5595,13 @@ fn test_dedicated_player_character_sheet_avatar_titles_and_segregated_xp() {
     .unwrap();
     assert_eq!(st_xp["points_promoted"], 1);
     assert_eq!(st_xp["entry"]["current_xp"], 20);
-    let after_con = *engine.get_character("aria-vale", None).unwrap().current.stats.get("Constitution").unwrap();
+    let after_con = *engine
+        .get_character("aria-vale", None)
+        .unwrap()
+        .current
+        .stats
+        .get("Constitution")
+        .unwrap();
     assert_eq!(after_con, before_con + 1);
 
     // Award & spend 1 unspent stat point
@@ -5201,7 +5700,10 @@ fn test_dedicated_player_character_sheet_avatar_titles_and_segregated_xp() {
         json!({ "character_ids": ["aria-vale"], "perspective": "aria-vale", "include_gm_secrets": true, "format": "markdown" }),
     )
     .unwrap();
-    let pc_str = pc_ctx.as_str().or_else(|| pc_ctx["context_markdown"].as_str()).unwrap();
+    let pc_str = pc_ctx
+        .as_str()
+        .or_else(|| pc_ctx["context_markdown"].as_str())
+        .unwrap();
     assert!(pc_str.contains("Lantern-Bearer of Glass Hollow"));
     assert!(pc_str.contains("Ridge Scout Cloak"));
     assert!(pc_str.contains("Ridge Scout"));
@@ -5211,9 +5713,9 @@ fn test_dedicated_player_character_sheet_avatar_titles_and_segregated_xp() {
     );
 
     // 8. REST GET /api/pc & Web GM Studio HTML verification
-    let oauth = std::sync::Arc::new(std::sync::Mutex::new(
-        chronicle::oauth::OAuthStore::new("gm-pc-pass".to_string()),
-    ));
+    let oauth = std::sync::Arc::new(std::sync::Mutex::new(chronicle::oauth::OAuthStore::new(
+        "gm-pc-pass".to_string(),
+    )));
     let (_, _, _, login_body) = chronicle::web::dispatch_http_with_oauth(
         &engine,
         &oauth,
@@ -5412,7 +5914,10 @@ fn test_living_world_prominent_npc_travel_networking_detours_and_rumors() {
     .unwrap();
     assert!(tick1["npc_movements"]["events_count"].as_u64().unwrap() >= 1);
     let bren_now = engine.get_character("archivist-bren", None).unwrap();
-    assert_eq!(bren_now.current.current_location.as_deref(), Some("salt-quay"));
+    assert_eq!(
+        bren_now.current.current_location.as_deref(),
+        Some("salt-quay")
+    );
     let bren_prof = engine.get_character_profile("archivist-bren").unwrap();
     assert_eq!(bren_prof.mobility.current_status, "visiting");
     assert!(
@@ -5422,7 +5927,9 @@ fn test_living_world_prominent_npc_travel_networking_detours_and_rumors() {
     // Guildmaster Lin organically learned the public grain claim from networking with Bren!
     let lin_beliefs = engine.db().list_beliefs_for_actor("merchant-lin").unwrap();
     assert!(
-        lin_beliefs.iter().any(|b| b.claim_id == "grain-shortage-north"),
+        lin_beliefs
+            .iter()
+            .any(|b| b.claim_id == "grain-shortage-north"),
         "Networking arrival should organically propagate public rumors between prominent figures!"
     );
 
@@ -5471,20 +5978,26 @@ fn test_living_world_prominent_npc_travel_networking_detours_and_rumors() {
     let bren_stranded = engine.get_character_profile("archivist-bren").unwrap();
     assert_eq!(bren_stranded.mobility.current_status, "stranded");
     assert_eq!(
-        engine.get_character("archivist-bren", None).unwrap().current.current_location.as_deref(),
+        engine
+            .get_character("archivist-bren", None)
+            .unwrap()
+            .current
+            .current_location
+            .as_deref(),
         Some("salt-quay"),
         "Stranded NPC must NOT teleport across severed routes!"
     );
 
     // 5. Compiled Markdown, REST `/api/world/movements`, and Web UI verification
     engine.compile_docs().unwrap();
-    let bren_md = std::fs::read_to_string(tmp.path().join("docs/characters/archivist-bren.md")).unwrap();
+    let bren_md =
+        std::fs::read_to_string(tmp.path().join("docs/characters/archivist-bren.md")).unwrap();
     assert!(bren_md.contains("### Mobility, Business Travel & Networking"));
     assert!(bren_md.contains("Recent Business & Networking Engagements"));
 
-    let oauth = std::sync::Arc::new(std::sync::Mutex::new(
-        chronicle::oauth::OAuthStore::new("gm-mv-pass".to_string()),
-    ));
+    let oauth = std::sync::Arc::new(std::sync::Mutex::new(chronicle::oauth::OAuthStore::new(
+        "gm-mv-pass".to_string(),
+    )));
     let (_, _, _, login_body) = chronicle::web::dispatch_http_with_oauth(
         &engine,
         &oauth,
@@ -5617,7 +6130,11 @@ fn test_sparse_multiscale_2d_map_grids_compass_fog_and_atlas_api() {
     assert_eq!(batch["updated_count"], 4);
 
     // Anchoring a place on (x, y) automatically syncs PlaceSpatialExt.coordinates!
-    let gh_sp = engine.db().get_place_spatial("glass-hollow").unwrap().unwrap();
+    let gh_sp = engine
+        .db()
+        .get_place_spatial("glass-hollow")
+        .unwrap()
+        .unwrap();
     assert_eq!(gh_sp.coordinates, Some([4.0, 5.0]));
     assert_eq!(gh_sp.map_region, "valley-region");
 
@@ -5628,7 +6145,10 @@ fn test_sparse_multiscale_2d_map_grids_compass_fog_and_atlas_api() {
         json!({ "place_id": "glass-hollow", "perspective": "gm", "include_gm_secrets": true, "format": "markdown" }),
     )
     .unwrap();
-    let gm_str = gm_ctx.as_str().or_else(|| gm_ctx["context_markdown"].as_str()).unwrap();
+    let gm_str = gm_ctx
+        .as_str()
+        .or_else(|| gm_ctx["context_markdown"].as_str())
+        .unwrap();
     assert!(gm_str.contains("Glass Valley Regional Atlas"));
     assert!(gm_str.contains("N (4,4): mountain [Landmark: Whispering Ridge]"));
     assert!(gm_str.contains("SECRET_CELL_AMBUSH_MARKER"));
@@ -5641,7 +6161,10 @@ fn test_sparse_multiscale_2d_map_grids_compass_fog_and_atlas_api() {
         json!({ "place_id": "glass-hollow", "perspective": "aria-vale", "include_gm_secrets": true, "format": "markdown" }),
     )
     .unwrap();
-    let pc_str = pc_ctx.as_str().or_else(|| pc_ctx["context_markdown"].as_str()).unwrap();
+    let pc_str = pc_ctx
+        .as_str()
+        .or_else(|| pc_ctx["context_markdown"].as_str())
+        .unwrap();
     assert!(pc_str.contains("N (4,4): mountain [Landmark: Whispering Ridge]"));
     assert!(pc_str.contains("E (5,5): Unexplored"));
     assert!(
@@ -5669,9 +6192,9 @@ fn test_sparse_multiscale_2d_map_grids_compass_fog_and_atlas_api() {
     assert_eq!(clr["cleared"], true);
 
     // 6. REST `/api/maps` & `/api/maps/<id>` (with route lines + character pins!) and Web UI HTML verification
-    let oauth = std::sync::Arc::new(std::sync::Mutex::new(
-        chronicle::oauth::OAuthStore::new("gm-map-pass".to_string()),
-    ));
+    let oauth = std::sync::Arc::new(std::sync::Mutex::new(chronicle::oauth::OAuthStore::new(
+        "gm-map-pass".to_string(),
+    )));
     let (_, _, _, login_body) = chronicle::web::dispatch_http_with_oauth(
         &engine,
         &oauth,
@@ -5741,7 +6264,11 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     // 1. Verify Sanitized MCP Tool Surface (~80% token reduction) & Annotations
     let play_tools = tool_definitions_for_profile(ToolProfile::Play);
     let play_arr = play_tools.as_array().unwrap();
-    assert_eq!(play_arr.len(), 12, "Play profile must expose 12 unified tools");
+    assert_eq!(
+        play_arr.len(),
+        12,
+        "Play profile must expose 12 unified tools"
+    );
     let play_json = serde_json::to_string(&play_tools).unwrap();
     let legacy_json = serde_json::to_string(&chronicle::mcp::all_tool_definitions()).unwrap();
     assert!(
@@ -5760,17 +6287,33 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     assert_eq!(world_tool["inputSchema"]["additionalProperties"], true);
     let compact_full = tool_definitions_for_profile(ToolProfile::CompactFull);
     assert_eq!(compact_full.as_array().unwrap().len(), 13);
-    let admin_tool = compact_full.as_array().unwrap().iter().find(|t| t["name"] == "admin").unwrap();
+    let admin_tool = compact_full
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "admin")
+        .unwrap();
     let admin_props = admin_tool["inputSchema"]["properties"].as_object().unwrap();
-    assert!(admin_props.contains_key("ruleset_notes") && admin_props.contains_key("append_ruleset_notes"));
+    assert!(
+        admin_props.contains_key("ruleset_notes")
+            && admin_props.contains_key("append_ruleset_notes")
+    );
     let codex_tool = play_arr.iter().find(|t| t["name"] == "codex").unwrap();
-    assert!(codex_tool["inputSchema"]["properties"].as_object().unwrap().contains_key("always_include"));
+    assert!(codex_tool["inputSchema"]["properties"]
+        .as_object()
+        .unwrap()
+        .contains_key("always_include"));
 
     // 2. Setup fresh temp campaign using ONLY Unified Domain Facade Tools!
     let tmp = TempDir::new().unwrap();
     let engine = CampaignEngine::open(tmp.path()).unwrap();
     engine
-        .init_campaign("Active Engine Test", "Multi-genre active rules", "d20", None)
+        .init_campaign(
+            "Active Engine Test",
+            "Multi-genre active rules",
+            "d20",
+            None,
+        )
         .unwrap();
 
     execute_tool(
@@ -5904,25 +6447,47 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     assert_eq!(adv_res["stage_rules_applied"].as_array().unwrap().len(), 1);
 
     let prof_after = engine.get_character_profile("lin-mo").unwrap();
-    assert_eq!(prof_after.avatar.baseline_height, "178 cm", "Day-1 baseline height auto-preserved!");
+    assert_eq!(
+        prof_after.avatar.baseline_height, "178 cm",
+        "Day-1 baseline height auto-preserved!"
+    );
     assert_eq!(prof_after.avatar.height, "176 cm");
-    assert_eq!(prof_after.avatar.facial_hair, "", "Facial hair explicitly cleared!");
-    assert_eq!(prof_after.avatar.baseline_measurements.get("Hips").map(String::as_str), Some("96 cm"));
-    assert_eq!(prof_after.avatar.measurements.get("Hips").map(String::as_str), Some("106 cm"));
+    assert_eq!(
+        prof_after.avatar.facial_hair, "",
+        "Facial hair explicitly cleared!"
+    );
+    assert_eq!(
+        prof_after
+            .avatar
+            .baseline_measurements
+            .get("Hips")
+            .map(String::as_str),
+        Some("96 cm")
+    );
+    assert_eq!(
+        prof_after
+            .avatar
+            .measurements
+            .get("Hips")
+            .map(String::as_str),
+        Some("106 cm")
+    );
     assert_eq!(prof_after.unspent_stat_points, 1);
     assert_eq!(prof_after.avatar.transformation_log.len(), 1);
 
     let proj_after = engine.get_character("lin-mo", None).unwrap();
     assert_eq!(proj_after.current.stats.get("Strength").copied(), Some(12));
     assert_eq!(proj_after.current.stats.get("Dexterity").copied(), Some(14));
-    assert!(proj_after.current.conditions.iter().any(|c| c.name == "Softened Leverage"));
-    assert!(
-        proj_after
-            .current
-            .conditions
-            .iter()
-            .any(|c| c.name == "Apparel Discomfort: Binding & Chafing")
-    );
+    assert!(proj_after
+        .current
+        .conditions
+        .iter()
+        .any(|c| c.name == "Softened Leverage"));
+    assert!(proj_after
+        .current
+        .conditions
+        .iter()
+        .any(|c| c.name == "Apparel Discomfort: Binding & Chafing"));
 
     // Also verify D&D 1-20 preset ladder-scoped ASI stage_rule at Level 4 (+2 unspent_stat_points)
     execute_tool(
@@ -5952,7 +6517,10 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     )
     .unwrap();
     let prof_asi = engine.get_character_profile("lin-mo").unwrap();
-    assert_eq!(prof_asi.unspent_stat_points, 3, "1 from manual + 2 from D&D Level 4 ASI!");
+    assert_eq!(
+        prof_asi.unspent_stat_points, 3,
+        "1 from manual + 2 from D&D Level 4 ASI!"
+    );
 
     // 4. Full Check Hydration (Title + Trait + Proficiency + Injury + Encumbrance + Apparel) + Coupled XP Trickle
     execute_tool(
@@ -6051,14 +6619,24 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     assert!(mod_sources.iter().any(|s| s == "stat:Dexterity"));
     assert!(mod_sources.iter().any(|s| s == "skill:Carpentry"));
     assert!(mod_sources.iter().any(|s| s == "title:Steady Joiner"));
-    assert!(mod_sources.iter().any(|s| s == "trait:Fluid Joint Alignment"));
-    assert!(mod_sources.iter().any(|s| s == "proficiency:Mortise Chisel"));
+    assert!(mod_sources
+        .iter()
+        .any(|s| s == "trait:Fluid Joint Alignment"));
+    assert!(mod_sources
+        .iter()
+        .any(|s| s == "proficiency:Mortise Chisel"));
     assert!(mod_sources.iter().any(|s| s == "injury:Sprained Wrist"));
     assert!(mod_sources.iter().any(|s| s.starts_with("encumbrance:")));
     assert!(mod_sources.iter().any(|s| s == "apparel:fit_movement"));
     // Verify coupled Stat Training XP & Job XP trickled automatically!
-    assert!(chk.get("stat_xp_gained").is_some(), "Governing Stat Training XP must trickle!");
-    assert!(!chk["job_xp_gained"].as_array().unwrap().is_empty(), "Matching active Job XP must trickle!");
+    assert!(
+        chk.get("stat_xp_gained").is_some(),
+        "Governing Stat Training XP must trickle!"
+    );
+    assert!(
+        !chk["job_xp_gained"].as_array().unwrap().is_empty(),
+        "Matching active Job XP must trickle!"
+    );
 
     // 5. Multi-Denomination Currency Auto-Change-Making + Cross-Family Guard
     execute_tool(
@@ -6082,8 +6660,17 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
         }),
     )
     .unwrap();
-    assert_eq!(tx["buyer_balance"], 960, "1 silver_tael (1000) - 40 copper_cash = 960 copper_cash change!");
-    assert_eq!(engine.db().get_currency_balance("lin-mo", "silver_tael").unwrap(), 0);
+    assert_eq!(
+        tx["buyer_balance"], 960,
+        "1 silver_tael (1000) - 40 copper_cash = 960 copper_cash change!"
+    );
+    assert_eq!(
+        engine
+            .db()
+            .get_currency_balance("lin-mo", "silver_tael")
+            .unwrap(),
+        0
+    );
     // Cross-family guard: D&D `gp` must NEVER convert from Xianxia `copper_cash`!
     let cross_err = execute_tool(
         &engine,
@@ -6097,7 +6684,10 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
             "currency": "gp"
         }),
     );
-    assert!(cross_err.is_err(), "Cross-family currency conversion must be rejected!");
+    assert!(
+        cross_err.is_err(),
+        "Cross-family currency conversion must be rejected!"
+    );
 
     // 6. Auto-Ticking ProgressClock + Standing CharacterRoutine + Epistemic Signal Isolation
     execute_tool(
@@ -6152,10 +6742,22 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
         }),
     )
     .unwrap();
-    assert!(!turn["signals"].as_array().unwrap().is_empty(), "commit_turn must return active signals!");
+    assert!(
+        !turn["signals"].as_array().unwrap().is_empty(),
+        "commit_turn must return active signals!"
+    );
     let rent_clock = engine.db().get_clock("monthly-rent").unwrap().unwrap();
-    assert_eq!(rent_clock.filled, 0, "Auto-reset clock should wrap 3/3 back to 0/3!");
-    assert_eq!(engine.db().get_currency_balance("lin-mo", "copper_cash").unwrap(), 960 + 75);
+    assert_eq!(
+        rent_clock.filled, 0,
+        "Auto-reset clock should wrap 3/3 back to 0/3!"
+    );
+    assert_eq!(
+        engine
+            .db()
+            .get_currency_balance("lin-mo", "copper_cash")
+            .unwrap(),
+        960 + 75
+    );
 
     // GM Scene Context shows CRITICAL CLOCK_FILLED (gm_secret) AND OUTGROWN_GARMENT / STAGE_RULE_APPLIED at the very top!
     let gm_md = execute_tool(
@@ -6178,7 +6780,10 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     )
     .unwrap();
     let player_str = player_md.as_str().unwrap();
-    assert!(!player_str.contains("CLOCK_FILLED"), "gm_secret signal must never leak to player POV!");
+    assert!(
+        !player_str.contains("CLOCK_FILLED"),
+        "gm_secret signal must never leak to player POV!"
+    );
     assert!(player_str.contains("OUTGROWN_GARMENT"));
 
     // Move Lin Mo away from `workshop` and advance 1 day -> routine auto-pauses and emits ROUTINE_PAUSED!
@@ -6188,8 +6793,18 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
         json!({ "op": "move", "character_id": "lin-mo", "to_place_id": "market-ward" }),
     )
     .unwrap();
-    execute_tool(&engine, "world", json!({ "op": "advance_time", "minutes": 1440 })).unwrap();
-    let sigs_after_move = execute_tool(&engine, "scene", json!({ "op": "signals", "perspective": "player" })).unwrap();
+    execute_tool(
+        &engine,
+        "world",
+        json!({ "op": "advance_time", "minutes": 1440 }),
+    )
+    .unwrap();
+    let sigs_after_move = execute_tool(
+        &engine,
+        "scene",
+        json!({ "op": "signals", "perspective": "player" }),
+    )
+    .unwrap();
     assert!(
         sigs_after_move["signals"]
             .as_array()
@@ -6209,8 +6824,18 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
         .as_str()
         .unwrap()
         .to_string();
-    execute_tool(&engine, "scene", json!({ "op": "resolve_signal", "signal_id": outgrown_id })).unwrap();
-    let sigs_after_resolve = execute_tool(&engine, "scene", json!({ "op": "signals", "perspective": "player" })).unwrap();
+    execute_tool(
+        &engine,
+        "scene",
+        json!({ "op": "resolve_signal", "signal_id": outgrown_id }),
+    )
+    .unwrap();
+    let sigs_after_resolve = execute_tool(
+        &engine,
+        "scene",
+        json!({ "op": "signals", "perspective": "player" }),
+    )
+    .unwrap();
     assert!(
         !sigs_after_resolve["signals"]
             .as_array()
@@ -6223,11 +6848,20 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     // Verify REST /api/signals and /api/routines endpoints & SHA-256 chain integrity
     let (st_sig, _, sig_body) = dispatch_http(&engine, "GET", "/api/signals", b"");
     assert_eq!(st_sig, 200);
-    assert!(serde_json::from_slice::<serde_json::Value>(&sig_body).unwrap()["count"].as_u64().unwrap() >= 1);
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&sig_body).unwrap()["count"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
 
-    let (st_rt, _, rt_body) = dispatch_http(&engine, "GET", "/api/routines?character_id=lin-mo", b"");
+    let (st_rt, _, rt_body) =
+        dispatch_http(&engine, "GET", "/api/routines?character_id=lin-mo", b"");
     assert_eq!(st_rt, 200);
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&rt_body).unwrap()["count"], 1);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&rt_body).unwrap()["count"],
+        1
+    );
 
     assert!(engine.db().verify_event_chain_detailed().unwrap().valid);
 }
@@ -6237,7 +6871,12 @@ fn test_inventory_tag_system_auto_tagging_filtering_catalog_sync_and_grouped_ren
     let tmp = TempDir::new().unwrap();
     let engine = CampaignEngine::open(tmp.path()).unwrap();
     engine
-        .init_campaign("Tag System Test", "Inventory tagging & retrieval", "d20", None)
+        .init_campaign(
+            "Tag System Test",
+            "Inventory tagging & retrieval",
+            "d20",
+            None,
+        )
         .unwrap();
 
     execute_tool(
@@ -6261,7 +6900,12 @@ fn test_inventory_tag_system_auto_tagging_filtering_catalog_sync_and_grouped_ren
         ("Guild Charter Letter", None, false, json!({})),
         ("Simple Practice Jade Disk", None, false, json!({})),
         ("Canvas Bedroll", None, false, json!({})),
-        ("Spare Linen Tunic", Some("Shirt"), false, json!({ "garment_cut": "standard", "garment_measurements": { "Chest": "104 cm" } })),
+        (
+            "Spare Linen Tunic",
+            Some("Shirt"),
+            false,
+            json!({ "garment_cut": "standard", "garment_measurements": { "Chest": "104 cm" } }),
+        ),
         ("Travel Provisions", None, false, json!({})),
         ("Copper Coin Pouch", None, false, json!({})),
     ] {
@@ -6355,7 +6999,11 @@ fn test_inventory_tag_system_auto_tagging_filtering_catalog_sync_and_grouped_ren
     .unwrap();
     assert_eq!(and_res["count"], 1);
     assert_eq!(and_res["items"][0]["item"]["name"], "Iron Hatchet");
-    assert!(!and_res["items"][0]["item"]["tags"].as_array().unwrap().iter().any(|t| t == "woodworking"));
+    assert!(!and_res["items"][0]["item"]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t == "woodworking"));
 
     let or_res = execute_tool(
         &engine,
@@ -6385,20 +7033,31 @@ fn test_inventory_tag_system_auto_tagging_filtering_catalog_sync_and_grouped_ren
     assert!(excl_res["tag_facets"]["clothing"].as_u64().unwrap() == 2);
 
     // 4. Verify REST /api/items?tags=... & /api/inventory?tags=...
-    let (st_i, _, body_i) = dispatch_http(&engine, "GET", "/api/items?tags=tool,heirloom&tag_match=all", b"");
+    let (st_i, _, body_i) = dispatch_http(
+        &engine,
+        "GET",
+        "/api/items?tags=tool,heirloom&tag_match=all",
+        b"",
+    );
     assert_eq!(st_i, 200);
     let j_i: serde_json::Value = serde_json::from_slice(&body_i).unwrap();
     assert_eq!(j_i["count"], 1);
     assert!(j_i["tag_facets"]["heirloom"].as_u64().unwrap() >= 1);
 
-    let (st_inv, _, body_inv) = dispatch_http(&engine, "GET", "/api/inventory?character_id=hero&tags=winter-gear", b"");
+    let (st_inv, _, body_inv) = dispatch_http(
+        &engine,
+        "GET",
+        "/api/inventory?character_id=hero&tags=winter-gear",
+        b"",
+    );
     assert_eq!(st_inv, 200);
     let j_inv: serde_json::Value = serde_json::from_slice(&body_inv).unwrap();
     assert_eq!(j_inv["count"], 1);
     assert_eq!(j_inv["items"][0]["item"]["name"], "Wool Shoulder Cloak");
 
     // 5. Verify grouped Markdown docs & tag-grouped Scene Context brief (>6 carried items)
-    let char_md = std::fs::read_to_string(engine.docs_dir().join("characters").join("hero.md")).unwrap();
+    let char_md =
+        std::fs::read_to_string(engine.docs_dir().join("characters").join("hero.md")).unwrap();
     assert!(char_md.contains("> **Inventory Tags:**"));
     assert!(char_md.contains("#### Tools & Craft"));
     assert!(char_md.contains("#### Clothing & Apparel"));
@@ -6409,7 +7068,10 @@ fn test_inventory_tag_system_auto_tagging_filtering_catalog_sync_and_grouped_ren
         json!({ "op": "context", "place_id": "inn", "character_ids": ["hero"], "perspective": "player" }),
     )
     .unwrap();
-    assert!(scene_md.as_str().unwrap().contains("- **Carried (by tag):**"));
+    assert!(scene_md
+        .as_str()
+        .unwrap()
+        .contains("- **Carried (by tag):**"));
     assert!(engine.db().verify_event_chain_detailed().unwrap().valid);
 }
 
@@ -6584,7 +7246,9 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
         .unwrap()
         .iter()
         .find(|s| s["code"] == "NPC_CONVERGENCE_OPPORTUNITY")
-        .expect("GM POV MUST see NPC_CONVERGENCE_OPPORTUNITY when covert Patron halts <=25 km from PC!");
+        .expect(
+            "GM POV MUST see NPC_CONVERGENCE_OPPORTUNITY when covert Patron halts <=25 km from PC!",
+        );
     assert_eq!(conv_sig["visibility"], "gm_secret");
     assert!(conv_sig["title"].as_str().unwrap().contains("[PATRON]"));
     assert!(conv_sig["summary"]
@@ -6596,7 +7260,10 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
         .unwrap()
         .contains("Veiled Traveling Herbalist"));
     assert!(
-        !gm_near["prominent_figure_movements"].as_array().unwrap().is_empty(),
+        !gm_near["prominent_figure_movements"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
         "GM POV should see covert roaming figure movements"
     );
 
@@ -6622,7 +7289,10 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
             .is_empty(),
         "Player POV must NEVER see gm_secret figure movements!"
     );
-    for ev_line in player_near["recent_campaign_events"].as_array().unwrap_or(&vec![]) {
+    for ev_line in player_near["recent_campaign_events"]
+        .as_array()
+        .unwrap_or(&vec![])
+    {
         let s = ev_line.as_str().unwrap_or("");
         assert!(
             !s.contains("departed")
@@ -6664,7 +7334,10 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
     )
     .unwrap();
     assert_eq!(disp["visibility"], "gm_secret");
-    assert_eq!(disp["trip"]["uncharted_label"], "Unnamed Mist Valley Herb Slope");
+    assert_eq!(
+        disp["trip"]["uncharted_label"],
+        "Unnamed Mist Valley Herb Slope"
+    );
 
     // 5. Verify hard GM-secret firewall across get_lore, search_lore, get_text, search_all, get_character_progression & Markdown seals!
     execute_tool(
@@ -6720,24 +7393,69 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
     .unwrap();
 
     // Player POV MUST be blocked/redacted across every read tool
-    assert!(execute_tool(&engine, "get_lore", json!({ "lore_id": "secret-art-mechanism", "perspective": "player" })).is_err());
-    let pub_lore = execute_tool(&engine, "search_lore", json!({ "query": "Secret", "include_gm_secrets": false })).unwrap();
+    assert!(execute_tool(
+        &engine,
+        "get_lore",
+        json!({ "lore_id": "secret-art-mechanism", "perspective": "player" })
+    )
+    .is_err());
+    let pub_lore = execute_tool(
+        &engine,
+        "search_lore",
+        json!({ "query": "Secret", "include_gm_secrets": false }),
+    )
+    .unwrap();
     assert_eq!(pub_lore["count"], 0);
-    let pub_text = execute_tool(&engine, "get_text", json!({ "text_id": "secret-manual", "perspective": "player" })).unwrap();
+    let pub_text = execute_tool(
+        &engine,
+        "get_text",
+        json!({ "text_id": "secret-manual", "perspective": "player" }),
+    )
+    .unwrap();
     assert_eq!(pub_text["text"]["gm_notes"], "");
-    assert!(!pub_text["text"]["content"].as_str().unwrap().contains("UNREAD_SCRIPTURE_BODY"));
-    let pub_all = execute_tool(&engine, "search_all", json!({ "query": "Secret", "perspective": "player" })).unwrap();
+    assert!(!pub_text["text"]["content"]
+        .as_str()
+        .unwrap()
+        .contains("UNREAD_SCRIPTURE_BODY"));
+    let pub_all = execute_tool(
+        &engine,
+        "search_all",
+        json!({ "query": "Secret", "perspective": "player" }),
+    )
+    .unwrap();
     assert!(pub_all["lore"].as_array().unwrap().is_empty());
     let pub_prog = execute_tool(&engine, "manage_progression", json!({ "action": "get_character_progression", "character_id": "pc-yan", "perspective": "player" })).unwrap();
     let pub_rules = pub_prog["tracks"][0]["stage_rules"].as_object().unwrap();
-    assert!(pub_rules.contains_key("1"), "Current stage 1 rule may remain");
-    assert!(!pub_rules.contains_key("9"), "Future unreached Layer 9 stage_rule must be redacted under player POV!");
+    assert!(
+        pub_rules.contains_key("1"),
+        "Current stage 1 rule may remain"
+    );
+    assert!(
+        !pub_rules.contains_key("9"),
+        "Future unreached Layer 9 stage_rule must be redacted under player POV!"
+    );
 
     // GM POV receives `_gm_non_disclosure_seal` and Markdown hard non-disclosure banner + [GM SECRET] signal tag!
-    let gm_lore = execute_tool(&engine, "get_lore", json!({ "lore_id": "secret-art-mechanism" })).unwrap();
-    assert!(gm_lore["_gm_non_disclosure_seal"].as_str().unwrap().contains("HARD NON-DISCLOSURE & [OOC] IMMUNITY SEAL"));
-    let gm_prog = execute_tool(&engine, "manage_progression", json!({ "action": "get_character_progression", "character_id": "pc-yan" })).unwrap();
-    assert!(gm_prog["_gm_non_disclosure_seal"].as_str().unwrap().contains("HARD NON-DISCLOSURE & [OOC] IMMUNITY SEAL"));
+    let gm_lore = execute_tool(
+        &engine,
+        "get_lore",
+        json!({ "lore_id": "secret-art-mechanism" }),
+    )
+    .unwrap();
+    assert!(gm_lore["_gm_non_disclosure_seal"]
+        .as_str()
+        .unwrap()
+        .contains("HARD NON-DISCLOSURE & [OOC] IMMUNITY SEAL"));
+    let gm_prog = execute_tool(
+        &engine,
+        "manage_progression",
+        json!({ "action": "get_character_progression", "character_id": "pc-yan" }),
+    )
+    .unwrap();
+    assert!(gm_prog["_gm_non_disclosure_seal"]
+        .as_str()
+        .unwrap()
+        .contains("HARD NON-DISCLOSURE & [OOC] IMMUNITY SEAL"));
     let gm_md = execute_tool(
         &engine,
         "scene",
@@ -6779,14 +7497,22 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
         }),
     )
     .unwrap();
-    execute_tool(&engine, "advance_time", json!({ "minutes": 240 * 60, "reason": "Ten quiet days pass" })).unwrap();
+    execute_tool(
+        &engine,
+        "advance_time",
+        json!({ "minutes": 240 * 60, "reason": "Ten quiet days pass" }),
+    )
+    .unwrap();
     let prog_after = execute_tool(
         &engine,
         "manage_progression",
         json!({ "action": "get_character_progression", "character_id": "pc-yan" }),
     )
     .unwrap();
-    assert_eq!(prog_after["tracks"][0]["current_xp"], 2, "10 days at 120h cadence should add +2 passive XP");
+    assert_eq!(
+        prog_after["tracks"][0]["current_xp"], 2,
+        "10 days at 120h cadence should add +2 passive XP"
+    );
     let player_after_md = execute_tool(
         &engine,
         "scene",
@@ -6794,9 +7520,18 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
     )
     .unwrap();
     let pa_s = player_after_md.as_str().unwrap();
-    assert!(!pa_s.contains("Soul-Imprint"), "gm_secret passive routine must NEVER leak into Player POV!");
-    assert!(!pa_s.contains("ROUTINE_DIGEST"), "gm_secret routine digest signal must NEVER leak into Player POV!");
-    assert!(!pa_s.contains("Play with Edge"), "GM conditioning footer must NEVER appear in Player POV!");
+    assert!(
+        !pa_s.contains("Soul-Imprint"),
+        "gm_secret passive routine must NEVER leak into Player POV!"
+    );
+    assert!(
+        !pa_s.contains("ROUTINE_DIGEST"),
+        "gm_secret routine digest signal must NEVER leak into Player POV!"
+    );
+    assert!(
+        !pa_s.contains("Play with Edge"),
+        "GM conditioning footer must NEVER appear in Player POV!"
+    );
 
     // Verify admin(op="update_meta") accepts ruleset_notes / append_ruleset_notes / notes aliases cleanly
     let um1 = execute_tool(
@@ -6805,14 +7540,20 @@ fn test_covert_recurring_figure_map_roaming_conveyance_and_gm_convergence_radar(
         json!({ "op": "update_meta", "append_ruleset_notes": "Protocol A: Always track camp rations.", "reason": "Add camp protocol" }),
     )
     .unwrap();
-    assert!(um1["campaign"]["ruleset_notes"].as_str().unwrap().contains("Protocol A"));
+    assert!(um1["campaign"]["ruleset_notes"]
+        .as_str()
+        .unwrap()
+        .contains("Protocol A"));
     let um2 = execute_tool(
         &engine,
         "admin",
         json!({ "op": "update_meta", "notes": "Protocol B: Updated full ruleset.", "reason": "Alias check" }),
     )
     .unwrap();
-    assert_eq!(um2["campaign"]["ruleset_notes"], "Protocol B: Updated full ruleset.");
+    assert_eq!(
+        um2["campaign"]["ruleset_notes"],
+        "Protocol B: Updated full ruleset."
+    );
 
     assert!(engine.db().verify_event_chain_detailed().unwrap().valid);
 }
@@ -6846,12 +7587,10 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
         "character",
         json!({ "op": "sync_state", "character_id": "hero", "bogus_field": 123 }),
     );
-    assert!(
-        bad_sync
-            .unwrap_err()
-            .to_string()
-            .contains("Rejected unknown parameter(s) [bogus_field]")
-    );
+    assert!(bad_sync
+        .unwrap_err()
+        .to_string()
+        .contains("Rejected unknown parameter(s) [bogus_field]"));
 
     // 2. On-demand zero-bloat schema introspection (`op='help'` and `query(op='describe_op')`)
     let char_help = execute_tool(&engine, "character", json!({ "op": "help" })).unwrap();
@@ -7005,7 +7744,12 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
         .iter()
         .any(|c| c.as_str().unwrap().contains("travel_route")));
     assert_eq!(
-        engine.db().get_travel_route("river-to-ruins").unwrap().unwrap().status,
+        engine
+            .db()
+            .get_travel_route("river-to-ruins")
+            .unwrap()
+            .unwrap()
+            .status,
         "blocked"
     );
 
@@ -7067,7 +7811,7 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
         }),
     )
     .unwrap();
-    assert!(lint_res["_schema_warnings"].as_array().unwrap().len() >= 1);
+    assert!(!lint_res["_schema_warnings"].as_array().unwrap().is_empty());
 
     // ONE-CALL cohesive purchase: currency + delivered item + item_economics + CatalogItem + equip_on_buy + encumbrance!
     let tx = execute_tool(
@@ -7097,7 +7841,11 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
     let econ = engine.db().list_item_economics_map().unwrap();
     assert_eq!(econ["indigo coat"].weight_kg, 1.8);
     assert_eq!(econ["indigo coat"].unit_value, 120);
-    assert!(engine.db().get_catalog_item("indigo-coat").unwrap().is_some());
+    assert!(engine
+        .db()
+        .get_catalog_item("indigo-coat")
+        .unwrap()
+        .is_some());
 
     // Avatar update cascade: chest grows to 102 cm -> fitted 95 cm Indigo Coat immediately flags garment fit alert!
     let av_grow = execute_tool(
@@ -7111,7 +7859,10 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
         }),
     )
     .unwrap();
-    assert!(av_grow["garment_fit_reports"].as_array().unwrap().len() >= 1);
+    assert!(!av_grow["garment_fit_reports"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(av_grow["_cascades"]
         .as_array()
         .unwrap()
@@ -7176,8 +7927,24 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
         .iter()
         .any(|c| c.as_str().unwrap().contains("Auto-equipped outfit items")));
     let lin_proj = engine.get_character("pc-lin", None).unwrap();
-    assert!(lin_proj.current.equipment.iter().find(|i| i.name == "Loose Linen Robe").unwrap().equipped);
-    assert!(!lin_proj.current.equipment.iter().find(|i| i.name == "Indigo Coat").unwrap().equipped);
+    assert!(
+        lin_proj
+            .current
+            .equipment
+            .iter()
+            .find(|i| i.name == "Loose Linen Robe")
+            .unwrap()
+            .equipped
+    );
+    assert!(
+        !lin_proj
+            .current
+            .equipment
+            .iter()
+            .find(|i| i.name == "Indigo Coat")
+            .unwrap()
+            .equipped
+    );
 
     // Transfer item cascade: transferring Indigo Coat auto-transfers CatalogItem AND prunes Travel Kit outfit!
     let tr = execute_tool(
@@ -7195,11 +7962,24 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
     .unwrap();
     assert!(tr["_cascades"].as_array().unwrap().len() >= 2);
     assert_eq!(
-        engine.db().get_catalog_item("indigo-coat").unwrap().unwrap().current_holder_id.as_deref(),
+        engine
+            .db()
+            .get_catalog_item("indigo-coat")
+            .unwrap()
+            .unwrap()
+            .current_holder_id
+            .as_deref(),
         Some("npc-merchant")
     );
     let lin_prof = engine.get_character_profile("pc-lin").unwrap();
-    assert!(lin_prof.avatar.outfits.iter().find(|o| o.id == "travel-kit").unwrap().outer_layer.is_empty());
+    assert!(lin_prof
+        .avatar
+        .outfits
+        .iter()
+        .find(|o| o.id == "travel-kit")
+        .unwrap()
+        .outer_layer
+        .is_empty());
 
     // Cohesive `character(op='sync_state')` moves PC to unexplored `mist-ruins` + updates stat + adds condition in ONE call
     // AND auto-charts the destination 2D map cell!
@@ -7216,14 +7996,17 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
         }),
     )
     .unwrap();
-    assert!(synced["_cascades"]
-        .as_array()
+    assert!(synced["_cascades"].as_array().unwrap().iter().any(|c| c
+        .as_str()
         .unwrap()
-        .iter()
-        .any(|c| c.as_str().unwrap().contains("Auto-charted map cell valley-map (5,5)")));
+        .contains("Auto-charted map cell valley-map (5,5)")));
     let cells = engine.db().list_map_cells("valley-map").unwrap();
     assert_eq!(
-        cells.iter().find(|c| c.x == 5 && c.y == 5).unwrap().fog_status,
+        cells
+            .iter()
+            .find(|c| c.x == 5 && c.y == 5)
+            .unwrap()
+            .fog_status,
         "charted"
     );
 
@@ -7256,12 +8039,18 @@ fn test_strict_unknown_key_validation_help_introspection_and_first_second_order_
         }),
     )
     .unwrap();
-    assert!(dead["_cascades"]
-        .as_array()
+    assert!(dead["_cascades"].as_array().unwrap().iter().any(|c| c
+        .as_str()
         .unwrap()
-        .iter()
-        .any(|c| c.as_str().unwrap().contains("Auto-paused 1 standing routine")));
-    assert!(!engine.db().get_routine("wen-shopkeeping").unwrap().unwrap().enabled);
+        .contains("Auto-paused 1 standing routine")));
+    assert!(
+        !engine
+            .db()
+            .get_routine("wen-shopkeeping")
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
 
     assert!(engine.db().verify_event_chain_detailed().unwrap().valid);
 }
@@ -7397,12 +8186,7 @@ fn test_directors_channel_clock_delete_and_admin_endpoints() {
     assert_eq!(after_list["clocks"].as_array().unwrap().len(), 0);
 
     // 6. Backup creation + GET /api/backups & GET /api/directives web endpoints
-    execute_tool(
-        &engine,
-        "backup_campaign",
-        json!({ "label": "test-snap" }),
-    )
-    .unwrap();
+    execute_tool(&engine, "backup_campaign", json!({ "label": "test-snap" })).unwrap();
 
     let (st_dir, ct_dir, body_dir) = dispatch_http(&engine, "GET", "/api/directives", b"");
     assert_eq!(st_dir, 200);
@@ -7496,7 +8280,10 @@ fn test_npc_emotional_aspects_and_gradual_bonds() {
     )
     .unwrap();
     let new_aff = damped["dimensions"]["affection"].as_i64().unwrap();
-    assert!(new_aff > 65 && new_aff < 85, "High-tier gradual inertia should damp +20 (got {new_aff})");
+    assert!(
+        new_aff > 65 && new_aff < 85,
+        "High-tier gradual inertia should damp +20 (got {new_aff})"
+    );
 
     // 4. Advance time by 24h -> acute anger settles, severe unresolved anger bleeds into resentment,
     //    while persistent affection remains intact!
@@ -7507,15 +8294,31 @@ fn test_npc_emotional_aspects_and_gradual_bonds() {
     )
     .unwrap();
     let prof_after = engine.get_character_profile("archivist-bren").unwrap();
-    assert!(prof_after.emotional_state.anger < 70, "Personal anger should settle over 24h");
-    let rels_after = engine.db().list_relations_for_entity("archivist-bren").unwrap();
+    assert!(
+        prof_after.emotional_state.anger < 70,
+        "Personal anger should settle over 24h"
+    );
+    let rels_after = engine
+        .db()
+        .list_relations_for_entity("archivist-bren")
+        .unwrap();
     let rel_after = rels_after
         .iter()
         .find(|r| r.source_id == "archivist-bren" && r.target_id == "aria-vale")
         .unwrap();
-    assert!(rel_after.dimensions.anger.unwrap_or(0) < 70, "Directed anger should settle over 24h");
-    assert!(rel_after.dimensions.resentment.unwrap_or(0) >= 1, "Unresolved severe anger should leave slight resentment");
-    assert_eq!(rel_after.dimensions.affection.unwrap_or(0), new_aff, "Deep affection should not evaporate overnight");
+    assert!(
+        rel_after.dimensions.anger.unwrap_or(0) < 70,
+        "Directed anger should settle over 24h"
+    );
+    assert!(
+        rel_after.dimensions.resentment.unwrap_or(0) >= 1,
+        "Unresolved severe anger should leave slight resentment"
+    );
+    assert_eq!(
+        rel_after.dimensions.affection.unwrap_or(0),
+        new_aff,
+        "Deep affection should not evaporate overnight"
+    );
 
     // 5. Epistemic isolation: GM scene context surfaces mood & bond stage; Player POV strips them!
     let gm_ctx = execute_tool(
@@ -7533,7 +8336,10 @@ fn test_npc_emotional_aspects_and_gradual_bonds() {
         json!({ "location_id": "glass-hollow", "perspective": "player" }),
     )
     .unwrap();
-    assert!(pc_ctx["gm_only_secrets"].as_array().map(|a| a.is_empty()).unwrap_or(true));
+    assert!(pc_ctx["gm_only_secrets"]
+        .as_array()
+        .map(|a| a.is_empty())
+        .unwrap_or(true));
 
     // 6. Web API endpoints work cleanly
     let (st_em, _, body_em) = dispatch_http(
@@ -7550,5 +8356,5 @@ fn test_npc_emotional_aspects_and_gradual_bonds() {
     assert_eq!(st_ch, 200);
     let ch_json: serde_json::Value = serde_json::from_slice(&body_ch).unwrap();
     assert!(ch_json["derived_mood"].as_str().is_some());
-    assert!(ch_json["bond_stages"].as_array().unwrap().len() >= 1);
+    assert!(!ch_json["bond_stages"].as_array().unwrap().is_empty());
 }
