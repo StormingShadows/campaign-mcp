@@ -167,7 +167,7 @@ impl OAuthStore {
             "response_types_supported": ["code"],
             "response_modes_supported": ["query"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
-            "code_challenge_methods_supported": ["S256", "plain"],
+            "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
             "scopes_supported": ["mcp:tools", "mcp:resources"]
         })
@@ -654,12 +654,16 @@ impl OAuthStore {
             self.token_failed_attempts = 0;
         }
 
-        // Extract HTTP Basic client credentials (RFC 6749 §2.3.1) if present.
+        // Extract HTTP Basic client credentials (RFC 6749 §2.3.1, case-insensitive scheme) if present.
         let (basic_id, basic_secret) = headers
             .get("authorization")
             .and_then(|v| {
-                v.strip_prefix("Basic ")
-                    .or_else(|| v.strip_prefix("basic "))
+                let (scheme, rest) = v.trim().split_once(char::is_whitespace)?;
+                if scheme.eq_ignore_ascii_case("basic") {
+                    Some(rest)
+                } else {
+                    None
+                }
             })
             .and_then(|b64| {
                 base64_standard_decode(b64.trim()).and_then(|raw| String::from_utf8(raw).ok())

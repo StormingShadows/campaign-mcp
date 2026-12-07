@@ -459,7 +459,8 @@ fn handle_oauth_endpoint(
     if req.method == "GET"
         && (path == "/.well-known/oauth-protected-resource"
             || path == "/.well-known/oauth-protected-resource/mcp"
-            || path == "/.well-known/oauth-protected-resource/mcp/")
+            || path == "/.well-known/oauth-protected-resource/mcp/"
+            || path == "/mcp/.well-known/oauth-protected-resource")
     {
         let meta = OAuthStore::protected_resource_metadata(origin);
         return Some(HttpOutcome {
@@ -655,6 +656,48 @@ fn cors_origin_allowed(req: &HttpRequest, allowed: &[String]) -> Option<String> 
     }
 }
 
+/// Public OAuth 2.1 discovery / registration / token endpoints that remote MCP connectors
+/// (including browser-hosted model platforms and MCP Inspector) must be able to read cross-origin.
+fn is_public_oauth_cors_path(path: &str) -> bool {
+    path.starts_with("/.well-known/")
+        || matches!(
+            path,
+            "/oauth/register"
+                | "/oauth/token"
+                | "/mcp/.well-known/oauth-authorization-server"
+                | "/mcp/.well-known/openid-configuration"
+                | "/mcp/.well-known/oauth-protected-resource"
+        )
+}
+
+/// Computes the `Access-Control-Allow-Origin` value for a request:
+/// 1. Explicit `--cors-origin` matches are always honored.
+/// 2. Public OAuth 2.1 metadata/DCR/token endpoints and Bearer/OAuth-protected `/mcp` endpoints
+///    (when authentication is enabled — never unauthenticated localhost) echo the caller's
+///    `Origin` (or `*`) so browser-hosted model platforms and MCP connectors work out of the box.
+/// 3. Unauthenticated localhost and `/api/*` remain deny-by-default (C1 drive-by protection).
+fn effective_cors_origin(
+    req: &HttpRequest,
+    allowed_origins: &[String],
+    auth_enabled: bool,
+) -> Option<String> {
+    if let Some(explicit) = cors_origin_allowed(req, allowed_origins) {
+        return Some(explicit);
+    }
+    if is_public_oauth_cors_path(&req.path) || (auth_enabled && is_mcp_path(&req.path)) {
+        if let Some(origin) = req
+            .headers
+            .get("origin")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
+        {
+            return Some(origin.to_string());
+        }
+        return Some("*".to_string());
+    }
+    None
+}
+
 /// Extracts the authority (`host[:port]`) of an absolute URI such as an `Origin` value.
 fn uri_authority(uri: &str) -> Option<String> {
     let rest = uri.trim().split_once("://")?.1;
@@ -756,10 +799,14 @@ fn security_headers(
     cors: Option<&str>,
     is_html: bool,
     is_attachment_file: bool,
+    is_oauth_authorize: bool,
 ) -> Vec<(String, String)> {
     let mut h = vec![
         ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
-        ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+        (
+            "Referrer-Policy".to_string(),
+            "strict-origin-when-cross-origin".to_string(),
+        ),
     ];
     if let Some(origin) = cors {
         h.push((
@@ -773,23 +820,29 @@ fn security_headers(
         ));
         h.push((
             "Access-Control-Allow-Headers".to_string(),
-            "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version".to_string(),
+            "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"
+                .to_string(),
         ));
         h.push((
             "Access-Control-Expose-Headers".to_string(),
-            "Mcp-Session-Id".to_string(),
+            "Mcp-Session-Id, MCP-Protocol-Version".to_string(),
         ));
     }
     if is_attachment_file {
         h.push(("Content-Security-Policy".to_string(), "sandbox".to_string()));
     } else if is_html {
-        h.push((
-            "Content-Security-Policy".to_string(),
+        // Chromium enforces `form-action 'self'` across 302 redirects returned by a form POST,
+        // which breaks OAuth 2.1 callback redirects back to https://chatgpt.com / https://claude.ai.
+        let csp = if is_oauth_authorize {
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; \
+             script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; \
+             object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        } else {
             "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; \
              script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; \
              object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
-                .to_string(),
-        ));
+        };
+        h.push(("Content-Security-Policy".to_string(), csp.to_string()));
     }
     h
 }
@@ -830,7 +883,13 @@ fn send_outcome(
         };
         headers.push(("Content-Disposition".to_string(), dispo));
     }
-    headers.extend(security_headers(cors, is_html, is_attachment_file));
+    let is_oauth_authorize = req.path == "/oauth/authorize";
+    headers.extend(security_headers(
+        cors,
+        is_html,
+        is_attachment_file,
+        is_oauth_authorize,
+    ));
     send_response(
         stream,
         outcome.status,
@@ -860,10 +919,12 @@ fn handle_connection(
         None => return Ok(()),
     };
 
-    let cors = cors_origin_allowed(&req, allowed_origins);
+    let auth_enabled =
+        bearer_token.is_some() || oauth.is_some() || !scoped_tokens.is_empty();
+    let cors = effective_cors_origin(&req, allowed_origins, auth_enabled);
 
-    // Handle CORS preflight: allowed origins get a permissive preflight, everything
-    // else is refused (the browser will block the actual cross-origin request).
+    // Handle CORS preflight: allowed origins (including OAuth 2.1 & authenticated /mcp) get 204;
+    // unauthenticated /api/* without --cors-origin is refused (C1 drive-by protection).
     if req.method == "OPTIONS" {
         let (status, text) = if cors.is_some() {
             (204, "No Content")
@@ -871,7 +932,7 @@ fn handle_connection(
             (403, "Forbidden")
         };
         log_http_request(&req.method, &req.path, status, 0);
-        let headers = security_headers(cors.as_deref(), false, false);
+        let headers = security_headers(cors.as_deref(), false, false, false);
         return send_response(
             &mut stream,
             status,
@@ -884,11 +945,17 @@ fn handle_connection(
 
     let origin = infer_request_origin(&req, explicit_public_url, fallback_base);
 
-    let auth_enabled =
-        bearer_token.is_some() || oauth.is_some() || !scoped_tokens.is_empty();
     let is_protected = is_mcp_path(&req.path) || req.path.starts_with("/api/");
-    let is_oauth_machine_endpoint =
-        req.method == "POST" && matches!(req.path.as_str(), "/oauth/register" | "/oauth/token");
+    // OAuth 2.1 endpoints do not rely on ambient cookies:
+    // - /oauth/register (RFC 7591 DCR) and /oauth/token (PKCE S256) are cross-origin connector endpoints.
+    // - /oauth/authorize requires the explicit GM passphrase + PKCE S256 + brute-force lockout, and
+    //   browsers/webviews opened via cross-site OAuth redirects frequently send Origin: null or
+    //   Sec-Fetch-Site: cross-site on the consent form POST.
+    let is_oauth_endpoint = req.method == "POST"
+        && matches!(
+            req.path.as_str(),
+            "/oauth/register" | "/oauth/token" | "/oauth/authorize"
+        );
     let provided_bearer = req
         .headers
         .get("authorization")
@@ -910,26 +977,26 @@ fn handle_connection(
             scoped_tokens,
             oauth.as_ref(),
         ) {
-            log_http_request(&req.method, &req.path, unauth.status, unauth.body.len());
+            log_http_outcome(&req, &unauth);
             return send_outcome(&mut stream, &req, unauth, cors.as_deref());
         }
     }
 
     // C1 (CSRF): reject unauthenticated browser cross-site POST/PUT/PATCH/DELETE before any handler runs.
-    // Remote OAuth 2.1 machine endpoints (/oauth/register, /oauth/token) and explicitly Bearer-authenticated
-    // requests are not ambient-credential CSRF vectors.
-    if !is_oauth_machine_endpoint
+    // OAuth 2.1 endpoints (passphrase/PKCE-guarded) and explicitly Bearer-authenticated requests
+    // are not ambient-credential CSRF vectors.
+    if !is_oauth_endpoint
         && !has_valid_bearer
         && cross_site_blocked(&req, allowed_origins, &[origin.as_str(), fallback_base])
     {
         let outcome = cross_site_guard_outcome();
-        log_http_request(&req.method, &req.path, outcome.status, outcome.body.len());
+        log_http_outcome(&req, &outcome);
         return send_outcome(&mut stream, &req, outcome, cors.as_deref());
     }
 
     // OAuth 2.1 discovery, dynamic client registration, consent & token endpoints (+ /health & /oauth/ui-login)
     if let Some(outcome) = handle_oauth_endpoint(&req, &origin, bearer_token, oauth.as_ref()) {
-        log_http_request(&req.method, &req.path, outcome.status, outcome.body.len());
+        log_http_outcome(&req, &outcome);
         return send_outcome(&mut stream, &req, outcome, cors.as_deref());
     }
 
@@ -943,7 +1010,7 @@ fn handle_connection(
     ) {
         Ok(c) => c,
         Err(unauth) => {
-            log_http_request(&req.method, &req.path, unauth.status, unauth.body.len());
+            log_http_outcome(&req, &unauth);
             return send_outcome(&mut stream, &req, unauth, cors.as_deref());
         }
     };
@@ -956,7 +1023,7 @@ fn handle_connection(
         allow_local_file_import,
         &caller,
     );
-    log_http_request_detail(&req, outcome.status, outcome.body.len());
+    log_http_outcome(&req, &outcome);
     send_outcome(&mut stream, &req, outcome, cors.as_deref())
 }
 
@@ -965,34 +1032,78 @@ fn log_http_request(method: &str, path: &str, status: u16, bytes: usize) {
     let _ = std::io::stdout().flush();
 }
 
-fn log_http_request_detail(req: &HttpRequest, status: u16, bytes: usize) {
+/// Logs an HTTP response with concise, secret-free diagnostics for OAuth redirects, MCP methods,
+/// and any 4xx/5xx error responses so connector handshakes can be diagnosed immediately.
+fn log_http_outcome(req: &HttpRequest, outcome: &HttpOutcome) {
+    let mut detail = String::new();
     if is_mcp_path(&req.path) && req.method == "POST" {
         if let Ok(v) = serde_json::from_slice::<Value>(&req.body) {
-            let detail = if let Some(m) = v.get("method").and_then(|x| x.as_str()) {
+            if let Some(m) = v.get("method").and_then(|x| x.as_str()) {
                 if m == "tools/call" {
                     let tool = v
                         .get("params")
                         .and_then(|p| p.get("name"))
                         .and_then(|n| n.as_str())
                         .unwrap_or("?");
-                    format!(" [tools/call: {tool}]")
+                    detail = format!(" [tools/call: {tool}]");
+                } else if m == "initialize" {
+                    let req_pv = v
+                        .get("params")
+                        .and_then(|p| p.get("protocolVersion"))
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("-");
+                    let hdr_pv = req
+                        .headers
+                        .get("mcp-protocol-version")
+                        .map(|s| s.as_str())
+                        .unwrap_or("-");
+                    detail = format!(" [initialize pv={req_pv} hdr={hdr_pv}]");
                 } else {
-                    format!(" [{m}]")
+                    detail = format!(" [{m}]");
                 }
             } else if v.is_array() {
-                format!(" [batch: {}]", v.as_array().map(|a| a.len()).unwrap_or(0))
-            } else {
-                String::new()
-            };
-            println!(
-                "[chronicle-http] {} {}{} -> {} ({}B)",
-                req.method, req.path, detail, status, bytes
-            );
-            let _ = std::io::stdout().flush();
-            return;
+                detail = format!(" [batch: {}]", v.as_array().map(|a| a.len()).unwrap_or(0));
+            }
+        }
+    } else if req.path == "/oauth/authorize" && outcome.status == 302 {
+        if let Some((_, loc)) = outcome
+            .extra_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+        {
+            if let Some(host) = uri_authority(loc) {
+                detail = format!(" [redirect->{host}]");
+            }
         }
     }
-    log_http_request(&req.method, &req.path, status, bytes);
+
+    let mut suffix = String::new();
+    if outcome.status >= 400 {
+        if let Ok(v) = serde_json::from_slice::<Value>(&outcome.body) {
+            let err_str = v
+                .get("error_description")
+                .and_then(|x| x.as_str())
+                .or_else(|| {
+                    v.get("error")
+                        .and_then(|e| e.get("message").and_then(|x| x.as_str()).or_else(|| e.as_str()))
+                });
+            if let Some(msg) = err_str {
+                let short: String = msg.chars().take(160).collect();
+                suffix = format!(" | {short}");
+            }
+        }
+    }
+
+    println!(
+        "[chronicle-http] {} {}{} -> {} ({}B){}",
+        req.method,
+        req.path,
+        detail,
+        outcome.status,
+        outcome.body.len(),
+        suffix
+    );
+    let _ = std::io::stdout().flush();
 }
 
 /// Public in-process HTTP router with OAuth 2.1 + headers support for deterministic testing.
@@ -1237,34 +1348,6 @@ fn handle_mcp_http(
             extra_headers: vec![("Allow".to_string(), "POST, DELETE, OPTIONS".to_string())],
         },
         "POST" => {
-            // L8: validate the MCP-Protocol-Version header clients MUST send on every
-            // post-initialize request (Streamable HTTP). Requests without the header are
-            // accepted for pre-2025-06-18 client compatibility.
-            if let Some(pv) = req.headers.get("mcp-protocol-version") {
-                if !is_supported_protocol_version(pv) {
-                    return HttpOutcome {
-                        status: 400,
-                        status_text: "Bad Request",
-                        content_type: "application/json; charset=utf-8".to_string(),
-                        body: json!({
-                            "jsonrpc": "2.0",
-                            "id": Value::Null,
-                            "error": {
-                                "code": -32000,
-                                "message": format!(
-                                    "Unsupported MCP-Protocol-Version '{}'. Supported versions: {} (latest: {}).",
-                                    pv.trim(),
-                                    SUPPORTED_PROTOCOL_VERSIONS.join(", "),
-                                    LATEST_PROTOCOL_VERSION
-                                )
-                            }
-                        })
-                        .to_string()
-                        .into_bytes(),
-                        extra_headers: vec![],
-                    };
-                }
-            }
             let parsed: Value = match serde_json::from_slice(&req.body) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1284,8 +1367,50 @@ fn handle_mcp_http(
                 }
             };
 
+            // L8: validate the MCP-Protocol-Version header clients MUST send on every
+            // post-initialize request (Streamable HTTP). `initialize` itself is where version
+            // negotiation occurs, so it is allowed through to negotiate down to LATEST_PROTOCOL_VERSION.
+            let is_initialize = parsed.get("method").and_then(|m| m.as_str()) == Some("initialize");
+            if !is_initialize {
+                if let Some(pv) = req.headers.get("mcp-protocol-version") {
+                    if !is_supported_protocol_version(pv) {
+                        return HttpOutcome {
+                            status: 400,
+                            status_text: "Bad Request",
+                            content_type: "application/json; charset=utf-8".to_string(),
+                            body: json!({
+                                "jsonrpc": "2.0",
+                                "id": Value::Null,
+                                "error": {
+                                    "code": -32000,
+                                    "message": format!(
+                                        "Unsupported MCP-Protocol-Version '{}'. Supported versions: {} (latest: {}).",
+                                        pv.trim(),
+                                        SUPPORTED_PROTOCOL_VERSIONS.join(", "),
+                                        LATEST_PROTOCOL_VERSION
+                                    )
+                                }
+                            })
+                            .to_string()
+                            .into_bytes(),
+                            extra_headers: vec![],
+                        };
+                    }
+                }
+            }
+
             let session_id = incoming_session.unwrap_or_else(generate_session_id);
-            let session_hdr = vec![("Mcp-Session-Id".to_string(), session_id)];
+            let response_pv = req
+                .headers
+                .get("mcp-protocol-version")
+                .map(|s| s.trim())
+                .filter(|s| is_supported_protocol_version(s))
+                .unwrap_or(LATEST_PROTOCOL_VERSION)
+                .to_string();
+            let session_hdr = vec![
+                ("Mcp-Session-Id".to_string(), session_id),
+                ("MCP-Protocol-Version".to_string(), response_pv),
+            ];
             let wants_sse_only = req
                 .headers
                 .get("accept")
@@ -2784,9 +2909,67 @@ mod web_hardening_tests {
 
     #[test]
     fn mcp_protocol_version_negotiation() {
+        assert!(crate::mcp::is_supported_protocol_version("2025-11-25"));
         assert!(crate::mcp::is_supported_protocol_version("2025-06-18"));
         assert!(crate::mcp::is_supported_protocol_version(" 2025-03-26 "));
+        assert!(crate::mcp::is_supported_protocol_version("2026-03-26"));
         assert!(!crate::mcp::is_supported_protocol_version("1999-01-01"));
         assert!(!crate::mcp::is_supported_protocol_version(""));
+    }
+
+    #[test]
+    fn effective_cors_allows_oauth_and_authenticated_mcp_only() {
+        let no_allowlist: Vec<String> = vec![];
+        // OAuth metadata & token endpoints always get CORS for remote connectors
+        assert_eq!(
+            effective_cors_origin(
+                &req(
+                    "GET",
+                    "/.well-known/oauth-protected-resource",
+                    &[("origin", "https://chatgpt.com")]
+                ),
+                &no_allowlist,
+                true
+            ),
+            Some("https://chatgpt.com".to_string())
+        );
+        assert_eq!(
+            effective_cors_origin(
+                &req(
+                    "OPTIONS",
+                    "/oauth/token",
+                    &[("origin", "https://claude.ai")]
+                ),
+                &no_allowlist,
+                true
+            ),
+            Some("https://claude.ai".to_string())
+        );
+        // Authenticated /mcp allows CORS preflight/requests
+        assert_eq!(
+            effective_cors_origin(
+                &req("OPTIONS", "/mcp", &[("origin", "https://chatgpt.com")]),
+                &no_allowlist,
+                true
+            ),
+            Some("https://chatgpt.com".to_string())
+        );
+        // Unauthenticated localhost /mcp and /api/* stay deny-by-default (C1)
+        assert_eq!(
+            effective_cors_origin(
+                &req("POST", "/mcp", &[("origin", "https://evil.example")]),
+                &no_allowlist,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            effective_cors_origin(
+                &req("POST", "/api/status", &[("origin", "https://evil.example")]),
+                &no_allowlist,
+                true
+            ),
+            None
+        );
     }
 }

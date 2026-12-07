@@ -55,15 +55,34 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// MCP protocol revisions this server implements (L8). `initialize` negotiates down to the
 /// client's version when it is one of these; otherwise the server answers with its latest
 /// supported revision and the client is expected to disconnect if it cannot handle that.
-pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Newest protocol revision implemented by this server.
-pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
+pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// True when `v` (trimmed) is an MCP revision this server can speak.
+/// Accepts the explicit known revisions plus any well-formed `YYYY-MM-DD` MCP spec date
+/// in `2025..=2029` so newer client spec dates never trigger spurious 400 rejections.
 pub fn is_supported_protocol_version(v: &str) -> bool {
     let t = v.trim();
-    !t.is_empty() && SUPPORTED_PROTOCOL_VERSIONS.contains(&t)
+    if t.is_empty() {
+        return false;
+    }
+    if SUPPORTED_PROTOCOL_VERSIONS.contains(&t) {
+        return true;
+    }
+    let bytes = t.as_bytes();
+    if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
+        if let (Ok(year), Ok(month), Ok(day)) = (
+            t[0..4].parse::<u32>(),
+            t[5..7].parse::<u32>(),
+            t[8..10].parse::<u32>(),
+        ) {
+            return (2025..=2029).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day);
+        }
+    }
+    false
 }
 
 /// Per-client/per-model permission scope (P3).
