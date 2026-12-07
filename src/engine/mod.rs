@@ -117,6 +117,31 @@ impl CampaignEngine {
         })
     }
 
+    /// Opens a campaign that must already be initialized, failing with a friendly,
+    /// actionable error instead of auto-creating an empty database and crashing later
+    /// with a cryptic message (L3). Use `open` only for the `init` flow.
+    pub fn open_initialized(campaign_dir: &Path) -> Result<Self> {
+        let db_path = campaign_dir.join("campaign.db");
+        if !db_path.exists() {
+            anyhow::bail!(
+                "'{}' is not an initialized Chronicle campaign (no campaign.db found).\n  \
+                 Create one first with: chronicle init {} --name \"My Campaign\"",
+                campaign_dir.display(),
+                campaign_dir.display()
+            );
+        }
+        let engine = Self::open(campaign_dir)?;
+        if !engine.db().is_initialized()? {
+            anyhow::bail!(
+                "'{}' contains an empty Chronicle database (schema exists but no campaign data).\n  \
+                 Finish initialization with: chronicle init {} --name \"My Campaign\"",
+                campaign_dir.display(),
+                campaign_dir.display()
+            );
+        }
+        Ok(engine)
+    }
+
     pub fn set_auto_compile(&mut self, enabled: bool) {
         self.auto_compile = enabled;
     }

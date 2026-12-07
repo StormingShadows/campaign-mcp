@@ -74,6 +74,9 @@ enum Commands {
         /// MCP tool profile: 'play' (12 sanitized domain tools, ~80% fewer tokens), 'compact-full' (+admin), or 'legacy' (all 86+ tools; also reads CHRONICLE_TOOL_PROFILE)
         #[arg(long)]
         tool_profile: Option<String>,
+        /// Explicitly accept the risk of binding to a non-loopback address without a token/OAuth (required to bind 0.0.0.0/LAN unauthenticated)
+        #[arg(long = "unsafe-expose")]
+        unsafe_expose: bool,
     },
 
     /// Run the Model Context Protocol (MCP) server (stdio for Codex CLI/Antigravity/Claude/Cursor, or Streamable HTTP for ChatGPT Web/Desktop/Colab).
@@ -111,6 +114,9 @@ enum Commands {
         /// MCP tool profile: 'play' (12 sanitized domain tools, ~80% fewer tokens), 'compact-full' (+admin), or 'legacy' (all 86+ tools; also reads CHRONICLE_TOOL_PROFILE)
         #[arg(long)]
         tool_profile: Option<String>,
+        /// Explicitly accept the risk of binding to a non-loopback address without a token/OAuth (required to bind 0.0.0.0/LAN unauthenticated)
+        #[arg(long = "unsafe-expose")]
+        unsafe_expose: bool,
     },
 
     /// Multi-dimensional 'Search By' queries across Characters, Places, Lore, Texts, Attachments, Events, Relations, or Everything.
@@ -609,16 +615,28 @@ fn run_cli() -> Result<()> {
             allow_local_file_import,
             cors_origin,
             tool_profile,
+            unsafe_expose,
         } => {
             if let Some(ref tp) = tool_profile {
                 chronicle::mcp::set_active_tool_profile(Some(
                     chronicle::mcp::ToolProfile::parse_opt(Some(tp)),
                 ));
             }
-            let token = bearer_token.or_else(|| std::env::var("CHRONICLE_MCP_TOKEN").ok());
+            let token = bearer_token
+                .or_else(|| std::env::var("CHRONICLE_MCP_TOKEN").ok())
+                .filter(|t| !t.trim().is_empty());
             let cors_origin = resolve_cors_origins(cors_origin);
-            let oa_secret = oauth_secret.or_else(|| std::env::var("CHRONICLE_OAUTH_SECRET").ok());
-            let oauth_enabled = oauth || oa_secret.is_some();
+            let oa_secret = oauth_secret
+                .or_else(|| std::env::var("CHRONICLE_OAUTH_SECRET").ok())
+                .filter(|s| !s.trim().is_empty());
+            // L4: OAuth is opt-in via --oauth only; the env var alone no longer silently
+            // enables an auth surface the operator did not ask for.
+            let oauth_enabled = oauth;
+            if !oauth && oa_secret.is_some() {
+                eprintln!(
+                    "[chronicle] CHRONICLE_OAUTH_SECRET is set but --oauth was not passed; OAuth stays disabled. Pass --oauth to enable it."
+                );
+            }
             run_web_server(
                 &campaign,
                 ServerOptions {
@@ -630,6 +648,7 @@ fn run_cli() -> Result<()> {
                     oauth_secret: oa_secret,
                     allow_local_file_import,
                     allowed_origins: cors_origin.clone(),
+                    unsafe_allow_unauthenticated_bind: unsafe_expose,
                 },
             )?;
         }
@@ -646,6 +665,7 @@ fn run_cli() -> Result<()> {
             allow_local_file_import,
             cors_origin,
             tool_profile,
+            unsafe_expose,
         } => {
             if let Some(ref tp) = tool_profile {
                 chronicle::mcp::set_active_tool_profile(Some(
@@ -657,10 +677,19 @@ fn run_cli() -> Result<()> {
                 || transport.eq_ignore_ascii_case("streamable-http")
                 || transport.eq_ignore_ascii_case("streamable_http")
             {
-                let token = bearer_token.or_else(|| std::env::var("CHRONICLE_MCP_TOKEN").ok());
-                let oa_secret =
-                    oauth_secret.or_else(|| std::env::var("CHRONICLE_OAUTH_SECRET").ok());
-                let oauth_enabled = oauth || oa_secret.is_some();
+                let token = bearer_token
+                    .or_else(|| std::env::var("CHRONICLE_MCP_TOKEN").ok())
+                    .filter(|t| !t.trim().is_empty());
+                let oa_secret = oauth_secret
+                    .or_else(|| std::env::var("CHRONICLE_OAUTH_SECRET").ok())
+                    .filter(|s| !s.trim().is_empty());
+                // L4: OAuth is opt-in via --oauth only (see `ui`).
+                let oauth_enabled = oauth;
+                if !oauth && oa_secret.is_some() {
+                    eprintln!(
+                        "[chronicle] CHRONICLE_OAUTH_SECRET is set but --oauth was not passed; OAuth stays disabled. Pass --oauth to enable it."
+                    );
+                }
                 run_web_server(
                     &campaign,
                     ServerOptions {
@@ -672,10 +701,11 @@ fn run_cli() -> Result<()> {
                         oauth_secret: oa_secret,
                         allow_local_file_import,
                         allowed_origins: cors_origin.clone(),
+                        unsafe_allow_unauthenticated_bind: unsafe_expose,
                     },
                 )?;
             } else {
-                let engine = CampaignEngine::open(&campaign)?;
+                let engine = CampaignEngine::open_initialized(&campaign)?;
                 run_mcp_stdio(&engine)?;
             }
         }
@@ -692,7 +722,7 @@ fn run_cli() -> Result<()> {
             related_ids,
             keywords,
         } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let (att, abs, ev) = engine.import_attachment(ImportAttachmentRequest {
                 title,
                 source_path: Some(source_path.display().to_string()),
@@ -720,7 +750,7 @@ fn run_cli() -> Result<()> {
             } else {
                 a.content.unwrap_or_default()
             };
-            let engine = CampaignEngine::open(&a.campaign)?;
+            let engine = CampaignEngine::open_initialized(&a.campaign)?;
             let (att, abs, ev) = engine.create_reference_doc(
                 a.id,
                 a.title,
@@ -766,7 +796,7 @@ fn run_cli() -> Result<()> {
         }
 
         Commands::Compile { campaign } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let report = engine.compile_docs()?;
             println!(
                 "Compiled docs to {}: {} characters, {} places, {} items, {} lore entries, {} books/scrolls, {} attached docs, {} events.",
@@ -782,7 +812,7 @@ fn run_cli() -> Result<()> {
         }
 
         Commands::Status { campaign } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let meta = engine.db().get_campaign_meta()?;
             let chars = engine.list_characters()?;
             let places = engine.list_places()?;
@@ -854,7 +884,7 @@ fn run_cli() -> Result<()> {
         }
 
         Commands::Diagnose { campaign, json } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let report = diagnose_campaign(&engine)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -899,7 +929,7 @@ fn run_cli() -> Result<()> {
         }
 
         Commands::Cleanup { campaign, apply } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let report = cleanup_campaign(&engine, !apply)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
@@ -911,7 +941,7 @@ fn run_cli() -> Result<()> {
             scene,
             format,
         } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let req = SceneContextRequest {
                 place_id: place,
                 character_ids: characters,
@@ -933,7 +963,7 @@ fn run_cli() -> Result<()> {
             entity,
             limit,
         } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let events = if let Some(eid) = entity {
                 let mut evs = engine.db().list_events_for_entity(&eid)?;
                 if evs.len() > limit {
@@ -957,7 +987,7 @@ fn run_cli() -> Result<()> {
             query,
             limit,
         } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let lore_hits = engine.search_lore(&query, limit)?;
             let event_hits = engine.db().search_events_fts(&query, limit)?;
 
@@ -976,7 +1006,7 @@ fn run_cli() -> Result<()> {
         }
 
         Commands::Rollback { campaign, to_seq } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let (backup, report) = engine.rollback_to_seq(to_seq)?;
             println!("Rolled back campaign to event #{to_seq}.");
             println!("  Safety backup saved to: {}", backup.display());
@@ -1000,7 +1030,7 @@ fn run_cli() -> Result<()> {
             args,
             args_file,
         } => {
-            let engine = CampaignEngine::open(&campaign)?;
+            let engine = CampaignEngine::open_initialized(&campaign)?;
             let parsed: serde_json::Value = if let Some(path) = args_file {
                 let raw = std::fs::read_to_string(&path)?;
                 serde_json::from_str(&raw)?
@@ -1054,7 +1084,7 @@ fn run_cli() -> Result<()> {
 
 #[inline(never)]
 fn handle_search(campaign: PathBuf, target: SearchCommands) -> Result<()> {
-    let engine = CampaignEngine::open(&campaign)?;
+    let engine = CampaignEngine::open_initialized(&campaign)?;
     match target {
         SearchCommands::All { query, limit } => {
             let res = engine.search_omni(&query, limit)?;

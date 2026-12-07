@@ -942,7 +942,9 @@ fn escape_html(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// Constant-time byte-slice equality for secrets (avoids the early-exit timing leak of `==`).
+/// Shared with the static Bearer token check in `web.rs` (L6).
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

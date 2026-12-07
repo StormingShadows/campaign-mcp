@@ -747,3 +747,285 @@ fn test_compile_is_idempotent_on_disk() {
 // Silence unused-import warnings for helpers only used in some cfg blocks.
 #[allow(dead_code)]
 fn _unused(_t: &chrono::DateTime<Utc>) {}
+
+// ===========================================================================
+// H4: compiled docs GM screen — gm_secret lore is stubbed in docs/ and mirrored
+// at full fidelity under docs/gm/; GM-note fields never leak into the public
+// tree; the ChatGPT `fetch` connector tool still serves the GM the full page.
+// ===========================================================================
+#[test]
+fn test_docs_gm_screen_splits_secret_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut engine = CampaignEngine::open(tmp.path()).unwrap();
+    engine.set_auto_compile(false);
+    let _ = engine
+        .init_campaign("GM Screen Docs", "H4 regression", "dnd5e", None)
+        .unwrap();
+
+    // gm_secret lore + public lore
+    execute_tool(
+        &engine,
+        "upsert_lore",
+        json!({
+            "id": "the-buried-lie",
+            "title": "The Buried Lie",
+            "category": "history",
+            "summary": "public summary line",
+            "body": "THE-SECRET-BODY-XYZ",
+            "visibility": "gm_secret"
+        }),
+    )
+    .unwrap();
+    execute_tool(
+        &engine,
+        "upsert_lore",
+        json!({
+            "id": "open-truth",
+            "title": "The Open Truth",
+            "category": "history",
+            "summary": "visible summary",
+            "body": "PLAIN-BODY-ABC",
+            "visibility": "public"
+        }),
+    )
+    .unwrap();
+
+    // unread text with GM notes
+    execute_tool(
+        &engine,
+        "upsert_text",
+        json!({
+            "id": "sealed-scroll",
+            "title": "Sealed Scroll",
+            "medium": "scroll",
+            "read_status": "undiscovered",
+            "content": "HIDDEN-RITUAL-WORDS",
+            "gm_notes": "CIPHER-DC-15-GM-NOTE"
+        }),
+    )
+    .unwrap();
+
+    // character with GM notes
+    execute_tool(
+        &engine,
+        "create_character",
+        json!({
+            "id": "sneaky-informant",
+            "name": "Sneaky Informant",
+            "notes": "Gm-only: he is a double agent"
+        }),
+    )
+    .unwrap();
+
+    let report = engine.compile_docs().unwrap();
+    assert!(report.lore_files >= 2);
+
+    let docs = tmp.path().join("docs");
+
+    // 1. gm_secret lore: public page is a stub without the body; GM mirror has it all.
+    let public_lore = std::fs::read_to_string(docs.join("lore/history/the-buried-lie.md")).unwrap();
+    assert!(
+        !public_lore.contains("THE-SECRET-BODY-XYZ"),
+        "gm_secret body leaked into public docs"
+    );
+    assert!(public_lore.contains("GM EYES ONLY"));
+    let gm_lore = std::fs::read_to_string(docs.join("gm/lore/history/the-buried-lie.md")).unwrap();
+    assert!(
+        gm_lore.contains("THE-SECRET-BODY-XYZ"),
+        "GM mirror lost the secret body"
+    );
+    assert!(gm_lore.contains("GM EYES ONLY"));
+
+    // 2. public lore stays public and has no mirror.
+    let public_open = std::fs::read_to_string(docs.join("lore/history/open-truth.md")).unwrap();
+    assert!(public_open.contains("PLAIN-BODY-ABC"));
+    assert!(!docs.join("gm/lore/history/open-truth.md").exists());
+
+    // 3. unread text: public page sealed (no content / gm_notes); GM mirror full.
+    let public_text = std::fs::read_to_string(docs.join("texts/sealed-scroll.md")).unwrap();
+    assert!(
+        !public_text.contains("HIDDEN-RITUAL-WORDS"),
+        "sealed text content leaked"
+    );
+    assert!(
+        !public_text.contains("CIPHER-DC-15-GM-NOTE"),
+        "gm_notes leaked"
+    );
+    let gm_text = std::fs::read_to_string(docs.join("gm/texts/sealed-scroll.md")).unwrap();
+    assert!(gm_text.contains("HIDDEN-RITUAL-WORDS"));
+    assert!(gm_text.contains("CIPHER-DC-15-GM-NOTE"));
+
+    // 4. character GM notes never appear in the public page but do in the mirror.
+    let public_char = std::fs::read_to_string(docs.join("characters/sneaky-informant.md")).unwrap();
+    assert!(
+        !public_char.contains("double agent"),
+        "character GM notes leaked"
+    );
+    let gm_char = std::fs::read_to_string(docs.join("gm/characters/sneaky-informant.md")).unwrap();
+    assert!(gm_char.contains("double agent"));
+
+    // 5. GM index exists and references the mirrors.
+    let gm_index = std::fs::read_to_string(docs.join("gm/INDEX.md")).unwrap();
+    assert!(gm_index.contains("gm/lore/history/the-buried-lie.md"));
+    assert!(gm_index.contains("gm/texts/sealed-scroll.md"));
+
+    // 6. The ChatGPT `fetch` connector tool (GM-facing) still returns full fidelity.
+    let fetched = execute_tool(&engine, "fetch", json!({ "id": "text:sealed-scroll" })).unwrap();
+    let text = fetched["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("HIDDEN-RITUAL-WORDS"),
+        "fetch (GM) lost sealed content"
+    );
+    let fetched_lore =
+        execute_tool(&engine, "fetch", json!({ "id": "lore:the-buried-lie" })).unwrap();
+    assert!(fetched_lore["text"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("THE-SECRET-BODY-XYZ"));
+
+    // 7. Pruning: delete the gm_secret lore -> compile + prune removes BOTH pages.
+    let _ = execute_tool(
+        &engine,
+        "delete_entity",
+        json!({ "register": "lore", "entity_id": "the-buried-lie", "reason": "cleanup" }),
+    )
+    .unwrap();
+    let _ = engine.compile_docs().unwrap();
+    let _ = chronicle::compiler::prune_orphaned_docs(engine.db(), &docs).unwrap();
+    assert!(!docs.join("lore/history/the-buried-lie.md").exists());
+    assert!(!docs.join("gm/lore/history/the-buried-lie.md").exists());
+}
+
+// ===========================================================================
+// M2: rollback restores EDITED / DELETED / RENAMED rows to their state at the
+// rollback point via the entity_snapshots before-image ledger (not just
+// post-rollback creations).
+// ===========================================================================
+#[test]
+fn test_rollback_restores_edited_deleted_and_renamed_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut engine = CampaignEngine::open(tmp.path()).unwrap();
+    engine.set_auto_compile(false);
+    let _ = engine
+        .init_campaign("Rollback Restore", "M2 regression", "dnd5e", None)
+        .unwrap();
+
+    // Seed entities BEFORE the rollback point.
+    execute_tool(
+        &engine,
+        "create_character",
+        json!({ "id": "hero", "name": "Hero", "notes": "ORIGINAL-NOTES" }),
+    )
+    .unwrap();
+    execute_tool(
+        &engine,
+        "upsert_lore",
+        json!({
+            "id": "old-shrine",
+            "title": "Old Shrine",
+            "category": "world",
+            "body": "ORIGINAL-BODY",
+            "visibility": "public"
+        }),
+    )
+    .unwrap();
+    execute_tool(
+        &engine,
+        "upsert_lore",
+        json!({
+            "id": "doomed-lore",
+            "title": "Doomed Lore",
+            "category": "world",
+            "body": "TO-BE-DELETED",
+            "visibility": "public"
+        }),
+    )
+    .unwrap();
+    let seq_before: i64 = {
+        use rusqlite::Connection;
+        let conn = Connection::open(tmp.path().join("campaign.db")).unwrap();
+        conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
+            .unwrap()
+    };
+
+    // --- post-rollback-point mutations -------------------------------------
+    // 1. edit the character baseline
+    execute_tool(
+        &engine,
+        "update_character_baseline",
+        json!({ "character_id": "hero", "notes": "EDITED-NOTES", "reason": "test" }),
+    )
+    .unwrap();
+    // 2. edit the lore body
+    execute_tool(
+        &engine,
+        "upsert_lore",
+        json!({
+            "id": "old-shrine",
+            "title": "Old Shrine",
+            "category": "world",
+            "body": "EDITED-BODY",
+            "visibility": "public"
+        }),
+    )
+    .unwrap();
+    // 3. delete an entity
+    execute_tool(
+        &engine,
+        "delete_entity",
+        json!({ "register": "lore", "entity_id": "doomed-lore", "reason": "test" }),
+    )
+    .unwrap();
+    // 4. rename an entity
+    execute_tool(
+        &engine,
+        "rename_or_merge_entity",
+        json!({ "register": "lore", "old_id": "old-shrine", "new_id": "new-shrine", "reason": "test" }),
+    )
+    .unwrap();
+
+    // sanity: mutations applied
+    let hero_now =
+        execute_tool(&engine, "get_character", json!({ "character_id": "hero" })).unwrap();
+    assert!(hero_now.to_string().contains("EDITED-NOTES"));
+
+    // --- roll back to just after the seed events ---------------------------
+    let (backup, report) = engine.rollback_to_seq(seq_before).unwrap();
+    assert!(backup.is_file());
+    assert!(report.total_events > 0);
+
+    // chain stays valid after restore-based rollback
+    let chain = engine.db().verify_event_chain().unwrap();
+    assert!(
+        chain.0,
+        "hash chain must stay valid after snapshot rollback"
+    );
+
+    // 1. character baseline edit undone
+    let hero = execute_tool(&engine, "get_character", json!({ "character_id": "hero" })).unwrap();
+    assert!(
+        hero.to_string().contains("ORIGINAL-NOTES"),
+        "baseline edit not rolled back: {hero}"
+    );
+
+    // 2+4. lore edited AND renamed after the point: old id restored, new id gone
+    let lore_old = execute_tool(&engine, "get_lore", json!({ "lore_id": "old-shrine" })).unwrap();
+    assert!(
+        lore_old.to_string().contains("ORIGINAL-BODY"),
+        "lore edit not rolled back: {lore_old}"
+    );
+    assert!(
+        execute_tool(&engine, "get_lore", json!({ "lore_id": "new-shrine" })).is_err(),
+        "renamed-away id must not survive rollback"
+    );
+
+    // 3. deleted entity resurrected
+    let resurrected =
+        execute_tool(&engine, "get_lore", json!({ "lore_id": "doomed-lore" })).unwrap();
+    assert!(resurrected.to_string().contains("TO-BE-DELETED"));
+
+    // rollback is idempotent-safe: rolling back to the same point again keeps state
+    let _ = engine.rollback_to_seq(seq_before).unwrap();
+    let hero2 = execute_tool(&engine, "get_character", json!({ "character_id": "hero" })).unwrap();
+    assert!(hero2.to_string().contains("ORIGINAL-NOTES"));
+}

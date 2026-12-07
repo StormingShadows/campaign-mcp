@@ -4,7 +4,7 @@ use crate::models::{
     slugify, CampaignMeta, CatalogItem, CharacterBaseline, EntityHistoryEntry, EventPayload,
     LoreEntry, PlaceBaseline, ProgressClock, StoryAttachment, StoryText, WorldEvent,
 };
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1080,6 +1080,8 @@ pub fn update_character_baseline(
     req: UpdateCharacterBaselineRequest,
 ) -> Result<(CharacterBaseline, WorldEvent)> {
     let proj = engine.get_character(&req.character_id, None)?;
+    // M2: before-image for rollback restore.
+    let old_snapshot = serde_json::to_string(&proj.baseline)?;
     let mut b = proj.baseline;
     let mut changed = Vec::new();
 
@@ -1159,6 +1161,9 @@ pub fn update_character_baseline(
             reason: req.reason,
         },
     )?;
+    engine
+        .db()
+        .save_entity_snapshot(ev.seq, "character", &b.id, &old_snapshot)?;
     engine.maybe_compile()?;
     Ok((b, ev))
 }
@@ -1184,6 +1189,8 @@ pub fn update_place_baseline(
     req: UpdatePlaceBaselineRequest,
 ) -> Result<(PlaceBaseline, WorldEvent)> {
     let proj = engine.get_place(&req.place_id, None)?;
+    // M2: before-image for rollback restore.
+    let old_snapshot = serde_json::to_string(&proj.baseline)?;
     let mut b = proj.baseline;
     let mut changed = Vec::new();
 
@@ -1257,6 +1264,9 @@ pub fn update_place_baseline(
             reason: req.reason,
         },
     )?;
+    engine
+        .db()
+        .save_entity_snapshot(ev.seq, "place", &b.id, &old_snapshot)?;
     engine.maybe_compile()?;
     Ok((b, ev))
 }
@@ -1285,6 +1295,8 @@ pub fn update_entity_history(
         .db()
         .get_entity_history_by_id(req.history_id)?
         .ok_or_else(|| anyhow!("Entity history #{} not found", req.history_id))?;
+    // M2: before-image for rollback restore.
+    let old_snapshot = serde_json::to_string(&entry)?;
     let mut changed = Vec::new();
 
     if let Some(v) = req.entity_id {
@@ -1352,6 +1364,12 @@ pub fn update_entity_history(
             fields_changed: changed,
             reason: req.reason,
         },
+    )?;
+    engine.db().save_entity_snapshot(
+        ev.seq,
+        "entity_history",
+        &entry.id.to_string(),
+        &old_snapshot,
     )?;
     engine.maybe_compile()?;
     Ok((entry, ev))
@@ -1890,6 +1908,47 @@ pub fn rename_or_merge_entity(
     let db = engine.db();
     let merged: bool;
 
+    // M2: before-image of the row being renamed/merged away, keyed by old_id, so
+    // `rollback_to_seq` can undo the rename (and resurrect merged-away entities).
+    let old_snapshot: Option<String> = match reg {
+        "character" => db
+            .get_character_baseline(&old_id)
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::to_string(&b).ok()),
+        "place" => db
+            .get_place_baseline(&old_id)
+            .ok()
+            .flatten()
+            .and_then(|p| serde_json::to_string(&p).ok()),
+        "lore" => db
+            .get_lore(&old_id)
+            .ok()
+            .flatten()
+            .and_then(|l| serde_json::to_string(&l).ok()),
+        "text" => db
+            .get_text(&old_id)
+            .ok()
+            .flatten()
+            .and_then(|t| serde_json::to_string(&t).ok()),
+        "item" => db
+            .get_catalog_item(&old_id)
+            .ok()
+            .flatten()
+            .and_then(|it| serde_json::to_string(&it).ok()),
+        "attachment" => db
+            .get_attachment(&old_id)
+            .ok()
+            .flatten()
+            .and_then(|a| serde_json::to_string(&a).ok()),
+        "faction" => db
+            .get_faction(&old_id)
+            .ok()
+            .flatten()
+            .and_then(|f| serde_json::to_string(&f).ok()),
+        _ => None,
+    };
+
     match reg {
         "character" => {
             let old = db
@@ -2040,18 +2099,64 @@ pub fn rename_or_merge_entity(
                 if !req.allow_merge {
                     bail!("Attachment '{new_id}' already exists (pass allow_merge: true to merge).");
                 }
-                target.keywords.extend(old.keywords);
+                target.keywords.extend(old.keywords.iter().cloned());
                 target.keywords = dedupe_trimmed(target.keywords);
-                target.tags.extend(old.tags);
+                target.tags.extend(old.tags.iter().cloned());
                 target.tags = dedupe_trimmed(target.tags);
-                target.related_ids.extend(old.related_ids);
+                target.related_ids.extend(old.related_ids.iter().cloned());
                 target.related_ids = dedupe_slugs(target.related_ids);
                 db.upsert_attachment(&target)?;
                 db.delete_attachment(&old_id)?;
+                // L5: the merged-away row's backing file becomes an orphan on disk;
+                // remove it only when no surviving attachment still references it.
+                let old_abs = engine.attachment_file_path(&old);
+                if old_abs.exists() {
+                    let still_referenced = db
+                        .list_attachments()?
+                        .iter()
+                        .any(|a| a.stored_filename == old.stored_filename);
+                    if !still_referenced {
+                        let _ = std::fs::remove_file(&old_abs);
+                    }
+                }
                 merged = true;
             } else {
-                let mut renamed = old;
+                let mut renamed = old.clone();
                 renamed.id = new_id.clone();
+                // L5: keep stored_filename / relative_path / the on-disk file in sync
+                // with the new id so the ATTACHMENT_FILE_MISSING diagnostic never fires
+                // after a rename.
+                let ext = old
+                    .stored_filename
+                    .rsplit_once('.')
+                    .filter(|(_, e)| !e.is_empty())
+                    .map(|(_, e)| e.to_string());
+                let new_stored = match ext {
+                    Some(e) => format!("{new_id}.{e}"),
+                    None => new_id.clone(),
+                };
+                let old_abs = engine.attachment_file_path(&old);
+                let base_dir = old_abs
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| engine.attachment_files_dir(&old.visibility));
+                let new_abs = base_dir.join(&new_stored);
+                if old_abs.exists() && old_abs != new_abs {
+                    if new_abs.exists() {
+                        bail!(
+                            "Cannot rename attachment file to '{}': a file with that name already exists.",
+                            new_abs.display()
+                        );
+                    }
+                    std::fs::rename(&old_abs, &new_abs).with_context(|| {
+                        format!("Failed renaming {} -> {}", old_abs.display(), new_abs.display())
+                    })?;
+                }
+                renamed.stored_filename = new_stored;
+                renamed.relative_path = new_abs
+                    .strip_prefix(engine.root_dir())
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| format!("docs/attachments/files/{}", renamed.stored_filename));
                 db.upsert_attachment(&renamed)?;
                 db.delete_attachment(&old_id)?;
                 merged = false;
@@ -2147,6 +2252,9 @@ pub fn rename_or_merge_entity(
             reason: req.reason,
         },
     )?;
+    if let Some(json) = old_snapshot {
+        let _ = db.save_entity_snapshot(ev.seq, reg, &old_id, &json);
+    }
 
     engine.maybe_compile()?;
     let pruned_docs = prune_orphaned_docs(db, &engine.docs_dir())?;
@@ -2368,6 +2476,57 @@ pub fn delete_entity(
     let reg = normalize_register(&req.register)?;
     let db = engine.db();
 
+    // M2: capture before-images so `rollback_to_seq` can resurrect deleted entities
+    // (including the entity's attached histories).
+    let del_id = slugify(&req.entity_id);
+    let snapshot_json: Option<String> = match reg {
+        "history" => req
+            .entity_id
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .and_then(|hid| db.get_entity_history_by_id(hid).ok().flatten())
+            .and_then(|h| serde_json::to_string(&h).ok()),
+        "character" => db
+            .get_character_baseline(&del_id)
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::to_string(&b).ok()),
+        "place" => db
+            .get_place_baseline(&del_id)
+            .ok()
+            .flatten()
+            .and_then(|p| serde_json::to_string(&p).ok()),
+        "lore" => db
+            .get_lore(&del_id)
+            .ok()
+            .flatten()
+            .and_then(|l| serde_json::to_string(&l).ok()),
+        "text" => db
+            .get_text(&del_id)
+            .ok()
+            .flatten()
+            .and_then(|t| serde_json::to_string(&t).ok()),
+        "item" => db
+            .get_catalog_item(&del_id)
+            .ok()
+            .flatten()
+            .and_then(|it| serde_json::to_string(&it).ok()),
+        "attachment" => db
+            .get_attachment(&del_id)
+            .ok()
+            .flatten()
+            .and_then(|a| serde_json::to_string(&a).ok()),
+        "clock" => db
+            .get_clock(&del_id)
+            .ok()
+            .flatten()
+            .and_then(|c| serde_json::to_string(&c).ok()),
+        _ => None,
+    };
+    let attached_histories: Vec<EntityHistoryEntry> =
+        db.list_histories_for_entity(&del_id).unwrap_or_default();
+
     let (canonical_id, deleted) = match reg {
         "history" => {
             let hid: i64 = req
@@ -2455,6 +2614,20 @@ pub fn delete_entity(
             reason: req.reason,
         },
     )?;
+    // M2: persist the before-images keyed by the delete event.
+    let snapshot_register = if reg == "history" {
+        "entity_history"
+    } else {
+        reg
+    };
+    if let Some(json) = snapshot_json {
+        let _ = db.save_entity_snapshot(ev.seq, snapshot_register, &canonical_id, &json);
+    }
+    for h in attached_histories {
+        if let Ok(json) = serde_json::to_string(&h) {
+            let _ = db.save_entity_snapshot(ev.seq, "entity_history", &h.id.to_string(), &json);
+        }
+    }
 
     engine.maybe_compile()?;
     let pruned_docs = prune_orphaned_docs(db, &engine.docs_dir())?;
@@ -2832,6 +3005,9 @@ pub fn update_campaign_meta(
     req: UpdateCampaignMetaRequest,
 ) -> Result<(CampaignMeta, WorldEvent)> {
     let mut meta = engine.db().get_campaign_meta()?;
+    // M2: before-image for rollback restore (only descriptive fields are restored;
+    // the world clock / session are rebuilt from the surviving event log).
+    let old_snapshot = serde_json::to_string(&meta)?;
     let mut changed = Vec::new();
 
     if let Some(v) = req.name {
@@ -2922,6 +3098,9 @@ pub fn update_campaign_meta(
             reason: req.reason,
         },
     )?;
+    engine
+        .db()
+        .save_entity_snapshot(ev.seq, "campaign_meta", &meta.id, &old_snapshot)?;
     engine.maybe_compile()?;
     Ok((meta, ev))
 }
@@ -2946,6 +3125,8 @@ pub fn update_attachment_metadata(
     req: UpdateAttachmentRequest,
 ) -> Result<(StoryAttachment, WorldEvent)> {
     let mut att = engine.get_attachment(&req.attachment_id)?;
+    // M2: before-image for rollback restore.
+    let old_snapshot = serde_json::to_string(&att)?;
     let mut changed = Vec::new();
     if let Some(v) = req.title {
         if !v.trim().is_empty() {
@@ -2966,8 +3147,32 @@ pub fn update_attachment_metadata(
         changed.push("extracted_notes".to_string());
     }
     if let Some(v) = req.visibility {
-        att.visibility = normalize_visibility(&v);
-        changed.push("visibility".to_string());
+        let new_vis = normalize_visibility(&v);
+        if new_vis != att.visibility {
+            // H4: moving between the public docs/ tree and the GM-only docs/gm/ tree
+            // must also move the backing file so the two never disagree.
+            let old_abs = engine.attachment_file_path(&att);
+            let new_dir = engine.attachment_files_dir(&new_vis);
+            let new_abs = new_dir.join(&att.stored_filename);
+            if old_abs.exists() && old_abs != new_abs {
+                std::fs::create_dir_all(&new_dir)?;
+                if !new_abs.exists() {
+                    std::fs::rename(&old_abs, &new_abs).with_context(|| {
+                        format!(
+                            "Failed moving attachment file {} -> {}",
+                            old_abs.display(),
+                            new_abs.display()
+                        )
+                    })?;
+                }
+                att.relative_path = new_abs
+                    .strip_prefix(engine.root_dir())
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| att.relative_path.clone());
+            }
+            att.visibility = new_vis;
+            changed.push("visibility".to_string());
+        }
     }
     if let Some(v) = req.keywords {
         att.keywords = dedupe_trimmed(v);
@@ -3004,6 +3209,9 @@ pub fn update_attachment_metadata(
             reason: req.reason,
         },
     )?;
+    engine
+        .db()
+        .save_entity_snapshot(ev.seq, "attachment", &att.id, &old_snapshot)?;
     engine.maybe_compile()?;
     Ok((att, ev))
 }
@@ -3034,6 +3242,8 @@ pub fn update_clock_fields(
         .db()
         .get_clock(&id)?
         .ok_or_else(|| anyhow!("Clock '{id}' not found"))?;
+    // M2: before-image for rollback restore.
+    let old_snapshot = serde_json::to_string(&cl)?;
     let mut changed = Vec::new();
     if let Some(v) = req.name {
         if !v.trim().is_empty() {
@@ -3094,6 +3304,9 @@ pub fn update_clock_fields(
             reason: req.reason,
         },
     )?;
+    engine
+        .db()
+        .save_entity_snapshot(ev.seq, "clock", &cl.id, &old_snapshot)?;
     engine.maybe_compile()?;
     Ok((cl, ev))
 }

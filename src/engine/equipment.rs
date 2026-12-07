@@ -647,6 +647,8 @@ impl CampaignEngine {
         let meta = self.db.get_campaign_meta()?;
         let now_world = meta.clock.format_short();
         let existing = self.db.get_catalog_item(&item.id)?;
+        // M2: before-image for rollback restore (updates only).
+        let old_snapshot = existing.as_ref().map(serde_json::to_string).transpose()?;
         let prev_holder = existing.as_ref().and_then(|e| e.current_holder_id.clone());
         let action = if let Some(ex) = existing {
             item.created_at_world_time = ex.created_at_world_time;
@@ -697,6 +699,10 @@ impl CampaignEngine {
                 notes: notes.to_string(),
             },
         )?;
+        if let Some(json) = old_snapshot {
+            self.db
+                .save_entity_snapshot(ev.seq, "item", &item.id, &json)?;
+        }
         self.maybe_compile()?;
         Ok((item, ev))
     }

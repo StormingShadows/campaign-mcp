@@ -52,6 +52,20 @@ const SERVER_NAME: &str = "chronicle-rpg-gm";
 
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// MCP protocol revisions this server implements (L8). `initialize` negotiates down to the
+/// client's version when it is one of these; otherwise the server answers with its latest
+/// supported revision and the client is expected to disconnect if it cannot handle that.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Newest protocol revision implemented by this server.
+pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// True when `v` (trimmed) is an MCP revision this server can speak.
+pub fn is_supported_protocol_version(v: &str) -> bool {
+    let t = v.trim();
+    !t.is_empty() && SUPPORTED_PROTOCOL_VERSIONS.contains(&t)
+}
+
 /// Controls which tool schema surface `tools/list` and `export_tool_schemas` advertise to MCP clients.
 /// Note: `execute_tool` ALWAYS accepts both unified domain tools AND all legacy granular tool names!
 
@@ -285,10 +299,17 @@ fn handle_request(
 ) -> JsonRpcResponse {
     let outcome: Result<Value> = match method {
         "initialize" => {
-            let client_ver = params
+            // L8: negotiate the protocol version instead of echoing whatever the client sent.
+            // Supported client version -> echo it; anything else (older, newer, malformed)
+            // -> answer with our latest supported revision per the MCP spec.
+            let requested = params
                 .get("protocolVersion")
                 .and_then(|v| v.as_str())
-                .unwrap_or("2025-06-18");
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let client_ver = requested
+                .filter(|v| is_supported_protocol_version(v))
+                .unwrap_or(LATEST_PROTOCOL_VERSION);
             Ok(json!({
                 "protocolVersion": client_ver,
                 "capabilities": {

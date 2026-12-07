@@ -3,14 +3,15 @@ use crate::engine::CampaignEngine;
 use crate::maintenance::diagnose_campaign;
 use crate::mcp::{
     all_tool_definitions, execute_tool, execute_tool_with_policy, export_tool_schemas,
-    handle_mcp_jsonrpc_message_with_policy,
+    handle_mcp_jsonrpc_message_with_policy, is_supported_protocol_version, LATEST_PROTOCOL_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS,
 };
-use crate::oauth::OAuthStore;
+use crate::oauth::{constant_time_eq, OAuthStore};
 use crate::search::{
     AttachmentSearchFilter, CharacterSearchFilter, EventSearchFilter, HistorySearchFilter,
     ItemSearchFilter, LoreSearchFilter, PlaceSearchFilter, RelationSearchFilter, TextSearchFilter,
 };
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rand::Rng;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -39,6 +40,23 @@ pub struct ServerOptions {
     /// Cross-origin browser origins allowed to call the API (CORS is deny-by-default;
     /// only origins listed here are echoed back in `Access-Control-Allow-Origin`).
     pub allowed_origins: Vec<String>,
+    /// Explicit escape hatch for the non-loopback auth requirement: the operator accepts
+    /// that anyone who can reach the bound address can read and rewrite the campaign.
+    pub unsafe_allow_unauthenticated_bind: bool,
+}
+
+/// True when `host` can only be reached from this machine (loopback IPs / `localhost`).
+/// Wildcard binds (`0.0.0.0`, `::`), LAN and public addresses are NOT loopback.
+fn is_loopback_bind_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let ip = h.trim_start_matches('[').trim_end_matches(']');
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(addr) => addr.is_loopback(),
+        Err(_) => false,
+    }
 }
 
 /// Upper bound on simultaneously served HTTP connections (M7: bounded resources).
@@ -54,7 +72,26 @@ impl Drop for ConnCounterGuard {
 
 /// Starts the built-in Chronicle GM Studio Web GUI + REST / OpenAPI 3.1 + MCP Streamable HTTP server (with optional OAuth 2.1).
 pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
-    let engine = CampaignEngine::open(campaign_dir)?;
+    // C1: refuse to expose the GM engine on a non-loopback address without authentication.
+    // Browsers on the same LAN/VPN could otherwise read and rewrite the whole campaign.
+    let has_auth = opts
+        .bearer_token
+        .as_deref()
+        .map(|t| !t.trim().is_empty())
+        .unwrap_or(false)
+        || opts.oauth_enabled;
+    if !is_loopback_bind_host(&opts.host) && !has_auth && !opts.unsafe_allow_unauthenticated_bind {
+        bail!(
+            "Refusing to bind Chronicle on non-loopback address '{}' without authentication.\n\
+             Anyone who can reach this address would be able to read and rewrite your campaign.\n\
+             - pass --token <secret> (static Bearer auth), or\n\
+             - pass --oauth (OAuth 2.1 + PKCE + GM passphrase), or\n\
+             - pass --unsafe-expose to explicitly accept the risk.",
+            opts.host
+        );
+    }
+    // L3: a friendly, actionable error beats serving a GUI against an empty database.
+    let engine = CampaignEngine::open_initialized(campaign_dir)?;
     // Ensure docs exist on boot if campaign is already initialized
     if engine.db().is_initialized()? {
         let _ = engine.compile_docs();
@@ -85,11 +122,12 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
             "  OAuth 2.1 Meta : {}/.well-known/oauth-protected-resource",
             public_base.trim_end_matches('/')
         );
-        println!("  OAuth Secret   : {secret}  (enter on /oauth/authorize consent screen)");
+        println!("  OpenAPI 3.1    : http://{addr}/api/openapi.json");
+        // Secrets go to stderr so piped/redirected stdout (logs, scripts) never captures them (L4).
+        eprintln!("  OAuth Secret   : {secret}  (enter on /oauth/authorize consent screen)");
         if opts.bearer_token.is_some() {
             println!("  Static Bearer  : enabled (also accepted alongside OAuth tokens)");
         }
-        println!("  OpenAPI 3.1    : http://{addr}/api/openapi.json");
         println!("Press Ctrl+C to stop.");
         Some(Arc::new(Mutex::new(OAuthStore::new(secret))))
     } else {
@@ -328,7 +366,7 @@ fn handle_oauth_endpoint(
                         .map(|s| s.trim().to_string())
                 })
                 .unwrap_or_default();
-            if provided == expected {
+            if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
                 return Some(HttpOutcome {
                     status: 200,
                     status_text: "OK",
@@ -443,6 +481,22 @@ fn handle_oauth_endpoint(
     None
 }
 
+/// Extracts the raw token from an `Authorization` header value, accepting the `Bearer`
+/// scheme case-insensitively (L6: `BEARER x`, `Bearer x`, `bearer x` are all valid per RFC 9110).
+fn extract_bearer_token(auth_header: &str) -> Option<&str> {
+    let trimmed = auth_header.trim();
+    let (scheme, rest) = trimmed.split_once(char::is_whitespace)?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = rest.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
 fn check_authorization(
     req: &HttpRequest,
     origin: &str,
@@ -459,17 +513,13 @@ fn check_authorization(
     let provided = req
         .headers
         .get("authorization")
-        .and_then(|s| {
-            s.trim()
-                .strip_prefix("Bearer ")
-                .or_else(|| s.trim().strip_prefix("bearer "))
-        })
-        .map(|s| s.trim())
+        .and_then(|s| extract_bearer_token(s))
         .unwrap_or("");
 
     if !provided.is_empty() {
         if let Some(expected) = bearer_token {
-            if provided == expected {
+            // L6: constant-time comparison so byte-by-byte timing cannot leak the token.
+            if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
                 return None;
             }
         }
@@ -521,6 +571,96 @@ fn cors_origin_allowed(req: &HttpRequest, allowed: &[String]) -> Option<String> 
         Some(origin)
     } else {
         None
+    }
+}
+
+/// Extracts the authority (`host[:port]`) of an absolute URI such as an `Origin` value.
+fn uri_authority(uri: &str) -> Option<String> {
+    let rest = uri.trim().split_once("://")?.1;
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.is_empty() {
+        None
+    } else {
+        Some(auth.to_ascii_lowercase())
+    }
+}
+
+/// C1 (CSRF): rejects browser-initiated cross-site state-changing requests. Two independent
+/// signals are honored, either of which blocks the request:
+/// 1. `Sec-Fetch-Site` (Fetch Metadata, sent by all modern browsers) not in
+///    {`same-origin`, `same-site`, `none`} — i.e. the request originated from another page.
+/// 2. An `Origin` header whose authority matches neither the request `Host`, the effective
+///    public origin (explicit `--public-url` / inferred), nor the `--cors-origin` allowlist.
+///
+/// Non-browser MCP clients (Codex CLI, ChatGPT connectors, curl) send neither header and
+/// are unaffected. GET/HEAD navigations (e.g. the OAuth consent screen linked from remote
+/// clients) are intentionally not guarded; cross-origin reads are already blocked by
+/// deny-by-default CORS.
+fn cross_site_blocked(
+    req: &HttpRequest,
+    allowed_origins: &[String],
+    expected_origins: &[&str],
+) -> bool {
+    if !matches!(req.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
+        return false;
+    }
+    if let Some(sfs) = req.headers.get("sec-fetch-site") {
+        let v = sfs.trim().to_ascii_lowercase();
+        if !matches!(v.as_str(), "same-origin" | "same-site" | "none") {
+            return true;
+        }
+    }
+    if let Some(origin_hdr) = req.headers.get("origin") {
+        let o = origin_hdr.trim();
+        // `null` origins come from sandboxed iframes / data: pages — treat as cross-site.
+        if o.is_empty() || o.eq_ignore_ascii_case("null") {
+            return true;
+        }
+        let Some(origin_auth) = uri_authority(o) else {
+            return true;
+        };
+        let mut accepted = false;
+        if let Some(host) = req.headers.get("host") {
+            if origin_auth == host.trim().to_ascii_lowercase() {
+                accepted = true;
+            }
+        }
+        if !accepted {
+            for exp in expected_origins {
+                if uri_authority(exp).as_deref() == Some(origin_auth.as_str()) {
+                    accepted = true;
+                    break;
+                }
+            }
+        }
+        if !accepted {
+            for allowed in allowed_origins {
+                if allowed.trim() == "*" {
+                    accepted = true;
+                    break;
+                }
+                if uri_authority(allowed).as_deref() == Some(origin_auth.as_str()) {
+                    accepted = true;
+                    break;
+                }
+            }
+        }
+        if !accepted {
+            return true;
+        }
+    }
+    false
+}
+
+fn cross_site_guard_outcome() -> HttpOutcome {
+    HttpOutcome {
+        status: 403,
+        status_text: "Forbidden",
+        content_type: "application/json; charset=utf-8".to_string(),
+        body: json!({ "error": "Cross-site request rejected (CSRF protection). The Chronicle API only accepts same-origin browser requests; remote clients must authenticate with a Bearer/OAuth token." })
+            .to_string()
+            .into_bytes(),
+        extra_headers: vec![],
     }
 }
 
@@ -657,6 +797,13 @@ fn handle_connection(
     }
 
     let origin = infer_request_origin(&req, explicit_public_url, fallback_base);
+
+    // C1 (CSRF): reject browser cross-site POST/PUT/PATCH/DELETE before any handler runs.
+    if cross_site_blocked(&req, allowed_origins, &[origin.as_str(), fallback_base]) {
+        let outcome = cross_site_guard_outcome();
+        log_http_request(&req.method, &req.path, outcome.status, outcome.body.len());
+        return send_outcome(&mut stream, &req, outcome, cors.as_deref());
+    }
 
     // OAuth 2.1 discovery, dynamic client registration, consent & token endpoints (+ /health & /oauth/ui-login)
     if let Some(outcome) = handle_oauth_endpoint(&req, &origin, bearer_token, oauth.as_ref()) {
@@ -897,6 +1044,34 @@ fn handle_mcp_http(
             extra_headers: vec![("Allow".to_string(), "POST, DELETE, OPTIONS".to_string())],
         },
         "POST" => {
+            // L8: validate the MCP-Protocol-Version header clients MUST send on every
+            // post-initialize request (Streamable HTTP). Requests without the header are
+            // accepted for pre-2025-06-18 client compatibility.
+            if let Some(pv) = req.headers.get("mcp-protocol-version") {
+                if !is_supported_protocol_version(pv) {
+                    return HttpOutcome {
+                        status: 400,
+                        status_text: "Bad Request",
+                        content_type: "application/json; charset=utf-8".to_string(),
+                        body: json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": {
+                                "code": -32000,
+                                "message": format!(
+                                    "Unsupported MCP-Protocol-Version '{}'. Supported versions: {} (latest: {}).",
+                                    pv.trim(),
+                                    SUPPORTED_PROTOCOL_VERSIONS.join(", "),
+                                    LATEST_PROTOCOL_VERSION
+                                )
+                            }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                        extra_headers: vec![],
+                    };
+                }
+            }
             let parsed: Value = match serde_json::from_slice(&req.body) {
                 Ok(v) => v,
                 Err(e) => {
@@ -2024,4 +2199,152 @@ pub fn build_openapi_spec() -> Value {
         },
         "paths": Value::Object(paths)
     })
+}
+
+#[cfg(test)]
+mod web_hardening_tests {
+    use super::*;
+
+    fn req(method: &str, path: &str, headers: &[(&str, &str)]) -> HttpRequest {
+        HttpRequest {
+            method: method.to_string(),
+            path: path.to_string(),
+            query: BTreeMap::new(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bearer_scheme_is_case_insensitive() {
+        assert_eq!(extract_bearer_token("BEARER abc123"), Some("abc123"));
+        assert_eq!(extract_bearer_token("Bearer abc123"), Some("abc123"));
+        assert_eq!(extract_bearer_token("bearer\tabc123"), Some("abc123"));
+        assert_eq!(extract_bearer_token("Basic abc123"), None);
+        assert_eq!(extract_bearer_token("Bearer "), None);
+        assert_eq!(extract_bearer_token(""), None);
+    }
+
+    #[test]
+    fn constant_time_token_compare_matches_equality() {
+        assert!(constant_time_eq(b"tok", b"tok"));
+        assert!(!constant_time_eq(b"tok", b"toK"));
+        assert!(!constant_time_eq(b"tok", b"tokk"));
+        assert!(!constant_time_eq(b"", b"a"));
+        assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn loopback_bind_detection() {
+        assert!(is_loopback_bind_host("127.0.0.1"));
+        assert!(is_loopback_bind_host("127.0.0.5"));
+        assert!(is_loopback_bind_host("localhost"));
+        assert!(is_loopback_bind_host("LOCALHOST"));
+        assert!(is_loopback_bind_host("[::1]"));
+        assert!(is_loopback_bind_host("::1"));
+        assert!(!is_loopback_bind_host("0.0.0.0"));
+        assert!(!is_loopback_bind_host("[::]"));
+        assert!(!is_loopback_bind_host("192.168.1.5"));
+        assert!(!is_loopback_bind_host("example.com"));
+    }
+
+    #[test]
+    fn cross_site_requests_are_blocked() {
+        let allowed: Vec<String> = vec![];
+        let expected = ["http://127.0.0.1:7878"];
+
+        // Same-origin browser POST with both signals -> allowed.
+        assert!(!cross_site_blocked(
+            &req(
+                "POST",
+                "/api/tool/scene",
+                &[
+                    ("sec-fetch-site", "same-origin"),
+                    ("origin", "http://127.0.0.1:7878"),
+                    ("host", "127.0.0.1:7878")
+                ]
+            ),
+            &allowed,
+            &expected
+        ));
+
+        // Cross-site browser POST (the CSRF case) -> blocked via Sec-Fetch-Site.
+        assert!(cross_site_blocked(
+            &req(
+                "POST",
+                "/api/tool/scene",
+                &[("sec-fetch-site", "cross-site"), ("host", "127.0.0.1:7878")]
+            ),
+            &allowed,
+            &expected
+        ));
+
+        // Cross-site Origin without Sec-Fetch-Site (older browsers) -> blocked.
+        assert!(cross_site_blocked(
+            &req(
+                "POST",
+                "/mcp",
+                &[
+                    ("origin", "https://evil.example"),
+                    ("host", "127.0.0.1:7878")
+                ]
+            ),
+            &allowed,
+            &expected
+        ));
+
+        // Origin matching the explicit public tunnel URL -> allowed.
+        assert!(!cross_site_blocked(
+            &req(
+                "POST",
+                "/api/tool/scene",
+                &[
+                    ("origin", "https://my-tunnel.example.com"),
+                    ("host", "my-tunnel.example.com")
+                ]
+            ),
+            &["my-tunnel.example.com".to_string()],
+            &["https://my-tunnel.example.com"]
+        ));
+
+        // Non-browser client: no Origin, no Sec-Fetch-Site -> allowed.
+        assert!(!cross_site_blocked(
+            &req("POST", "/mcp", &[("host", "127.0.0.1:7878")]),
+            &allowed,
+            &expected
+        ));
+
+        // GET navigations are never CSRF-guarded (OAuth consent flows rely on this).
+        assert!(!cross_site_blocked(
+            &req(
+                "GET",
+                "/oauth/authorize",
+                &[("sec-fetch-site", "cross-site")]
+            ),
+            &allowed,
+            &expected
+        ));
+
+        // `null` origin (sandboxed iframe) on a state-changing request -> blocked.
+        assert!(cross_site_blocked(
+            &req(
+                "POST",
+                "/api/tool/scene",
+                &[("origin", "null"), ("host", "127.0.0.1:7878")]
+            ),
+            &allowed,
+            &expected
+        ));
+    }
+
+    #[test]
+    fn mcp_protocol_version_negotiation() {
+        assert!(crate::mcp::is_supported_protocol_version("2025-06-18"));
+        assert!(crate::mcp::is_supported_protocol_version(" 2025-03-26 "));
+        assert!(!crate::mcp::is_supported_protocol_version("1999-01-01"));
+        assert!(!crate::mcp::is_supported_protocol_version(""));
+    }
 }

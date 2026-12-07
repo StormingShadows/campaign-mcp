@@ -36,6 +36,261 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     fs::write(path, content)
 }
 
+// ============================================================================
+// H4: compiled-docs GM screen
+//
+// `docs/` is treated as a player-shareable tree: GM-only content (gm_secret
+// visibility entities, GM-note fields, sealed unread texts, gm_secret histories
+// and event summaries) is redacted there and mirrored at full fidelity under
+// `docs/gm/` — one directory deeper than its public counterpart. Raw gm_secret
+// attachment bytes are stored under `docs/gm/attachments/files/` (see
+// `CampaignEngine::attachment_files_dir`).
+// ============================================================================
+
+const GM_SEALED_MARKER: &str = "*(GM Secret — contents sealed in the public docs; see `docs/gm/`)*";
+
+fn is_gm_secret(vis: &str) -> bool {
+    vis.trim().eq_ignore_ascii_case("gm_secret")
+}
+
+fn is_sealed_text(t: &StoryText) -> bool {
+    matches!(
+        t.read_status.trim().to_ascii_lowercase().as_str(),
+        "undiscovered" | "discovered_unread"
+    )
+}
+
+/// Histories as they may appear in the public docs: gm_secret entries keep their
+/// title and marker but lose `details` / `significance`.
+fn public_histories(histories: &[EntityHistoryEntry]) -> Vec<EntityHistoryEntry> {
+    histories
+        .iter()
+        .map(|h| {
+            let mut x = h.clone();
+            if is_gm_secret(&x.visibility) {
+                x.details = GM_SEALED_MARKER.to_string();
+                x.significance.clear();
+            }
+            x
+        })
+        .collect()
+}
+
+fn histories_have_gm(histories: &[EntityHistoryEntry]) -> bool {
+    histories.iter().any(|h| is_gm_secret(&h.visibility))
+}
+
+/// Events as they may appear in the public docs: gm_secret event summaries are sealed.
+fn public_events(events: &[WorldEvent]) -> Vec<WorldEvent> {
+    events
+        .iter()
+        .map(|ev| {
+            let mut x = ev.clone();
+            if is_gm_secret(&x.visibility) {
+                x.summary = "[GM Secret]".to_string();
+            }
+            x
+        })
+        .collect()
+}
+
+fn events_have_gm(events: &[WorldEvent]) -> bool {
+    events.iter().any(|ev| is_gm_secret(&ev.visibility))
+}
+
+/// Character projection for the public docs: GM baseline notes and gm_secret event
+/// summaries are stripped (the avatar/profile is redacted separately via
+/// `public_char_profile`).
+fn public_char_projection(cp: &CharacterProjection) -> CharacterProjection {
+    let mut x = cp.clone();
+    x.baseline.notes.clear();
+    x.event_log = public_events(&x.event_log);
+    x
+}
+
+/// Redacted character profile for the public docs: GM-only avatar transformation
+/// data and gm_secret titles are removed.
+fn public_char_profile(
+    profile: Option<&crate::autonomy::CharacterProfileExt>,
+) -> Option<crate::autonomy::CharacterProfileExt> {
+    profile.map(|p| {
+        let mut x = p.clone();
+        apply_public_char_profile(&mut x);
+        x
+    })
+}
+
+fn apply_public_char_profile(prof: &mut crate::autonomy::CharacterProfileExt) {
+    let av = &mut prof.avatar;
+    av.transformation_trajectory.clear();
+    av.transformation_log.clear();
+    prof.titles.retain(|t| !is_gm_secret(&t.visibility));
+}
+
+fn char_projection_has_gm(
+    cp: &CharacterProjection,
+    profile: Option<&crate::autonomy::CharacterProfileExt>,
+) -> bool {
+    let profile_gm = profile.is_some_and(|p| {
+        !p.avatar.transformation_trajectory.is_empty()
+            || !p.avatar.transformation_log.is_empty()
+            || p.titles.iter().any(|t| is_gm_secret(&t.visibility))
+    });
+    !cp.baseline.notes.is_empty() || profile_gm || events_have_gm(&cp.event_log)
+}
+
+/// Place projection for the public docs: GM baseline notes and gm_secret event
+/// summaries are stripped.
+fn public_place_projection(pp: &PlaceProjection) -> PlaceProjection {
+    let mut x = pp.clone();
+    x.baseline.notes.clear();
+    x.event_log = public_events(&x.event_log);
+    x
+}
+
+/// StoryText for the public docs: GM notes stripped; unread (sealed) texts have
+/// their content and unlocks hidden until read/deciphered in play.
+fn public_text_model(t: &StoryText) -> StoryText {
+    let mut x = t.clone();
+    x.gm_notes.clear();
+    if is_sealed_text(&x) {
+        x.content =
+            "[Sealed text — read or decipher in play (record_text_reading) to reveal contents]"
+                .to_string();
+        x.mechanics_or_unlocks.clear();
+    }
+    x
+}
+
+fn text_has_gm(t: &StoryText) -> bool {
+    !t.gm_notes.is_empty() || is_sealed_text(t)
+}
+
+/// CatalogItem for the public docs: GM notes stripped.
+fn public_item_model(it: &CatalogItem) -> CatalogItem {
+    let mut x = it.clone();
+    x.gm_notes.clear();
+    x
+}
+
+/// StoryAttachment card for the public docs: the GM's extracted key facts stripped.
+fn public_attachment_model(a: &StoryAttachment) -> StoryAttachment {
+    let mut x = a.clone();
+    x.extracted_notes.clear();
+    x
+}
+
+/// Stub page written to the public tree for gm_secret-visibility entities.
+fn gm_secret_stub_md(register: &str, id: &str, title: &str, gm_rel_path: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "---");
+    let _ = writeln!(out, "id: {id}");
+    let _ = writeln!(out, "type: {register}");
+    let _ = writeln!(out, "visibility: gm_secret");
+    let _ = writeln!(out, "---\n");
+    let _ = writeln!(out, "# {title}\n");
+    let _ = writeln!(
+        out,
+        "> **GM EYES ONLY** — this {register} is sealed in the compiled public docs. \
+         The full page lives in the GM-only tree: `{gm_rel_path}`.\n"
+    );
+    out
+}
+
+/// Banner prepended to every GM mirror page. `depth` is the number of directories
+/// the mirror sits below `docs/gm/` (1 for `gm/<reg>/x.md`, 2 for `gm/lore/<cat>/x.md`).
+fn gm_banner(depth: usize) -> String {
+    let up = "../".repeat(depth);
+    format!(
+        "> **GM EYES ONLY** — full-fidelity GM mirror (GM notes, secrets, sealed content and \
+         hidden titles included). GM index: [gm/INDEX.md]({up}INDEX.md)\n\n"
+    )
+}
+
+/// Rewrites relative markdown links in a GM mirror page so they resolve into the
+/// public docs tree: gm mirrors sit exactly one directory deeper than their public
+/// counterparts, so every relative target gains one extra `../`. Absolute, anchor
+/// and `files/…` targets (raw attachment bytes living beside the mirror) are kept.
+fn retarget_links_for_gm(md: &str) -> String {
+    let bytes = md.as_bytes();
+    let mut out = String::with_capacity(md.len() + 128);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            if let Some(close_off) = md[i + 2..].find(')') {
+                let start = i + 2;
+                let end = start + close_off;
+                let target = &md[start..end];
+                let keep = target.is_empty()
+                    || target.starts_with("http://")
+                    || target.starts_with("https://")
+                    || target.starts_with("mailto:")
+                    || target.starts_with('#')
+                    || target.starts_with('/')
+                    || target.starts_with("files/");
+                out.push_str("](");
+                if !keep {
+                    out.push_str("../");
+                }
+                out.push_str(target);
+                out.push(')');
+                i = end + 1;
+                continue;
+            }
+        }
+        let step = match bytes[i] {
+            0x00..=0x7F => 1,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            _ => 4,
+        };
+        let end = (i + step).min(bytes.len());
+        out.push_str(&md[i..end]);
+        i = end;
+    }
+    out
+}
+
+/// One entry of the GM mirror index.
+struct GmIndexEntry {
+    register: &'static str,
+    rel_path: String,
+    title: String,
+}
+
+fn write_gm_index(docs_dir: &Path, entries: &[GmIndexEntry]) -> Result<()> {
+    if entries.is_empty() {
+        // Remove a stale GM index when nothing needs mirroring anymore.
+        let p = docs_dir.join("gm").join("INDEX.md");
+        if p.exists() {
+            let _ = fs::remove_file(&p);
+        }
+        return Ok(());
+    }
+    let mut by_reg: BTreeMap<&str, Vec<&GmIndexEntry>> = BTreeMap::new();
+    for e in entries {
+        by_reg.entry(e.register).or_default().push(e);
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "# GM Mirror Index — GM EYES ONLY\n",);
+    let _ = writeln!(
+        out,
+        "> Full-fidelity pages for every entity whose public page is redacted or sealed. \
+         Keep this tree out of anything you share with players. [Public Index](../INDEX.md)\n"
+    );
+    for (reg, items) in &by_reg {
+        let _ = writeln!(out, "## {reg}\n");
+        for e in items {
+            let _ = writeln!(out, "- [{}]( {} )", e.title, e.rel_path);
+        }
+        let _ = writeln!(out);
+    }
+    let gm_dir = docs_dir.join("gm");
+    fs::create_dir_all(&gm_dir)?;
+    write_if_changed(&gm_dir.join("INDEX.md"), &out)?;
+    Ok(())
+}
+
 /// Compiles the entire SQLite event-sourced campaign into clean, cross-linked,
 /// human- & agent-referencable Markdown documents under `<campaign_dir>/docs/`.
 pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileReport> {
@@ -114,26 +369,51 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         );
     }
 
-    // 1. Compile Characters
+    // 1. Compile Characters (public tree + GM mirrors for redacted content)
+    let mut gm_index: Vec<GmIndexEntry> = Vec::new();
+    let gm_chars_dir = docs_dir.join("gm").join("characters");
     for (id, cp) in &characters {
         let relations = db.list_relations_for_entity(id)?;
         let histories = db.list_histories_for_entity(id)?;
         let progressions = db.list_character_progressions(id)?;
         let profile = db.get_character_profile(id)?;
+        let pub_proj = public_char_projection(cp);
+        let pub_profile = public_char_profile(profile.as_ref());
         let md = render_character_markdown(
-            cp,
+            &pub_proj,
             &relations,
-            &histories,
+            &public_histories(&histories),
             &progressions,
-            profile.as_ref(),
+            pub_profile.as_ref(),
             &name_map,
         );
         let path = chars_dir.join(format!("{id}.md"));
         write_if_changed(&path, &md)
             .with_context(|| format!("Failed writing {}", path.display()))?;
+        if char_projection_has_gm(cp, profile.as_ref()) || histories_have_gm(&histories) {
+            let full = render_character_markdown(
+                cp,
+                &relations,
+                &histories,
+                &progressions,
+                profile.as_ref(),
+                &name_map,
+            );
+            let gm_md = format!("{}{}", gm_banner(1), retarget_links_for_gm(&full));
+            fs::create_dir_all(&gm_chars_dir)?;
+            let gm_path = gm_chars_dir.join(format!("{id}.md"));
+            write_if_changed(&gm_path, &gm_md)
+                .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+            gm_index.push(GmIndexEntry {
+                register: "characters",
+                rel_path: format!("gm/characters/{id}.md"),
+                title: cp.baseline.name.clone(),
+            });
+        }
     }
 
     // 2. Compile Places (including Establishments)
+    let gm_places_dir = docs_dir.join("gm").join("places");
     for (id, pp) in &places {
         let relations = db.list_relations_for_entity(id)?;
         let histories = db.list_histories_for_entity(id)?;
@@ -149,13 +429,37 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
                 }
             }
         }
-        let md = render_place_markdown(pp, &relations, &histories, &grid_lines, &name_map);
+        let pub_proj = public_place_projection(pp);
+        let md = render_place_markdown(
+            &pub_proj,
+            &relations,
+            &public_histories(&histories),
+            &grid_lines,
+            &name_map,
+        );
         let path = places_dir.join(format!("{id}.md"));
         write_if_changed(&path, &md)
             .with_context(|| format!("Failed writing {}", path.display()))?;
+        if !pp.baseline.notes.is_empty()
+            || histories_have_gm(&histories)
+            || events_have_gm(&pp.event_log)
+        {
+            let full = render_place_markdown(pp, &relations, &histories, &grid_lines, &name_map);
+            let gm_md = format!("{}{}", gm_banner(1), retarget_links_for_gm(&full));
+            fs::create_dir_all(&gm_places_dir)?;
+            let gm_path = gm_places_dir.join(format!("{id}.md"));
+            write_if_changed(&gm_path, &gm_md)
+                .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+            gm_index.push(GmIndexEntry {
+                register: "places",
+                rel_path: format!("gm/places/{id}.md"),
+                title: pp.baseline.name.clone(),
+            });
+        }
     }
 
     // 3. Compile World-Building & Lore (including Sects, Factions & Establishments)
+    let gm_lore_dir = docs_dir.join("gm").join("lore");
     for l in &lore_entries {
         let cat_slug = slugify(&l.category);
         let cat_dir = lore_dir.join(&cat_slug);
@@ -163,42 +467,153 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         let events = db.list_events_for_entity(&l.id)?;
         let relations = db.list_relations_for_entity(&l.id)?;
         let histories = db.list_histories_for_entity(&l.id)?;
-        let md = render_lore_markdown(l, &relations, &histories, &events, &name_map);
         let path = cat_dir.join(format!("{}.md", l.id));
-        write_if_changed(&path, &md)
-            .with_context(|| format!("Failed writing {}", path.display()))?;
+        let gm_rel = format!("gm/lore/{cat_slug}/{}.md", l.id);
+        if is_gm_secret(&l.visibility) {
+            // H4: the public tree only carries a sealed stub; the full page is GM-only.
+            let md = gm_secret_stub_md("lore", &l.id, &l.title, &gm_rel);
+            write_if_changed(&path, &md)
+                .with_context(|| format!("Failed writing {}", path.display()))?;
+            let full = render_lore_markdown(l, &relations, &histories, &events, &name_map);
+            let gm_md = format!("{}{}", gm_banner(2), retarget_links_for_gm(&full));
+            let gm_cat_dir = gm_lore_dir.join(&cat_slug);
+            fs::create_dir_all(&gm_cat_dir)?;
+            let gm_path = gm_cat_dir.join(format!("{}.md", l.id));
+            write_if_changed(&gm_path, &gm_md)
+                .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+            gm_index.push(GmIndexEntry {
+                register: "lore",
+                rel_path: gm_rel,
+                title: l.title.clone(),
+            });
+        } else {
+            let md = render_lore_markdown(
+                l,
+                &relations,
+                &public_histories(&histories),
+                &public_events(&events),
+                &name_map,
+            );
+            write_if_changed(&path, &md)
+                .with_context(|| format!("Failed writing {}", path.display()))?;
+            if histories_have_gm(&histories) || events_have_gm(&events) {
+                let full = render_lore_markdown(l, &relations, &histories, &events, &name_map);
+                let gm_md = format!("{}{}", gm_banner(2), retarget_links_for_gm(&full));
+                let gm_cat_dir = gm_lore_dir.join(&cat_slug);
+                fs::create_dir_all(&gm_cat_dir)?;
+                let gm_path = gm_cat_dir.join(format!("{}.md", l.id));
+                write_if_changed(&gm_path, &gm_md)
+                    .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+                gm_index.push(GmIndexEntry {
+                    register: "lore",
+                    rel_path: format!("gm/lore/{cat_slug}/{}.md", l.id),
+                    title: l.title.clone(),
+                });
+            }
+        }
     }
 
     // 4. Compile Books, Scrolls & Story Texts
+    let gm_texts_dir = docs_dir.join("gm").join("texts");
     for t in &story_texts {
         let events = db.list_events_for_entity(&t.id)?;
         let relations = db.list_relations_for_entity(&t.id)?;
         let histories = db.list_histories_for_entity(&t.id)?;
-        let md = render_text_markdown(t, &relations, &histories, &events, &name_map);
         let path = texts_dir.join(format!("{}.md", t.id));
+        let gm_rel = format!("gm/texts/{}.md", t.id);
+        let pub_t = public_text_model(t);
+        let md = render_text_markdown(
+            &pub_t,
+            &relations,
+            &public_histories(&histories),
+            &public_events(&events),
+            &name_map,
+        );
         write_if_changed(&path, &md)
             .with_context(|| format!("Failed writing {}", path.display()))?;
+        if text_has_gm(t) || histories_have_gm(&histories) || events_have_gm(&events) {
+            let full = render_text_markdown(t, &relations, &histories, &events, &name_map);
+            let gm_md = format!("{}{}", gm_banner(1), retarget_links_for_gm(&full));
+            fs::create_dir_all(&gm_texts_dir)?;
+            let gm_path = gm_texts_dir.join(format!("{}.md", t.id));
+            write_if_changed(&gm_path, &gm_md)
+                .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+            gm_index.push(GmIndexEntry {
+                register: "texts",
+                rel_path: gm_rel,
+                title: t.title.clone(),
+            });
+        }
     }
 
     // 5. Compile Carryable Items, Tools, Weapons, Artifacts, Keepsakes & Books/Manuals
+    let gm_items_dir = docs_dir.join("gm").join("items");
     for it in &catalog_items {
         let events = db.list_events_for_entity(&it.id)?;
         let relations = db.list_relations_for_entity(&it.id)?;
         let histories = db.list_histories_for_entity(&it.id)?;
-        let md = render_item_markdown(it, &relations, &histories, &events, &name_map);
+        let pub_it = public_item_model(it);
+        let md = render_item_markdown(
+            &pub_it,
+            &relations,
+            &public_histories(&histories),
+            &public_events(&events),
+            &name_map,
+        );
         let path = items_dir.join(format!("{}.md", it.id));
         write_if_changed(&path, &md)
             .with_context(|| format!("Failed writing {}", path.display()))?;
+        if !it.gm_notes.is_empty() || histories_have_gm(&histories) || events_have_gm(&events) {
+            let full = render_item_markdown(it, &relations, &histories, &events, &name_map);
+            let gm_md = format!("{}{}", gm_banner(1), retarget_links_for_gm(&full));
+            fs::create_dir_all(&gm_items_dir)?;
+            let gm_path = gm_items_dir.join(format!("{}.md", it.id));
+            write_if_changed(&gm_path, &gm_md)
+                .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+            gm_index.push(GmIndexEntry {
+                register: "items",
+                rel_path: format!("gm/items/{}.md", it.id),
+                title: it.name.clone(),
+            });
+        }
     }
 
     // 6. Compile Attached Reference Docs & Media Companion Cards
+    let gm_attach_dir = docs_dir.join("gm").join("attachments");
     for a in &attachments {
         let events = db.list_events_for_entity(&a.id)?;
         let relations = db.list_relations_for_entity(&a.id)?;
-        let md = render_attachment_markdown(a, &relations, &events, &name_map);
+        let histories = db.list_histories_for_entity(&a.id)?;
         let path = attach_dir.join(format!("{}.md", a.id));
-        write_if_changed(&path, &md)
-            .with_context(|| format!("Failed writing {}", path.display()))?;
+        let gm_rel = format!("gm/attachments/{}.md", a.id);
+        if is_gm_secret(&a.visibility) {
+            let md = gm_secret_stub_md("attachment", &a.id, &a.title, &gm_rel);
+            write_if_changed(&path, &md)
+                .with_context(|| format!("Failed writing {}", path.display()))?;
+        } else {
+            let pub_a = public_attachment_model(a);
+            let md =
+                render_attachment_markdown(&pub_a, &relations, &public_events(&events), &name_map);
+            write_if_changed(&path, &md)
+                .with_context(|| format!("Failed writing {}", path.display()))?;
+        }
+        if is_gm_secret(&a.visibility)
+            || !a.extracted_notes.is_empty()
+            || histories_have_gm(&histories)
+            || events_have_gm(&events)
+        {
+            let full = render_attachment_markdown(a, &relations, &events, &name_map);
+            let gm_md = format!("{}{}", gm_banner(1), retarget_links_for_gm(&full));
+            fs::create_dir_all(&gm_attach_dir)?;
+            let gm_path = gm_attach_dir.join(format!("{}.md", a.id));
+            write_if_changed(&gm_path, &gm_md)
+                .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+            gm_index.push(GmIndexEntry {
+                register: "attachments",
+                rel_path: gm_rel,
+                title: a.title.clone(),
+            });
+        }
     }
 
     // 6b. Compile Random Tables (`docs/tables/<id>.md`)
@@ -229,14 +644,34 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
     if !factions.is_empty() {
         let fac_dir = docs_dir.join("factions");
         fs::create_dir_all(&fac_dir)?;
+        let gm_fac_dir = docs_dir.join("gm").join("factions");
         for f in &factions {
             let rels = db.list_relations_for_entity(&f.id)?;
             let histories = db.list_histories_for_entity(&f.id)?;
             let events = db.list_events_for_entity(&f.id)?;
-            let md = render_faction_markdown(f, &rels, &histories, &events, &name_map);
+            let md = render_faction_markdown(
+                f,
+                &rels,
+                &public_histories(&histories),
+                &public_events(&events),
+                &name_map,
+            );
             let path = fac_dir.join(format!("{}.md", f.id));
             write_if_changed(&path, &md)
                 .with_context(|| format!("Failed writing {}", path.display()))?;
+            if histories_have_gm(&histories) || events_have_gm(&events) {
+                let full = render_faction_markdown(f, &rels, &histories, &events, &name_map);
+                let gm_md = format!("{}{}", gm_banner(1), retarget_links_for_gm(&full));
+                fs::create_dir_all(&gm_fac_dir)?;
+                let gm_path = gm_fac_dir.join(format!("{}.md", f.id));
+                write_if_changed(&gm_path, &gm_md)
+                    .with_context(|| format!("Failed writing {}", gm_path.display()))?;
+                gm_index.push(GmIndexEntry {
+                    register: "factions",
+                    rel_path: format!("gm/factions/{}.md", f.id),
+                    title: f.name.clone(),
+                });
+            }
         }
     }
 
@@ -270,9 +705,13 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
     );
     write_if_changed(&docs_dir.join("INDEX.md"), &index_md)?;
 
-    // 8. Compile Master TIMELINE.md
-    let timeline_md = render_timeline_markdown(&meta, &all_events, chain_valid, &name_map);
+    // 8. Compile Master TIMELINE.md (gm_secret event summaries sealed in the public tree)
+    let timeline_md =
+        render_timeline_markdown(&meta, &public_events(&all_events), chain_valid, &name_map);
     write_if_changed(&docs_dir.join("TIMELINE.md"), &timeline_md)?;
+
+    // 9. Write the GM mirror index (docs/gm/INDEX.md) covering every mirrored page.
+    write_gm_index(docs_dir, &gm_index)?;
 
     Ok(CompileReport {
         docs_dir: docs_dir.to_path_buf(),
@@ -2908,7 +3347,8 @@ pub fn list_orphaned_docs(db: &CampaignDb, docs_dir: &Path) -> Result<Vec<String
             let entry = entry?;
             let path = entry.path();
             if path.is_dir() {
-                // Never touch raw copied/created user attachment files under docs/attachments/files/
+                // Never touch raw copied/created user attachment files under
+                // docs/attachments/files/ or docs/gm/attachments/files/
                 if path.file_name().and_then(|s| s.to_str()) == Some("files")
                     && path
                         .parent()
@@ -2922,13 +3362,55 @@ pub fn list_orphaned_docs(db: &CampaignDb, docs_dir: &Path) -> Result<Vec<String
             } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
                 if let Ok(rel) = path.strip_prefix(root) {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
-                    if !expected.contains(&rel_str) {
+                    if let Some(public_twin) = rel_str.strip_prefix("gm/") {
+                        // GM mirror pages (docs/gm/**) are managed by compile_all_docs:
+                        // a mirror is expected while its public twin page still exists
+                        // (or, for gm/INDEX.md, while any other mirror exists).
+                        let twin_ok = if public_twin == "INDEX.md" {
+                            gm_tree_has_pages(&root.join("gm"))
+                        } else {
+                            root.join(public_twin).is_file()
+                        };
+                        if !twin_ok {
+                            out.push(rel_str);
+                        }
+                    } else if !expected.contains(&rel_str) {
                         out.push(rel_str);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    fn gm_tree_has_pages(gm_dir: &Path) -> bool {
+        // True when the GM tree holds at least one mirror page besides its INDEX.md.
+        fn any_md(dir: &Path, gm_root: &Path, seen: &mut bool) {
+            if *seen {
+                return;
+            }
+            if let Ok(rd) = fs::read_dir(dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        any_md(&p, gm_root, seen);
+                    } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
+                        let is_gm_index = p.file_name().and_then(|s| s.to_str())
+                            == Some("INDEX.md")
+                            && p.parent().map(|d| d == gm_root).unwrap_or(false);
+                        if !is_gm_index {
+                            *seen = true;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let mut seen = false;
+        if gm_dir.is_dir() {
+            any_md(gm_dir, gm_dir, &mut seen);
+        }
+        seen
     }
 
     walk_md(docs_dir, docs_dir, &expected, &mut orphans)?;

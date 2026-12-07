@@ -1,6 +1,6 @@
 [package]
 name = "chronicle"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Event-sourced RPG Campaign GM Engine with SQLite Knowledge Graph, FTS5 Lorebook, MCP Server, CLI, and Auto-Compiled Referencable Markdown Documents."
 
@@ -16,3 +16,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
+proptest = "1"

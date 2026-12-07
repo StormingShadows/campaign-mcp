@@ -49,7 +49,14 @@ Pure flat-file / Markdown-only campaigns suffer from LLM drift on HP/inventory m
 
 ## Six Specialized Document Sections
 
-Every mutation automatically compiles and cross-links Markdown documents under `<campaign>/docs/`:
+Every mutation automatically compiles and cross-links Markdown documents under `<campaign>/docs/`.
+
+> **GM screen in the compiled docs:** `docs/` is safe to share with players. GM-only content
+> (`gm_secret` lore/texts/attachments, GM notes, sealed unread texts, gm_secret histories and
+> event summaries) is redacted there and mirrored at full fidelity under **`docs/gm/`** (with
+> its own `docs/gm/INDEX.md`) — keep that subtree private. Raw `gm_secret` attachment files are
+> stored under `docs/gm/attachments/files/`. Authenticated MCP reads (`fetch`,
+> `read_campaign_file`) always serve you, the GM, the unredacted content.
 
 1. **Characters (`docs/characters/<slug>.md`)**
    - **1. Initial / Baseline Profile:** Immutable starting info (origin, archetype, faction, appearance, personality, backstory, starting stats/resources, initial equipment, skills, techniques, goals).
@@ -130,11 +137,18 @@ cargo test
 # Windows
 .\target\release\chronicle.exe ui --campaign .\my-campaign --port 7878
 ```
+
+> **Exposing Chronicle beyond localhost?** The server refuses to bind a non-loopback address
+> (e.g. `--host 0.0.0.0` or a LAN IP) without authentication — pass `--token <secret>` or
+> `--oauth`, or explicitly accept the risk with `--unsafe-expose`. Cross-site browser
+> POST/PUT/PATCH/DELETE requests are rejected (Sec-Fetch-Site + Origin CSRF checks);
+> non-browser MCP clients are unaffected.
+
 Open **`http://127.0.0.1:7878`** in your browser for:
 - **Dashboard:** World clock & season advancement, weather, interactive Progress Clocks, Dice Tray, Quick Event Logger, Party Rest.
 - **Characters / Places / World & Lore / Books & Scrolls:** Dedicated tabs with multi-filter **"Search By"** bars, 3-section inspectors, time-travel `as_of_seq` slider, manuscript reader & study tracker, and creation modals.
 - **Knowledge Graph:** Interactive SVG relationship map + multi-hop (1–3 hops) filterable explorer.
-- **Timeline & Rollback:** Full filterable event ledger with safe one-click rollback (auto-creates a backup DB first).
+- **Timeline & Rollback:** Full filterable event ledger with safe one-click rollback (auto-creates a backup DB first; edited/deleted/renamed entities are restored to their state at the rollback point).
 - **AI Context & Schemas:** Live `get_scene_context` simulator (Markdown vs. JSON token counts + Lore/Text triggers) and one-click MCP / OpenAI / Anthropic / OpenAPI 3.1 schema viewer.
 
 ### 3. Connect an AI Agent via MCP (ChatGPT, Codex CLI, Antigravity, Claude, Cursor)

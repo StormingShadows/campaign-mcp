@@ -1,5 +1,83 @@
 # Changelog
 
+## 0.2.1 — Remaining Review Items: Auth Edges, Docs GM Screen, Rollback Restore
+
+Follow-up pass closing every remaining item from the 0.2.0 technical review verification:
+the partial-fix edges on C1/H4/M2, all low-severity items (L3–L8), documentation-drift
+automation (M9), and the Section-8 test-suite roadmap (property tests, load benchmark,
+`cargo audit`, cross-platform release builds). All 64 tests pass (plus the opt-in load benchmark) with zero clippy warnings.
+
+### Security (remaining edges)
+
+- **C1 (complete)** — Binding to a non-loopback address (`--host 0.0.0.0`, LAN IP, public
+  IP) now **refuses to start** without `--token` or `--oauth`; the risk can be accepted
+  explicitly with the new `--unsafe-expose` flag. Additionally, all browser-initiated
+  cross-site state-changing requests (POST/PUT/PATCH/DELETE) are rejected via dual
+  `Sec-Fetch-Site` + `Origin`/`Host` validation (CSRF defense for unauthenticated local
+  deployments; non-browser MCP clients and the remote OAuth consent flow are unaffected).
+- **L6** — The static Bearer token is compared in **constant time** (no byte-by-byte
+  timing leak) and the `Bearer` scheme is now parsed case-insensitively (`BEARER x`
+  works per RFC 9110). The `/oauth/ui-login` fallback path uses the same compare.
+- **L8** — MCP protocol version negotiation: `initialize` answers with the client's
+  version when supported (`2025-06-18` / `2025-03-26` / `2024-11-05`) and with the
+  server's latest otherwise (instead of echoing arbitrary strings). Streamable HTTP
+  requests carrying an unsupported `MCP-Protocol-Version` header are rejected with 400.
+- **L4** — OAuth is strictly opt-in via `--oauth`; `CHRONICLE_OAUTH_SECRET` alone no
+  longer silently enables the OAuth surface (a warning is logged instead). The generated
+  GM passphrase is printed to **stderr** so piped/redirected stdout never captures it.
+
+### Integrity (remaining edges)
+
+- **M2 (complete)** — `rollback_to_seq` now **restores edited, deleted and renamed
+  entities** to their state at the rollback point, not just post-rollback creations.
+  Every GM-driven edit/rename/delete captures the row's before-image into a new
+  `entity_snapshots` table keyed by the mutating event's sequence number; rollback
+  restores the earliest snapshot past the target sequence (the exact state at that
+  point), unwinds chained renames in reverse order, resurrects deleted entities (with
+  their attached histories), and purges the now-meaningless snapshots — all inside the
+  existing atomic rollback transaction. Legacy events (pre-0.2.1) have no snapshots and
+  keep the previous delete-creations-only behavior.
+- **H4 (complete)** — The compiled `docs/` tree is now **player-shareable**: `gm_secret`
+  lore/texts/attachments are reduced to sealed stubs, GM-note fields (character/place
+  `notes`, `StoryText.gm_notes`, `CatalogItem.gm_notes`, attachment `extracted_notes`,
+  avatar transformation data, gm_secret titles) are redacted, unread texts are sealed,
+  and gm_secret history details / event summaries are masked. Full-fidelity pages are
+  mirrored under **`docs/gm/`** (one directory deeper, with its own INDEX.md, links
+  retargeted to the public tree). Raw `gm_secret` attachment bytes are stored under
+  `docs/gm/attachments/files/` (visibility changes move the file between trees;
+  pre-existing files keep working via fallback resolution). The GM-facing MCP `fetch`
+  connector tool serves the GM mirror, so authenticated GM reads lose nothing.
+  Known edge: rolling back across an attachment *rename* does not rename the backing
+  file back (the diagnostic `ATTACHMENT_FILE_MISSING` flags it; re-import to fix).
+
+### CLI / UX
+
+- **L3** — Opening an uninitialized directory no longer auto-creates an empty database
+  that later explodes with a cryptic error. All commands that require an initialized
+  campaign (including `ui`/`mcp --transport http`) fail fast with an actionable message
+  (`chronicle init <dir> --name "..."`).
+- **L5** — Renaming an attachment now renames the backing file on disk and keeps
+  `stored_filename` / `relative_path` in sync (merge removes the orphaned file when no
+  surviving row references it), so `diagnose` never reports a missing file after a rename.
+
+### Testing & CI (Section 8 roadmap)
+
+- **Property-based tests** (`tests/property_tests.rs`, proptest): dice totals always
+  within algebraic bounds for arbitrary count/sides/modifier/keep combinations, seeded
+  rolls deterministic, malformed expressions never panic, `slugify` idempotent with a
+  stable charset, arbitrary FTS queries never panic, and non-positive item quantities
+  are clamped (H3 regression).
+- **Load benchmark** (`tests/load_benchmark.rs`, `--ignored`): seeds ~300 entities /
+  7.5k events and reports timings for mutations, cached reads, hash-chain verification,
+  full doc compile and FTS search.
+- **M9 automation** — `tests/readme_tool_counts.rs` verifies in CI that every total tool
+  count cited in README.md matches the actual tool surface (and play-profile counts
+  match `ToolProfile::Play`), so documentation can no longer drift silently.
+- **CI** — new `cargo audit` job (dependency vulnerability scanning, `--deny warnings`)
+  and a cross-platform **release workflow** (`.github/workflows/release.yml`) building
+  linux-gnu/linux-musl/macOS-arm64/macOS-x64/windows binaries with smoke tests on `v*`
+  tags; fixed the `branches: ain, master]` typo that silently disabled push triggers.
+
 ## 0.2.0 — Security, Integrity & Scale Hardening
 
 Comprehensive hardening pass over the entire codebase: every critical and high-severity

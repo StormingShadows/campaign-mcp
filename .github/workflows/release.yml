@@ -1,0 +1,86 @@
+# Cross-platform release builds: on every tag (v*), build static release binaries
+# for Linux/macOS/Windows and attach them to a GitHub Release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: chronicle-linux-x86_64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            artifact: chronicle-linux-x86_64-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: chronicle-macos-aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: chronicle-macos-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: chronicle-windows-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install musl toolchain
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Smoke test (unix)
+        if: runner.os != 'Windows'
+        run: |
+          ./target/${{ matrix.target }}/release/chronicle --version
+          ./target/${{ matrix.target }}/release/chronicle export-tools --format openapi > /dev/null
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp ./target/${{ matrix.target }}/release/chronicle dist/${{ matrix.artifact }}
+          chmod +x dist/${{ matrix.artifact }}
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p dist
+          copy ./target/${{ matrix.target }}/release/chronicle.exe dist/${{ matrix.artifact }}.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release with binaries
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

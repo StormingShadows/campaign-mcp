@@ -664,6 +664,15 @@ impl CampaignDb {
                 canonical_id TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_entity_aliases_canonical ON entity_aliases(canonical_id);
+
+            CREATE TABLE IF NOT EXISTS entity_snapshots (
+                register TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                snapshot_json TEXT NOT NULL,
+                PRIMARY KEY (register, entity_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS idx_entity_snapshots_seq ON entity_snapshots(seq);
             ",
         )?;
         self.ensure_event_causal_columns()?;
@@ -4003,6 +4012,131 @@ impl CampaignDb {
         Ok(n > 0)
     }
 
+    /// =========================================================================
+    /// M2: entity undo snapshots.
+    ///
+    /// Every GM-driven edit / rename / delete of a row captures the row's
+    /// BEFORE-image keyed by the sequence number of the event the mutation
+    /// appended. `rollback_to_seq` then restores, for each affected entity, the
+    /// earliest snapshot taken after the rollback point — i.e. the exact state
+    /// as of that point — instead of only deleting post-rollback creations.
+    /// The table is auxiliary: it is not part of the hash chain and not required
+    /// for chain verification.
+    /// =========================================================================
+    pub fn save_entity_snapshot(
+        &self,
+        seq: i64,
+        register: &str,
+        entity_id: &str,
+        snapshot_json: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO entity_snapshots (register, entity_id, seq, snapshot_json)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![register, entity_id, seq, snapshot_json],
+        )?;
+        Ok(())
+    }
+
+    /// For every (register, entity_id) mutated after `to_seq`, returns the earliest
+    /// snapshot past `to_seq` — the state the entity had at `to_seq` — as
+    /// `(register, entity_id, snapshot_json)`.
+    fn earliest_snapshots_after(&self, to_seq: i64) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.register, s.entity_id, s.snapshot_json
+             FROM entity_snapshots s
+             JOIN (
+                 SELECT register, entity_id, MIN(seq) AS min_seq
+                 FROM entity_snapshots
+                 WHERE seq > ?1
+                 GROUP BY register, entity_id
+             ) m ON m.register = s.register AND m.entity_id = s.entity_id AND m.min_seq = s.seq
+             ORDER BY s.seq",
+        )?;
+        let rows = stmt
+            .query_map(params![to_seq], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Deletes a row by register + id (M2 rename-undo support). Returns Ok(false)
+    /// when no such row exists.
+    fn delete_entity_row_by_register(&self, register: &str, id: &str) -> Result<bool> {
+        Ok(match register {
+            "character" => self.delete_character_baseline(id)?,
+            "place" => self.delete_place_baseline(id)?,
+            "lore" => self.delete_lore(id)?,
+            "text" => self.delete_text(id)?,
+            "item" => self.delete_catalog_item(id)?,
+            "attachment" => self.delete_attachment(id)?,
+            "clock" => self.delete_clock(id)?,
+            "faction" => self.delete_faction(id)?,
+            _ => false,
+        })
+    }
+
+    /// Restores one entity row from a snapshot JSON payload (M2 rollback support).
+    /// `campaign_meta` is special-cased: only descriptive fields are restored so the
+    /// event-replayed world clock / session built by `rollback_to_seq` survives.
+    fn restore_entity_snapshot(&self, register: &str, entity_id: &str, json: &str) -> Result<()> {
+        match register {
+            "character" => {
+                let b: CharacterBaseline = serde_json::from_str(json)?;
+                self.update_character_baseline(&b)?;
+            }
+            "place" => {
+                let p: PlaceBaseline = serde_json::from_str(json)?;
+                self.update_place_baseline(&p)?;
+            }
+            "lore" => {
+                let l: LoreEntry = serde_json::from_str(json)?;
+                self.upsert_lore(&l)?;
+            }
+            "text" => {
+                let t: StoryText = serde_json::from_str(json)?;
+                self.upsert_text(&t)?;
+            }
+            "item" => {
+                let it: CatalogItem = serde_json::from_str(json)?;
+                self.upsert_catalog_item(&it)?;
+            }
+            "attachment" => {
+                let a: StoryAttachment = serde_json::from_str(json)?;
+                self.upsert_attachment(&a)?;
+            }
+            "clock" => {
+                let c: ProgressClock = serde_json::from_str(json)?;
+                self.upsert_clock(&c)?;
+            }
+            "entity_history" => {
+                let h: EntityHistoryEntry = serde_json::from_str(json)?;
+                self.update_entity_history(&h)?;
+            }
+            "faction" => {
+                let f: crate::autonomy::FactionRecord = serde_json::from_str(json)?;
+                self.upsert_faction(&f)?;
+            }
+            "campaign_meta" => {
+                let m: CampaignMeta = serde_json::from_str(json)?;
+                self.conn.execute(
+                    "UPDATE campaign_meta SET name = ?1, description = ?2, ruleset_notes = ?3 WHERE id = ?4",
+                    params![m.name, m.description, m.ruleset_notes, entity_id],
+                )?;
+            }
+            other => {
+                // Unknown register (future registers): keep current behavior.
+                let _ = other;
+            }
+        }
+        Ok(())
+    }
+
     /// Rewinds the campaign database to event sequence `to_seq`, creating a timestamped backup first
     /// and reconstructing projected tables (relations, clocks, world clock, baselines) from events 1..=to_seq.
     pub fn rollback_to_seq(&self, to_seq: i64) -> Result<PathBuf> {
@@ -4217,6 +4351,135 @@ impl CampaignDb {
                     _ => {}
                 }
             }
+
+            // M2 (renames): undo `EntityRenamedOrMerged` events past the rollback point.
+            // Non-merged renames are processed in REVERSE order so chained renames
+            // (a->b->c) unwind cleanly: the c and b rows are deleted and the a
+            // before-image snapshot (saved by the rename itself) is restored below.
+            // Merged targets existed before the rollback point and keep their row;
+            // the merged-away entity is resurrected by its snapshot.
+            let mut renames_after: Vec<(String, String, String, bool)> = Vec::new();
+            for ev in all_events.iter().filter(|e| e.seq > to_seq) {
+                if let EventPayload::EntityRenamedOrMerged {
+                    register,
+                    old_id,
+                    new_id,
+                    merged,
+                    ..
+                } = &ev.payload
+                {
+                    renames_after.push((register.clone(), old_id.clone(), new_id.clone(), *merged));
+                }
+            }
+            let mut renamed_new_ids: std::collections::BTreeSet<(String, String)> =
+                std::collections::BTreeSet::new();
+            for (reg, _old, new, merged) in renames_after.iter().rev() {
+                if !*merged {
+                    renamed_new_ids.insert((reg.clone(), new.clone()));
+                    let _ = self.delete_entity_row_by_register(reg, new);
+                }
+            }
+
+            // M2: restore EDITED / RENAMED / DELETED rows to their state as of
+            // `to_seq`. For every entity with a snapshot past the rollback point,
+            // the earliest such snapshot IS the state at `to_seq`. Entities whose
+            // creation happened after the rollback point are skipped — they are
+            // post-rollback creations and the deletion pass above already removed
+            // them; restoring them would resurrect deleted rows.
+            // An entity counts as "created after the rollback point" only when its
+            // creation event is past `to_seq` AND it has no creation event at or
+            // before `to_seq` (the `kept_*` sets) — updates re-emit creation-style
+            // payloads (e.g. `LoreRecorded` with action="updated") and must NOT
+            // count. Character/place baselines use their `created_seq` column.
+            let mut created_after: std::collections::BTreeSet<(String, String)> =
+                std::collections::BTreeSet::new();
+            for ev in all_events.iter().filter(|e| e.seq > to_seq) {
+                match &ev.payload {
+                    EventPayload::LoreRecorded { lore_id, .. } => {
+                        if !kept_lore.contains(lore_id) {
+                            created_after.insert(("lore".into(), lore_id.clone()));
+                        }
+                    }
+                    EventPayload::TextRecorded { text_id, .. } => {
+                        // Texts are dual-homed: a linked catalog item shares the id.
+                        if !kept_texts.contains(text_id) {
+                            created_after.insert(("text".into(), text_id.clone()));
+                        }
+                        if !kept_items.contains(text_id) {
+                            created_after.insert(("item".into(), text_id.clone()));
+                        }
+                    }
+                    EventPayload::ItemCataloged { item_id, .. } => {
+                        if !kept_items.contains(item_id) {
+                            created_after.insert(("item".into(), item_id.clone()));
+                        }
+                    }
+                    EventPayload::AttachmentRecorded { attachment_id, .. } => {
+                        if !kept_attachments.contains(attachment_id) {
+                            created_after.insert(("attachment".into(), attachment_id.clone()));
+                        }
+                    }
+                    EventPayload::CharacterCreated { character_id, .. } => {
+                        created_after.insert(("character".into(), character_id.clone()));
+                    }
+                    EventPayload::PlaceCreated { place_id, .. } => {
+                        created_after.insert(("place".into(), place_id.clone()));
+                    }
+                    EventPayload::ClockCreated { clock, .. } => {
+                        created_after.insert(("clock".into(), clock.id.clone()));
+                    }
+                    EventPayload::EntityHistoryAdded { history_id, .. } => {
+                        created_after.insert(("entity_history".into(), history_id.to_string()));
+                    }
+                    EventPayload::CampaignStarted { .. } => {
+                        // No campaign existed before this event: never restore meta.
+                        created_after.insert(("campaign_meta".into(), "*".into()));
+                    }
+                    _ => {}
+                }
+            }
+            for cid in self
+                .conn
+                .prepare("SELECT id FROM character_baselines WHERE created_seq > ?1")?
+                .query_map(params![to_seq], |r| r.get::<_, String>(0))?
+                .flatten()
+            {
+                created_after.insert(("character".into(), cid));
+            }
+            for pid in self
+                .conn
+                .prepare("SELECT id FROM place_baselines WHERE created_seq > ?1")?
+                .query_map(params![to_seq], |r| r.get::<_, String>(0))?
+                .flatten()
+            {
+                created_after.insert(("place".into(), pid));
+            }
+            for (reg, ent, json) in self.earliest_snapshots_after(to_seq)? {
+                let skip = if reg == "campaign_meta" {
+                    created_after.contains(&(reg.clone(), "*".to_string()))
+                } else {
+                    created_after.contains(&(reg.clone(), ent.clone()))
+                        // rows born from an undone rename must not be resurrected
+                        || renamed_new_ids.contains(&(reg.clone(), ent.clone()))
+                };
+                if skip {
+                    continue;
+                }
+                if let Err(err) = self.restore_entity_snapshot(&reg, &ent, &json) {
+                    // A single unparsable legacy snapshot must never abort the
+                    // whole rollback; skip it (pre-upgrade events have no
+                    // snapshots at all, so this is rare).
+                    eprintln!(
+                        "[chronicle] rollback: could not restore {reg}/{ent} snapshot: {err}"
+                    );
+                }
+            }
+            // Snapshots of undone mutations are meaningless now.
+            self.conn.execute(
+                "DELETE FROM entity_snapshots WHERE seq > ?1",
+                params![to_seq],
+            )?;
+
             self.update_clock_and_session(&meta.clock, session)?;
             Ok(())
         })?;
@@ -4289,6 +4552,7 @@ impl CampaignDb {
             "engine_signals",
             "character_routines",
             "entity_aliases",
+            "entity_snapshots",
         ];
 
         let restore_result: Result<()> = (|| {

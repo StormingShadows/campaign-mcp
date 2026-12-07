@@ -1,5 +1,6 @@
 //! ChatGPT connector `search` / `fetch` tools.
 use super::*;
+use std::path::Path;
 
 pub(crate) fn execute_chatgpt_search(
     engine: &CampaignEngine,
@@ -80,6 +81,18 @@ pub(crate) fn execute_chatgpt_search(
     Ok(json!({ "results": results }))
 }
 
+/// Reads a compiled doc page for the GM (an authenticated MCP caller, H4): prefers the
+/// full-fidelity GM mirror under `docs/gm/` when one exists, else the public page.
+fn read_doc_gm(docs: &Path, public_path: &Path) -> Result<String> {
+    if let Ok(rel) = public_path.strip_prefix(docs) {
+        let gm_path = docs.join("gm").join(rel);
+        if gm_path.is_file() {
+            return Ok(std::fs::read_to_string(&gm_path)?);
+        }
+    }
+    Ok(std::fs::read_to_string(public_path)?)
+}
+
 pub(crate) fn execute_chatgpt_fetch(
     engine: &CampaignEngine,
     args: Value,
@@ -123,7 +136,7 @@ pub(crate) fn execute_chatgpt_fetch(
         let path = docs
             .join("characters")
             .join(format!("{}.md", proj.baseline.id));
-        let text = std::fs::read_to_string(&path)?;
+        let text = read_doc_gm(&docs, &path)?;
         return Ok(json!({
             "id": format!("character:{}", proj.baseline.id),
             "title": proj.baseline.name,
@@ -140,7 +153,7 @@ pub(crate) fn execute_chatgpt_fetch(
     if let Some(pid) = raw_id.strip_prefix("place:") {
         let proj = engine.get_place(pid, None)?;
         let path = docs.join("places").join(format!("{}.md", proj.baseline.id));
-        let text = std::fs::read_to_string(&path)?;
+        let text = read_doc_gm(&docs, &path)?;
         return Ok(json!({
             "id": format!("place:{}", proj.baseline.id),
             "title": proj.baseline.name,
@@ -158,7 +171,7 @@ pub(crate) fn execute_chatgpt_fetch(
     if let Some(tid) = raw_id.strip_prefix("text:") {
         let t = engine.get_text(tid)?;
         let path = docs.join("texts").join(format!("{}.md", t.id));
-        let text = std::fs::read_to_string(&path)?;
+        let text = read_doc_gm(&docs, &path)?;
         return Ok(json!({
             "id": format!("text:{}", t.id),
             "title": t.title,
@@ -181,7 +194,7 @@ pub(crate) fn execute_chatgpt_fetch(
             .join("lore")
             .join(&cat_slug)
             .join(format!("{}.md", l.id));
-        let text = std::fs::read_to_string(&path)?;
+        let text = read_doc_gm(&docs, &path)?;
         return Ok(json!({
             "id": format!("lore:{}", l.id),
             "title": l.title,
@@ -200,7 +213,7 @@ pub(crate) fn execute_chatgpt_fetch(
     {
         let a = engine.get_attachment(aid)?;
         let card_path = docs.join("attachments").join(format!("{}.md", a.id));
-        let mut text = std::fs::read_to_string(&card_path)?;
+        let mut text = read_doc_gm(&docs, &card_path)?;
         // If it's a UTF-8 text/markdown/json file, append the copied file contents directly for convenience
         if a.mime_type.starts_with("text/") || a.mime_type == "application/json" {
             if let Ok(raw_text) = std::fs::read_to_string(engine.attachment_file_path(&a)) {
@@ -227,7 +240,7 @@ pub(crate) fn execute_chatgpt_fetch(
     if let Some(iid) = raw_id.strip_prefix("item:") {
         let it = engine.get_catalog_item(iid)?;
         let path = docs.join("items").join(format!("{}.md", it.id));
-        let text = std::fs::read_to_string(&path)?;
+        let text = read_doc_gm(&docs, &path)?;
         return Ok(json!({
             "id": format!("item:{}", it.id),
             "title": it.name,

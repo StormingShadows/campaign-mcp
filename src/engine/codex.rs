@@ -243,6 +243,9 @@ impl CampaignEngine {
         let meta = self.db.get_campaign_meta()?;
         let now_world = meta.clock.format_short();
         let existing = self.db.get_lore(&entry.id)?;
+        // M2: before-image for rollback restore (updates only; creations are
+        // already unwound by the event deletion pass).
+        let old_snapshot = existing.as_ref().map(serde_json::to_string).transpose()?;
         let action = if let Some(ex) = existing {
             entry.created_at_world_time = ex.created_at_world_time;
             entry.updated_at_world_time = now_world;
@@ -283,6 +286,10 @@ impl CampaignEngine {
                 visibility: entry.visibility.clone(),
             },
         )?;
+        if let Some(json) = old_snapshot {
+            self.db
+                .save_entity_snapshot(ev.seq, "lore", &entry.id, &json)?;
+        }
         self.maybe_compile()?;
         Ok((entry, ev))
     }
@@ -339,6 +346,9 @@ impl CampaignEngine {
         let meta = self.db.get_campaign_meta()?;
         let now_world = meta.clock.format_short();
         let existing = self.db.get_text(&text.id)?;
+        // M2: before-image for rollback restore (updates only; creations are
+        // already unwound by the event deletion pass).
+        let old_snapshot = existing.as_ref().map(serde_json::to_string).transpose()?;
         let action = if let Some(ex) = existing {
             text.created_at_world_time = ex.created_at_world_time;
             text.updated_at_world_time = now_world;
@@ -378,6 +388,10 @@ impl CampaignEngine {
                 notes: notes.to_string(),
             },
         )?;
+        if let Some(json) = old_snapshot {
+            self.db
+                .save_entity_snapshot(ev.seq, "text", &text.id, &json)?;
+        }
 
         // Automatically keep physical books, manuals, scrolls, records, etc. synced as carryable CatalogItems!
         if is_carryable_text_medium(&text.medium) {
@@ -582,13 +596,23 @@ impl CampaignEngine {
             None => id.clone(),
         };
 
-        let files_dir = self.docs_dir().join("attachments").join("files");
+        // Visibility must be resolved before the storage dir: gm_secret attachments
+        // are written to the GM-only tree (H4).
+        let visibility = req
+            .visibility
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "public".to_string());
+
+        let files_dir = self.attachment_files_dir(&visibility);
         std::fs::create_dir_all(&files_dir)?;
         let dest_abs = files_dir.join(&stored_filename);
         std::fs::write(&dest_abs, &bytes)
             .with_context(|| format!("Failed writing attachment to {}", dest_abs.display()))?;
 
-        let relative_path = format!("docs/attachments/files/{stored_filename}");
+        let relative_path = dest_abs
+            .strip_prefix(self.root_dir())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| format!("docs/attachments/files/{stored_filename}"));
         let sha256 = sha256_hex(&bytes);
         let mime_type = req
             .mime_type
@@ -622,16 +646,14 @@ impl CampaignEngine {
             .category
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| guess_category_from_mime(&mime_type).to_string());
-        let visibility = req
-            .visibility
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "public".to_string());
 
         let related_ids: Vec<String> = req.related_ids.into_iter().map(|s| slugify(&s)).collect();
 
         let meta = self.db.get_campaign_meta()?;
         let now_world = meta.clock.format_short();
         let existing = self.db.get_attachment(&id)?;
+        // M2: before-image for rollback restore (updates only).
+        let old_snapshot = existing.as_ref().map(serde_json::to_string).transpose()?;
         let (created_at, action) = if let Some(ex) = existing {
             (ex.created_at_world_time, "updated")
         } else {
@@ -686,6 +708,10 @@ impl CampaignEngine {
                 notes: req.notes,
             },
         )?;
+        if let Some(json) = old_snapshot {
+            self.db
+                .save_entity_snapshot(ev.seq, "attachment", &att.id, &json)?;
+        }
         self.maybe_compile()?;
         Ok((att, dest_abs, ev))
     }
@@ -697,10 +723,29 @@ impl CampaignEngine {
             .ok_or_else(|| anyhow!("Attached doc '{slug}' not found"))
     }
 
+    /// Directory an attachment's bytes live in, keyed by visibility (H4): `gm_secret`
+    /// files are stored under `docs/gm/attachments/files/` so the shareable `docs/`
+    /// tree never contains GM-only media; everything else stays public.
+    pub fn attachment_files_dir(&self, visibility: &str) -> PathBuf {
+        if visibility.trim().eq_ignore_ascii_case("gm_secret") {
+            self.docs_dir().join("gm").join("attachments").join("files")
+        } else {
+            self.docs_dir().join("attachments").join("files")
+        }
+    }
+
     pub fn attachment_file_path(&self, att: &StoryAttachment) -> PathBuf {
-        self.docs_dir()
-            .join("attachments")
-            .join("files")
+        // gm_secret attachments live in the GM tree, with a fallback to the legacy
+        // public location for files stored before the split (existing campaigns).
+        if att.visibility.trim().eq_ignore_ascii_case("gm_secret") {
+            let gm = self
+                .attachment_files_dir("gm_secret")
+                .join(&att.stored_filename);
+            if gm.exists() {
+                return gm;
+            }
+        }
+        self.attachment_files_dir("public")
             .join(&att.stored_filename)
     }
 
