@@ -66,3 +66,25 @@ jobs:
         uses: taiki-e/install-action@cargo-audit
       - name: Audit dependencies
         run: cargo audit --deny warnings
+
+  fuzz:
+    name: cargo-fuzz smoke (Section 8)
+    runs-on: ubuntu-latest
+    # Brief libFuzzer runs over the seed corpora; long campaigns belong on a
+    # local machine (`cargo +nightly fuzz run <target> -- -max_total_time=...`).
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@cargo-fuzz
+      - name: http_request
+        run: cargo +nightly fuzz run http_request -- -runs=20000 -max_len=8192
+      - name: chunked_body
+        run: cargo +nightly fuzz run chunked_body -- -runs=20000 -max_len=8192
+      - name: base64
+        run: cargo +nightly fuzz run base64 -- -runs=20000 -max_len=8192
+      - name: dice_parser
+        run: cargo +nightly fuzz run dice_parser -- -runs=20000 -max_len=512
+      - name: fts_sanitizer
+        run: cargo +nightly fuzz run fts_sanitizer -- -runs=20000 -max_len=2048

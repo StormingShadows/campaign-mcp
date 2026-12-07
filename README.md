@@ -45,6 +45,26 @@ Pure flat-file / Markdown-only campaigns suffer from LLM drift on HP/inventory m
                     └───────────────────────┘  └───────────────────────────┘
 ```
 
+### Performance: Persistent Materialized Projections (M5)
+
+Character/place **current state is materialized persistently** in `campaign.db`
+(`projections` + `projection_watermark` tables) and advanced **incrementally**:
+after a mutation, the next read applies only the events appended since the last
+read (the tail) to the affected entities instead of replaying the whole ledger,
+then persists the touched rows. The load benchmark (7.6k events, 120 entities)
+shows post-mutation reads ~3x faster than the pre-0.3 full replay — and the gap
+widens as the ledger grows.
+
+- The cache is **always derivable, never authoritative**: any inconsistency
+  (schema drift, unparsable rows, a watermark ahead of the ledger after
+  `rollback`/`restore_backup`) falls back to one full replay that re-materializes
+  everything. Point-in-time queries (`as_of_seq`) always use the full replay.
+- `chronicle rebuild-projections -c <campaign>` forces a rebuild from a full
+  replay (handy after schema upgrades); reads self-heal automatically regardless.
+- State-only loaders (`projection::load_all_character_states` /
+  `load_all_place_states`) give world-sim, autonomy, signals, and search callers
+  O(tail) reads without event-log hydration.
+
 ---
 
 ## Six Specialized Document Sections
@@ -238,3 +258,22 @@ All **98 tools** are identically accessible via **MCP (Stdio & Streamable HTTP)*
     ./target/release/chronicle export-tools --format openapi
     ```
   - Live OpenAPI 3.1 endpoint while `chronicle ui` is running: `http://127.0.0.1:7878/api/openapi.json`.
+
+---
+
+## Hardening & Testing
+
+- **Property tests** (`tests/property_tests.rs`) — proptest suites for dice, quantities, FTS, and engine invariants.
+- **Materialization equivalence** (`tests/materialized_projections.rs`) — after every mutation kind, the incremental materialized projections must be byte-identical to a forced full ledger replay (also across engine restarts, rollbacks, and cache corruption).
+- **Load benchmark** (`cargo test --test load_benchmark -- --ignored --nocapture`) — 7.6k-event campaign timing the hot paths, including the M5 post-mutation read vs a forced full replay.
+- **Fuzzing** (`fuzz/`, Section 8) — dedicated cargo-fuzz/libFuzzer targets for the untrusted-byte parsers: `http_request` (request head + `url_decode` + header sanitization), `chunked_body`, `base64`, `dice_parser`, and `fts_sanitizer`, with seed corpora and a weekly CI smoke job. Run locally with `cargo +nightly fuzz run <target>`.
+- **Rollback-safe attachment files** — merges and `remove_backing_file` deletes park bytes in `<campaign>/.attachment-trash/` (never inside the shareable `docs/` tree) so `rollback_to_event` can restore them; rolling back across an attachment rename renames the backing file back. `diagnose_campaign` reports trash contents and orphaned files.
+
+## Roadmap (P3, product-level)
+
+The engine-level review items are closed. These remaining items are product-level
+features with UX/design decisions, tracked for future releases:
+
+1. **Per-tool permission scopes & multi-user auth** — `read` / `write` / `admin` token scopes over the ~100-tool surface, and named player accounts (currently Chronicle is single-GM by design: one Bearer token / OAuth passphrase).
+2. **Cryptographically signed audit log** — HMAC or asymmetric signatures on top of the existing SHA-256 v2 hash chain, keyed from an environment secret, with a verify command.
+3. **At-rest encryption for `gm_secret` content** — encrypted storage of GM-only lore/notes/attachments in SQLite (key management UX to be decided; today GM-only data is separated into `docs/gm/` and redacted from `docs/`, but stored in plaintext).

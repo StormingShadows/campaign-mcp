@@ -2,9 +2,9 @@ use crate::context::{render_scene_context_markdown, SceneContextRequest};
 use crate::engine::CampaignEngine;
 use crate::maintenance::diagnose_campaign;
 use crate::mcp::{
-    all_tool_definitions, execute_tool, execute_tool_with_policy, export_tool_schemas,
-    handle_mcp_jsonrpc_message_with_policy, is_supported_protocol_version, LATEST_PROTOCOL_VERSION,
-    SUPPORTED_PROTOCOL_VERSIONS,
+    all_tool_definitions, enforce_tool_scope, execute_tool, execute_tool_with_policy,
+    export_tool_schemas, handle_mcp_jsonrpc_message_with_scope, is_supported_protocol_version,
+    ScopedToken, ToolScope, LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
 };
 use crate::oauth::{constant_time_eq, OAuthStore};
 use crate::search::{
@@ -43,6 +43,28 @@ pub struct ServerOptions {
     /// Explicit escape hatch for the non-loopback auth requirement: the operator accepts
     /// that anyone who can reach the bound address can read and rewrite the campaign.
     pub unsafe_allow_unauthenticated_bind: bool,
+    /// Optional per-model / per-client scoped tokens (`label:scope:secret`, P3).
+    pub scoped_tokens: Vec<ScopedToken>,
+    /// Optional HMAC-SHA256 signing key for tamper-evident audit logs (P3).
+    pub audit_key: Option<String>,
+    /// Optional at-rest encryption key for `gm_secret` content in SQLite (P3).
+    pub secret_key: Option<String>,
+}
+
+/// Authenticated caller identity & permission scope resolved per HTTP request.
+#[derive(Debug, Clone)]
+pub struct CallerIdentity {
+    pub label: String,
+    pub scope: ToolScope,
+}
+
+impl Default for CallerIdentity {
+    fn default() -> Self {
+        Self {
+            label: "local".to_string(),
+            scope: ToolScope::Admin,
+        }
+    }
 }
 
 /// True when `host` can only be reached from this machine (loopback IPs / `localhost`).
@@ -79,7 +101,8 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
         .as_deref()
         .map(|t| !t.trim().is_empty())
         .unwrap_or(false)
-        || opts.oauth_enabled;
+        || opts.oauth_enabled
+        || !opts.scoped_tokens.is_empty();
     if !is_loopback_bind_host(&opts.host) && !has_auth && !opts.unsafe_allow_unauthenticated_bind {
         bail!(
             "Refusing to bind Chronicle on non-loopback address '{}' without authentication.\n\
@@ -92,6 +115,30 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
     }
     // L3: a friendly, actionable error beats serving a GUI against an empty database.
     let engine = CampaignEngine::open_initialized(campaign_dir)?;
+    if let Some(ref ak) = opts.audit_key {
+        if !ak.trim().is_empty() {
+            engine.db().set_audit_key(Some(ak.as_bytes().to_vec()));
+        }
+    }
+    if let Some(ref sk) = opts.secret_key {
+        if !sk.trim().is_empty() {
+            engine.db().set_secret_key(Some(sk.as_bytes().to_vec()));
+        }
+    }
+    if engine.db().has_audit_key() {
+        println!("  Audit Signing  : HMAC-SHA256 enabled");
+    }
+    if engine.db().has_secret_key() {
+        println!("  Secret Crypto  : at-rest GM secret encryption enabled");
+    }
+    if !opts.scoped_tokens.is_empty() {
+        let summary: Vec<String> = opts
+            .scoped_tokens
+            .iter()
+            .map(|t| format!("{} ({})", t.label, t.scope))
+            .collect();
+        println!("  Scoped Clients : {}", summary.join(", "));
+    }
     // Ensure docs exist on boot if campaign is already initialized
     if engine.db().is_initialized()? {
         let _ = engine.compile_docs();
@@ -153,6 +200,7 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
     let fallback_base = Arc::new(public_base);
     let allow_local_file_import = opts.allow_local_file_import;
     let allowed_origins = Arc::new(opts.allowed_origins.clone());
+    let scoped_tokens = Arc::new(opts.scoped_tokens.clone());
     let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     if allowed_origins.is_empty() {
         println!(
@@ -178,6 +226,7 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
             let fb6 = Arc::clone(&fallback_base);
             let oa6 = oauth_store.clone();
             let cors6 = Arc::clone(&allowed_origins);
+            let sc6 = Arc::clone(&scoped_tokens);
             let act6 = Arc::clone(&active_conns);
             std::thread::spawn(move || {
                 for stream_res in v6_listener.incoming() {
@@ -197,6 +246,7 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
                     let fb_base = Arc::clone(&fb6);
                     let oa = oa6.clone();
                     let cors = Arc::clone(&cors6);
+                    let sc = Arc::clone(&sc6);
                     let guard = ConnCounterGuard(Arc::clone(&act6));
                     std::thread::spawn(move || {
                         let _guard = guard;
@@ -205,6 +255,7 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
                             eng,
                             &root,
                             tok.as_deref(),
+                            &sc,
                             pub_opt.as_deref(),
                             fb_base.as_str(),
                             oa,
@@ -240,6 +291,7 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
         let fb_base = Arc::clone(&fallback_base);
         let oa = oauth_store.clone();
         let cors = Arc::clone(&allowed_origins);
+        let sc = Arc::clone(&scoped_tokens);
         let _ = std::thread::Builder::new()
             .name("chronicle-http".to_string())
             .stack_size(8 * 1024 * 1024)
@@ -250,6 +302,7 @@ pub fn run_web_server(campaign_dir: &Path, opts: ServerOptions) -> Result<()> {
                     eng,
                     &root,
                     tok.as_deref(),
+                    &sc,
                     pub_opt.as_deref(),
                     fb_base.as_str(),
                     oa,
@@ -501,14 +554,15 @@ fn check_authorization(
     req: &HttpRequest,
     origin: &str,
     bearer_token: Option<&str>,
+    scoped_tokens: &[ScopedToken],
     oauth: Option<&Arc<Mutex<OAuthStore>>>,
-) -> Option<HttpOutcome> {
-    if bearer_token.is_none() && oauth.is_none() {
-        return None;
+) -> std::result::Result<CallerIdentity, HttpOutcome> {
+    if bearer_token.is_none() && oauth.is_none() && scoped_tokens.is_empty() {
+        return Ok(CallerIdentity::default());
     }
     let protected = is_mcp_path(&req.path) || req.path.starts_with("/api/");
     if !protected {
-        return None;
+        return Ok(CallerIdentity::default());
     }
     let provided = req
         .headers
@@ -520,13 +574,27 @@ fn check_authorization(
         if let Some(expected) = bearer_token {
             // L6: constant-time comparison so byte-by-byte timing cannot leak the token.
             if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-                return None;
+                return Ok(CallerIdentity {
+                    label: "static-admin".to_string(),
+                    scope: ToolScope::Admin,
+                });
+            }
+        }
+        for st in scoped_tokens {
+            if constant_time_eq(provided.as_bytes(), st.secret.as_bytes()) {
+                return Ok(CallerIdentity {
+                    label: st.label.clone(),
+                    scope: st.scope,
+                });
             }
         }
         if let Some(store_arc) = oauth {
             if let Ok(mut store) = store_arc.lock() {
                 if store.validate_access_token(provided) {
-                    return None;
+                    return Ok(CallerIdentity {
+                        label: "oauth-gm".to_string(),
+                        scope: ToolScope::Admin,
+                    });
                 }
             }
         }
@@ -541,7 +609,7 @@ fn check_authorization(
         "Bearer realm=\"chronicle-mcp\"".to_string()
     };
 
-    Some(HttpOutcome {
+    Err(HttpOutcome {
         status: 401,
         status_text: "Unauthorized",
         content_type: "application/json; charset=utf-8".to_string(),
@@ -762,6 +830,7 @@ fn handle_connection(
     engine_mutex: Arc<Mutex<CampaignEngine>>,
     campaign_dir: &Path,
     bearer_token: Option<&str>,
+    scoped_tokens: &[ScopedToken],
     explicit_public_url: Option<&str>,
     fallback_base: &str,
     oauth: Option<Arc<Mutex<OAuthStore>>>,
@@ -811,11 +880,20 @@ fn handle_connection(
         return send_outcome(&mut stream, &req, outcome, cors.as_deref());
     }
 
-    // Enforce Bearer / OAuth access token on /mcp and /api/*
-    if let Some(unauth) = check_authorization(&req, &origin, bearer_token, oauth.as_ref()) {
-        log_http_request(&req.method, &req.path, unauth.status, unauth.body.len());
-        return send_outcome(&mut stream, &req, unauth, cors.as_deref());
-    }
+    // Enforce Bearer / Scoped Token / OAuth access token on /mcp and /api/*
+    let caller = match check_authorization(
+        &req,
+        &origin,
+        bearer_token,
+        scoped_tokens,
+        oauth.as_ref(),
+    ) {
+        Ok(c) => c,
+        Err(unauth) => {
+            log_http_request(&req.method, &req.path, unauth.status, unauth.body.len());
+            return send_outcome(&mut stream, &req, unauth, cors.as_deref());
+        }
+    };
 
     let outcome = route_http_full(
         &req,
@@ -823,6 +901,7 @@ fn handle_connection(
         campaign_dir,
         &origin,
         allow_local_file_import,
+        &caller,
     );
     log_http_request_detail(&req, outcome.status, outcome.body.len());
     send_outcome(&mut stream, &req, outcome, cors.as_deref())
@@ -900,24 +979,79 @@ pub fn dispatch_http_with_oauth(
     if let Some(out) = handle_oauth_endpoint(&req, public_origin, None, Some(oauth)) {
         return (out.status, out.content_type, out.extra_headers, out.body);
     }
-    if let Some(unauth) = check_authorization(&req, public_origin, None, Some(oauth)) {
-        return (
-            unauth.status,
-            unauth.content_type,
-            unauth.extra_headers,
-            unauth.body,
-        );
-    }
+    let caller = match check_authorization(&req, public_origin, None, &[], Some(oauth)) {
+        Ok(c) => c,
+        Err(unauth) => {
+            return (
+                unauth.status,
+                unauth.content_type,
+                unauth.extra_headers,
+                unauth.body,
+            );
+        }
+    };
     if is_mcp_path(&req.path) {
-        let out = handle_mcp_http(&req, engine, public_origin, false);
+        let out = handle_mcp_http(&req, engine, public_origin, false, &caller);
         return (out.status, out.content_type, out.extra_headers, out.body);
     }
-    match route_request_with_engine(&req, engine, engine.root_dir(), false) {
+    match route_request_with_engine(&req, engine, engine.root_dir(), false, &caller) {
         Ok((ct, bytes)) => (200, ct, vec![], bytes),
         Err(e) => (
-            400,
+            if e.to_string().starts_with("Forbidden:") { 403 } else { 400 },
             "application/json; charset=utf-8".to_string(),
             vec![],
+            json!({ "error": e.to_string() }).to_string().into_bytes(),
+        ),
+    }
+}
+
+/// Public in-process HTTP router with scoped per-model tokens for deterministic testing.
+pub fn dispatch_http_with_scoped_tokens(
+    engine: &CampaignEngine,
+    scoped_tokens: &[ScopedToken],
+    method: &str,
+    target: &str,
+    headers: BTreeMap<String, String>,
+    body: &[u8],
+) -> (u16, String, Vec<u8>) {
+    let (raw_path, raw_query) = match target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (target, None),
+    };
+    let mut query = BTreeMap::new();
+    if let Some(q) = raw_query {
+        for pair in q.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = pair.split_once('=') {
+                query.insert(url_decode(k), url_decode(v));
+            } else {
+                query.insert(url_decode(pair), String::new());
+            }
+        }
+    }
+    let req = HttpRequest {
+        method: method.to_uppercase(),
+        path: raw_path.to_string(),
+        query,
+        headers,
+        body: body.to_vec(),
+    };
+    let caller = match check_authorization(&req, "http://127.0.0.1:7878", None, scoped_tokens, None)
+    {
+        Ok(c) => c,
+        Err(unauth) => return (unauth.status, unauth.content_type, unauth.body),
+    };
+    if is_mcp_path(&req.path) {
+        let out = handle_mcp_http(&req, engine, "http://127.0.0.1:7878", false, &caller);
+        return (out.status, out.content_type, out.body);
+    }
+    match route_request_with_engine(&req, engine, engine.root_dir(), false, &caller) {
+        Ok((ct, bytes)) => (200, ct, bytes),
+        Err(e) => (
+            if e.to_string().starts_with("Forbidden:") { 403 } else { 400 },
+            "application/json; charset=utf-8".to_string(),
             json!({ "error": e.to_string() }).to_string().into_bytes(),
         ),
     }
@@ -958,11 +1092,12 @@ pub fn dispatch_http(
     if req.method == "OPTIONS" {
         return (204, "text/plain; charset=utf-8".to_string(), Vec::new());
     }
+    let local_caller = CallerIdentity::default();
     if is_mcp_path(&req.path) {
-        let out = handle_mcp_http(&req, engine, "http://127.0.0.1:7878", false);
+        let out = handle_mcp_http(&req, engine, "http://127.0.0.1:7878", false, &local_caller);
         return (out.status, out.content_type, out.body);
     }
-    match route_request_with_engine(&req, engine, engine.root_dir(), false) {
+    match route_request_with_engine(&req, engine, engine.root_dir(), false, &local_caller) {
         Ok((ct, bytes)) => (200, ct, bytes),
         Err(e) => (
             400,
@@ -978,6 +1113,7 @@ fn route_http_full(
     campaign_dir: &Path,
     base_url: &str,
     allow_local_file_import: bool,
+    caller: &CallerIdentity,
 ) -> HttpOutcome {
     if is_mcp_path(&req.path) {
         let Ok(engine) = engine_mutex.lock() else {
@@ -991,10 +1127,10 @@ fn route_http_full(
                 extra_headers: vec![],
             };
         };
-        return handle_mcp_http(req, &engine, base_url, allow_local_file_import);
+        return handle_mcp_http(req, &engine, base_url, allow_local_file_import, caller);
     }
 
-    match route_request(req, engine_mutex, campaign_dir, allow_local_file_import) {
+    match route_request(req, engine_mutex, campaign_dir, allow_local_file_import, caller) {
         Ok((ct, bytes)) => HttpOutcome {
             status: 200,
             status_text: "OK",
@@ -1002,13 +1138,16 @@ fn route_http_full(
             body: bytes,
             extra_headers: vec![],
         },
-        Err(e) => HttpOutcome {
-            status: 400,
-            status_text: "Bad Request",
-            content_type: "application/json; charset=utf-8".to_string(),
-            body: json!({ "error": e.to_string() }).to_string().into_bytes(),
-            extra_headers: vec![],
-        },
+        Err(e) => {
+            let is_forbidden = e.to_string().starts_with("Forbidden:");
+            HttpOutcome {
+                status: if is_forbidden { 403 } else { 400 },
+                status_text: if is_forbidden { "Forbidden" } else { "Bad Request" },
+                content_type: "application/json; charset=utf-8".to_string(),
+                body: json!({ "error": e.to_string() }).to_string().into_bytes(),
+                extra_headers: vec![],
+            }
+        }
     }
 }
 
@@ -1021,6 +1160,7 @@ fn handle_mcp_http(
     engine: &CampaignEngine,
     base_url: &str,
     allow_local_file_import: bool,
+    caller: &CallerIdentity,
 ) -> HttpOutcome {
     let incoming_session = req.headers.get("mcp-session-id").cloned();
 
@@ -1133,11 +1273,13 @@ fn handle_mcp_http(
             if let Value::Array(items) = parsed {
                 let mut responses = Vec::new();
                 for item in items {
-                    if let Some(resp) = handle_mcp_jsonrpc_message_with_policy(
+                    if let Some(resp) = handle_mcp_jsonrpc_message_with_scope(
                         engine,
                         item,
                         Some(base_url),
                         allow_local_file_import,
+                        caller.scope,
+                        &caller.label,
                     ) {
                         responses.push(resp);
                     }
@@ -1154,11 +1296,13 @@ fn handle_mcp_http(
                 return make_mcp_ok(Value::Array(responses), session_hdr);
             }
 
-            match handle_mcp_jsonrpc_message_with_policy(
+            match handle_mcp_jsonrpc_message_with_scope(
                 engine,
                 parsed,
                 Some(base_url),
                 allow_local_file_import,
+                caller.scope,
+                &caller.label,
             ) {
                 Some(resp) => make_mcp_ok(resp, session_hdr),
                 None => HttpOutcome {
@@ -1194,6 +1338,7 @@ fn route_request(
     engine_mutex: &Arc<Mutex<CampaignEngine>>,
     campaign_dir: &Path,
     allow_local_file_import: bool,
+    caller: &CallerIdentity,
 ) -> Result<(String, Vec<u8>)> {
     let path = req.path.as_str();
     if req.method == "GET" && (path == "/" || path == "/index.html") {
@@ -1220,7 +1365,7 @@ fn route_request(
     let engine = engine_mutex
         .lock()
         .map_err(|_| anyhow!("Engine lock poisoned"))?;
-    route_request_with_engine(req, &engine, campaign_dir, allow_local_file_import)
+    route_request_with_engine(req, &engine, campaign_dir, allow_local_file_import, caller)
 }
 
 fn route_request_with_engine(
@@ -1228,8 +1373,24 @@ fn route_request_with_engine(
     engine: &CampaignEngine,
     campaign_dir: &Path,
     allow_local_file_import: bool,
+    caller: &CallerIdentity,
 ) -> Result<(String, Vec<u8>)> {
     let path = req.path.as_str();
+
+    // Enforce scope on mutating REST endpoints (other than /api/context and /api/tool/* which check per-tool scope)
+    if matches!(req.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
+        && path.starts_with("/api/")
+        && path != "/api/context"
+        && !path.starts_with("/api/tool/")
+        && caller.scope < ToolScope::Write
+    {
+        return Err(anyhow!(
+            "Forbidden: client '{}' (scope '{}') cannot invoke mutating REST endpoint '{}'",
+            caller.label,
+            caller.scope,
+            path
+        ));
+    }
 
     // Static embedded SPA
     if req.method == "GET" && (path == "/" || path == "/index.html") {
@@ -1259,6 +1420,163 @@ fn route_request_with_engine(
     if req.method == "GET" && path == "/api/status" {
         let data = execute_tool(engine, "campaign_status", json!({}))?;
         return json_bytes(&data);
+    }
+
+    if req.method == "GET" && path == "/api/admin/supervision" {
+        if caller.scope < ToolScope::Read {
+            return Err(anyhow!(
+                "Forbidden: client '{}' (scope '{}') cannot inspect supervision telemetry",
+                caller.label,
+                caller.scope
+            ));
+        }
+        let db = engine.db();
+        let chain = db.verify_event_chain_detailed_cached()?;
+        let max_seq = db.max_event_seq()?;
+        let proj_wm = db
+            .projection_watermark("character")
+            .ok()
+            .flatten()
+            .map(|(seq, _, _)| seq);
+        let pub_idx = campaign_dir.join("docs").join("INDEX.md").is_file();
+        let gm_idx = campaign_dir
+            .join("docs")
+            .join("gm")
+            .join("INDEX.md")
+            .is_file();
+        let trash_root = campaign_dir.join(".attachment-trash");
+        let mut trash_files: Vec<Value> = Vec::new();
+        let mut trash_bytes: u64 = 0;
+        for sub in ["public", "gm_secret"] {
+            let dir = trash_root.join(sub);
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() {
+                            trash_bytes += meta.len();
+                            trash_files.push(json!({
+                                "bucket": sub,
+                                "filename": entry.file_name().to_string_lossy(),
+                                "size_bytes": meta.len()
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        let scoped_clients: Vec<Value> = std::env::var("CHRONICLE_SCOPED_TOKENS")
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .filter_map(|s| ScopedToken::parse(s).ok())
+                    .map(|t| json!({ "label": t.label, "scope": t.scope.as_str() }))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        return json_bytes(&json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "tool_profile": crate::mcp::active_tool_profile().to_string(),
+            "total_tools": all_tool_definitions().as_array().map(|a| a.len()).unwrap_or(0),
+            "caller": { "label": caller.label, "scope": caller.scope.as_str() },
+            "audit_signing": {
+                "enabled": db.has_audit_key(),
+                "valid": chain.valid,
+                "total_events": chain.total_events,
+                "signed_events": chain.signed_events.unwrap_or(0),
+                "unsigned_events": chain.unsigned_events.unwrap_or(chain.total_events),
+                "hmac_verified": chain.hmac_verified
+            },
+            "secret_encryption": {
+                "enabled": db.has_secret_key()
+            },
+            "projections": {
+                "watermark_seq": proj_wm,
+                "max_event_seq": max_seq,
+                "up_to_date": proj_wm == Some(max_seq)
+            },
+            "docs": {
+                "public_index_exists": pub_idx,
+                "gm_index_exists": gm_idx
+            },
+            "attachment_trash": {
+                "count": trash_files.len(),
+                "total_bytes": trash_bytes,
+                "files": trash_files
+            },
+            "scoped_clients": scoped_clients
+        }));
+    }
+
+    if req.method == "POST" && path == "/api/admin/rebuild-projections" {
+        if caller.scope < ToolScope::Admin {
+            return Err(anyhow!(
+                "Forbidden: client '{}' (scope '{}') requires 'admin' scope to rebuild projections",
+                caller.label,
+                caller.scope
+            ));
+        }
+        let db = engine.db();
+        let t0 = std::time::Instant::now();
+        db.wipe_projections()?;
+        let chars = crate::projection::load_all_character_projections(db, None)?;
+        let places = crate::projection::load_all_place_projections(db, None)?;
+        let seq = db.max_event_seq()?;
+        return json_bytes(&json!({
+            "ok": true,
+            "elapsed_ms": t0.elapsed().as_millis(),
+            "characters": chars.len(),
+            "places": places.len(),
+            "watermark_seq": seq
+        }));
+    }
+
+    if req.method == "POST" && path == "/api/admin/encrypt-secrets" {
+        if caller.scope < ToolScope::Admin {
+            return Err(anyhow!(
+                "Forbidden: client '{}' (scope '{}') requires 'admin' scope to encrypt secrets",
+                caller.label,
+                caller.scope
+            ));
+        }
+        let (lore_n, text_n, prof_n) = engine.db().encrypt_all_gm_secrets()?;
+        return json_bytes(&json!({
+            "ok": true,
+            "lore_encrypted": lore_n,
+            "texts_encrypted": text_n,
+            "profiles_encrypted": prof_n
+        }));
+    }
+
+    if req.method == "POST" && path == "/api/admin/empty-trash" {
+        if caller.scope < ToolScope::Admin {
+            return Err(anyhow!(
+                "Forbidden: client '{}' (scope '{}') requires 'admin' scope to empty attachment trash",
+                caller.label,
+                caller.scope
+            ));
+        }
+        let trash_root = campaign_dir.join(".attachment-trash");
+        let mut removed = 0usize;
+        let mut bytes = 0u64;
+        for sub in ["public", "gm_secret"] {
+            let dir = trash_root.join(sub);
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() && std::fs::remove_file(entry.path()).is_ok() {
+                            removed += 1;
+                            bytes += meta.len();
+                        }
+                    }
+                }
+            }
+        }
+        return json_bytes(&json!({
+            "ok": true,
+            "removed_files": removed,
+            "reclaimed_bytes": bytes
+        }));
     }
 
     if req.method == "GET" && path == "/api/signals" {
@@ -1882,11 +2200,12 @@ fn route_request_with_engine(
     // Universal tool invocation endpoint: POST /api/tool/<tool_name>
     if req.method == "POST" && path.starts_with("/api/tool/") {
         let tool_name = url_decode(&path["/api/tool/".len()..]);
-        let body = if req.body.is_empty() {
+        let mut body = if req.body.is_empty() {
             json!({})
         } else {
             parse_json_body(&req.body)?
         };
+        enforce_tool_scope(caller.scope, &caller.label, &tool_name, &mut body)?;
         let res = execute_tool_with_policy(engine, &tool_name, body, allow_local_file_import)?;
         return json_bytes(&res);
     }
@@ -1912,8 +2231,23 @@ const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB safety cap
 const MAX_HEADER_LINE_BYTES: usize = 16 * 1024; // per-line header size cap (M7)
 const MAX_HEADER_COUNT: usize = 100; // total header count cap (M7)
 
-fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
-    let mut reader = BufReader::new(stream.try_clone()?);
+/// A parsed HTTP/1.1 request head (request line + headers + query string) with
+/// no socket I/O — split out of `read_http_request` (Section 8) so the fuzzer
+/// can drive it entirely from bytes.
+pub struct ParsedHttpHead {
+    pub method: String,
+    pub path: String,
+    pub query: BTreeMap<String, String>,
+    pub headers: BTreeMap<String, String>,
+    pub content_length: usize,
+    pub is_chunked: bool,
+    pub expect_continue: bool,
+}
+
+/// Parses a request line + header block + query string from any buffered byte
+/// reader. Enforces the M7 line/header-count/size limits. Returns `Ok(None)`
+/// for an empty stream or a degenerate request line.
+pub fn parse_http_request_head<R: BufRead>(reader: &mut R) -> Result<Option<ParsedHttpHead>> {
     let mut request_line = String::new();
     let n = reader.read_line(&mut request_line)?;
     if n == 0 {
@@ -1974,26 +2308,6 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
         }
     }
 
-    if expect_continue {
-        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
-        stream.flush()?;
-    }
-
-    let body = if is_chunked {
-        read_chunked_body(&mut reader)?
-    } else if content_length > 0 {
-        if content_length > MAX_HTTP_BODY_BYTES {
-            return Err(anyhow!(
-                "HTTP request body exceeds {MAX_HTTP_BODY_BYTES} byte limit"
-            ));
-        }
-        let mut buf = vec![0u8; content_length];
-        reader.read_exact(&mut buf)?;
-        buf
-    } else {
-        Vec::new()
-    };
-
     let mut query = BTreeMap::new();
     if let Some(q) = raw_query {
         for pair in q.split('&') {
@@ -2008,11 +2322,48 @@ fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
         }
     }
 
-    Ok(Some(HttpRequest {
+    Ok(Some(ParsedHttpHead {
         method,
         path: raw_path.to_string(),
         query,
         headers,
+        content_length,
+        is_chunked,
+        expect_continue,
+    }))
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let Some(head) = parse_http_request_head(&mut reader)? else {
+        return Ok(None);
+    };
+
+    if head.expect_continue {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        stream.flush()?;
+    }
+
+    let body = if head.is_chunked {
+        read_chunked_body(&mut reader)?
+    } else if head.content_length > 0 {
+        if head.content_length > MAX_HTTP_BODY_BYTES {
+            return Err(anyhow!(
+                "HTTP request body exceeds {MAX_HTTP_BODY_BYTES} byte limit"
+            ));
+        }
+        let mut buf = vec![0u8; head.content_length];
+        reader.read_exact(&mut buf)?;
+        buf
+    } else {
+        Vec::new()
+    };
+
+    Ok(Some(HttpRequest {
+        method: head.method,
+        path: head.path,
+        query: head.query,
+        headers: head.headers,
         body,
     }))
 }
@@ -2064,7 +2415,7 @@ pub fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
 /// Strips every ASCII control character from a header value. Any stored string that
 /// reaches a response header (e.g. an attachment's `mime_type`) is passed through this
 /// so CRLF sequences can never split/inject additional headers.
-fn sanitize_header_value(v: &str) -> String {
+pub fn sanitize_header_value(v: &str) -> String {
     v.chars()
         .map(|c| if c.is_ascii_control() { ' ' } else { c })
         .collect()
@@ -2100,7 +2451,7 @@ fn send_response(
     Ok(())
 }
 
-fn url_decode(s: &str) -> String {
+pub fn url_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -33,6 +33,16 @@ pub struct ChainVerificationReport {
     pub expected_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_hash: Option<String>,
+    /// Number of events carrying an HMAC-SHA256 audit signature (P3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_events: Option<usize>,
+    /// Number of legacy/unsigned events without an HMAC signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsigned_events: Option<usize>,
+    /// `Some(true)` when an audit signing key is active and every signed event verified;
+    /// `Some(false)` on any HMAC mismatch; `None` when no audit key is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hmac_verified: Option<bool>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -56,9 +66,24 @@ pub struct CampaignDb {
     /// `SAVEPOINT`s so compound operations (whole-tool execution, `commit_turn`
     /// batches, rollbacks) behave as one all-or-nothing unit.
     tx_depth: std::cell::Cell<usize>,
-    /// Watermarked cache for `verify_event_chain_detailed_cached` keyed by the ledger
-    /// high-water mark, so status polls between mutations skip the full-table rehash.
-    chain_report_cache: std::cell::RefCell<Option<(i64, ChainVerificationReport)>>,
+    /// Watermarked cache for `verify_event_chain_detailed_cached` keyed by `(seq, tip_hash)`,
+    /// enabling O(tail) incremental verification after new events are appended instead of
+    /// re-hashing the entire ledger on every status poll.
+    chain_report_cache: std::cell::RefCell<Option<(i64, String, ChainVerificationReport)>>,
+    /// Optional HMAC-SHA256 audit-log signing key (P3; from `--audit-key` / `CHRONICLE_AUDIT_KEY`).
+    audit_key: std::cell::RefCell<Option<Vec<u8>>>,
+    /// Optional at-rest encryption key for `gm_secret` content (P3; from `--secret-key` / `CHRONICLE_SECRET_KEY`).
+    secret_key: std::cell::RefCell<Option<Vec<u8>>>,
+}
+
+/// A backing-file rename the engine layer must undo on disk after `rollback_to_seq`
+/// commits: the attachment ROW is restored from the before-image snapshot, but the
+/// file was physically renamed at rename time (L5), so the bytes still live under
+/// `new_row.stored_filename` until the engine renames them back (M2).
+#[derive(Debug, Clone)]
+pub struct AttachmentFileUndo {
+    pub old_row: StoryAttachment,
+    pub new_row: StoryAttachment,
 }
 
 /// RAII guard that rolls back an unfinished transaction (or savepoint) when dropped,
@@ -97,16 +122,72 @@ impl CampaignDb {
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
              PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -16384;
+             PRAGMA temp_store = MEMORY;",
         )?;
+        let env_audit = std::env::var("CHRONICLE_AUDIT_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.into_bytes());
+        let env_secret = std::env::var("CHRONICLE_SECRET_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.into_bytes());
         let db = Self {
             conn,
             db_path: db_path.to_path_buf(),
             tx_depth: std::cell::Cell::new(0),
             chain_report_cache: std::cell::RefCell::new(None),
+            audit_key: std::cell::RefCell::new(env_audit),
+            secret_key: std::cell::RefCell::new(env_secret),
         };
         db.init_schema()?;
         Ok(db)
+    }
+
+    pub fn set_audit_key(&self, key: Option<Vec<u8>>) {
+        *self.audit_key.borrow_mut() = key.filter(|k| !k.is_empty());
+        self.chain_report_cache.borrow_mut().take();
+    }
+
+    pub fn has_audit_key(&self) -> bool {
+        self.audit_key.borrow().is_some()
+    }
+
+    pub fn set_secret_key(&self, key: Option<Vec<u8>>) {
+        *self.secret_key.borrow_mut() = key.filter(|k| !k.is_empty());
+    }
+
+    pub fn has_secret_key(&self) -> bool {
+        self.secret_key.borrow().is_some()
+    }
+
+    /// Encrypts a `gm_secret` field if a secret key is configured; otherwise returns as-is.
+    pub(crate) fn encrypt_secret_field(&self, plaintext: &str) -> String {
+        if let Some(ref key) = *self.secret_key.borrow() {
+            crate::crypto::encrypt_secret(key, plaintext)
+        } else {
+            plaintext.to_string()
+        }
+    }
+
+    /// Transparently decrypts an `enc:v1:` field when the secret key is configured;
+    /// legacy plaintext passes through unchanged, and encrypted rows without a key return
+    /// a safe placeholder instead of raw ciphertext hex.
+    pub(crate) fn decrypt_secret_field(&self, stored: &str) -> String {
+        if !crate::crypto::is_encrypted(stored) {
+            return stored.to_string();
+        }
+        if let Some(ref key) = *self.secret_key.borrow() {
+            crate::crypto::decrypt_secret(key, stored).unwrap_or_else(|_| {
+                "[Encrypted GM secret — decryption failed (check --secret-key / CHRONICLE_SECRET_KEY)]"
+                    .to_string()
+            })
+        } else {
+            "[Encrypted GM secret — supply --secret-key / CHRONICLE_SECRET_KEY to decrypt]"
+                .to_string()
+        }
     }
 
     pub fn db_path(&self) -> &Path {
@@ -673,6 +754,21 @@ impl CampaignDb {
                 PRIMARY KEY (register, entity_id, seq)
             );
             CREATE INDEX IF NOT EXISTS idx_entity_snapshots_seq ON entity_snapshots(seq);
+
+            CREATE TABLE IF NOT EXISTS projections (
+                kind TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                baseline_json TEXT NOT NULL,
+                state_json TEXT NOT NULL,
+                event_seqs TEXT NOT NULL,
+                PRIMARY KEY (kind, entity_id)
+            );
+            CREATE TABLE IF NOT EXISTS projection_watermark (
+                kind TEXT PRIMARY KEY,
+                seq INTEGER NOT NULL,
+                schema_version INTEGER NOT NULL,
+                context_json TEXT NOT NULL DEFAULT '{}'
+            );
             ",
         )?;
         self.ensure_event_causal_columns()?;
@@ -818,6 +914,14 @@ impl CampaignDb {
                 [],
             )?;
         }
+        if !cols.iter().any(|c| c == "hmac_sig") {
+            self.conn
+                .execute("ALTER TABLE events ADD COLUMN hmac_sig TEXT", [])?;
+        }
+        let _ = self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_visibility_seq ON events(visibility, seq)",
+            [],
+        );
         Ok(())
     }
 
@@ -1044,11 +1148,17 @@ impl CampaignDb {
                 &visibility,
             );
 
+            let hmac_sig: Option<String> = self
+                .audit_key
+                .borrow()
+                .as_ref()
+                .map(|k| crate::crypto::hmac_sha256_hex(k, hash.as_bytes()));
+
             self.conn.execute(
                 "INSERT INTO events
                  (session_number, world_time, real_timestamp, location_id, affected_entities_json,
-                  summary, payload_json, prev_hash, hash, actor_id, causal_event_ids_json, visibility)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                  summary, payload_json, prev_hash, hash, actor_id, causal_event_ids_json, visibility, hmac_sig)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     meta.current_session,
                     world_time,
@@ -1062,6 +1172,7 @@ impl CampaignDb {
                     causal.actor_id,
                     causal_json,
                     visibility,
+                    hmac_sig,
                 ],
             )?;
             let seq = self.conn.last_insert_rowid();
@@ -1101,23 +1212,35 @@ impl CampaignDb {
                 visibility,
             })
         })?;
-        // A new event invalidates the watermarked chain-report cache.
-        self.chain_report_cache.borrow_mut().take();
+        // Keep the existing verified cache prefix so `verify_event_chain_detailed_cached`
+        // can verify ONLY the newly appended tail in O(1) instead of re-hashing the whole ledger!
         Ok(event)
     }
 
     /// Verifies the cryptographic hash chain of the entire event ledger directly against the
-    /// canonical stored `payload_json` column in SQLite (so backward-compatible schema additions
-    /// with `#[serde(default)]` never invalidate historical digests, while any actual DB tampering
-    /// is still caught immediately) and returns exact diagnostic details on the first failure.
+    /// canonical stored `payload_json` column in SQLite (and verifies HMAC-SHA256 audit signatures
+    /// when `--audit-key` / `CHRONICLE_AUDIT_KEY` is configured).
     pub fn verify_event_chain_detailed(&self) -> Result<ChainVerificationReport> {
+        let (rep, _tip_seq, _tip_hash) = self.verify_event_chain_from(0, "GENESIS", 0, 0, 0)?;
+        Ok(rep)
+    }
+
+    fn verify_event_chain_from(
+        &self,
+        after_seq: i64,
+        start_prev_hash: &str,
+        base_total: usize,
+        base_signed: usize,
+        base_unsigned: usize,
+    ) -> Result<(ChainVerificationReport, i64, String)> {
+        let audit_key = self.audit_key.borrow().clone();
         let mut stmt = self.conn.prepare(
             "SELECT seq, session_number, world_time, real_timestamp, location_id,
                     summary, payload_json, prev_hash, hash,
-                    affected_entities_json, actor_id, causal_event_ids_json, visibility
-             FROM events ORDER BY seq ASC",
+                    affected_entities_json, actor_id, causal_event_ids_json, visibility, hmac_sig
+             FROM events WHERE seq > ?1 ORDER BY seq ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
+        let rows = stmt.query_map(params![after_seq], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, u32>(1)?,
@@ -1132,12 +1255,17 @@ impl CampaignDb {
                 row.get::<_, Option<String>>(10)?,
                 row.get::<_, String>(11)?,
                 row.get::<_, String>(12)?,
+                row.get::<_, Option<String>>(13)?,
             ))
         })?;
 
-        let mut total_events = 0usize;
-        let mut expected_prev = "GENESIS".to_string();
+        let mut total_events = base_total;
+        let mut signed_events = base_signed;
+        let mut unsigned_events = base_unsigned;
+        let mut expected_prev = start_prev_hash.to_string();
+        let mut last_seq = after_seq;
         let mut first_failure: Option<(i64, String, String, String)> = None;
+        let mut hmac_ok = true;
 
         for row_res in rows {
             let (
@@ -1154,8 +1282,17 @@ impl CampaignDb {
                 actor_id,
                 causal_json,
                 visibility,
+                hmac_sig,
             ) = row_res?;
             total_events += 1;
+            last_seq = seq;
+
+            let has_sig = hmac_sig.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+            if has_sig {
+                signed_events += 1;
+            } else {
+                unsigned_events += 1;
+            }
 
             if first_failure.is_none() {
                 if prev_hash != expected_prev {
@@ -1166,9 +1303,6 @@ impl CampaignDb {
                         prev_hash.clone(),
                     ));
                 } else {
-                    // New events hash ALL ledger columns (v2); events written by older
-                    // Chronicle builds only covered the legacy seven fields, so their
-                    // stored digest still matches the legacy computation.
                     let computed_v2 = compute_event_hash_v2(
                         &prev_hash,
                         session_number,
@@ -1199,31 +1333,55 @@ impl CampaignDb {
                             computed_v2,
                             hash.clone(),
                         ));
+                    } else if let (Some(ref key), Some(ref sig)) = (&audit_key, &hmac_sig) {
+                        if !sig.is_empty()
+                            && !crate::crypto::verify_hmac_sha256_hex(key, hash.as_bytes(), sig)
+                        {
+                            hmac_ok = false;
+                            first_failure = Some((
+                                seq,
+                                "hmac_mismatch".to_string(),
+                                crate::crypto::hmac_sha256_hex(key, hash.as_bytes()),
+                                sig.clone(),
+                            ));
+                        }
                     }
                 }
             }
             expected_prev = hash;
         }
 
-        if let Some((seq, kind, exp, stored)) = first_failure {
-            Ok(ChainVerificationReport {
+        let hmac_verified = if audit_key.is_some() {
+            Some(hmac_ok && first_failure.is_none())
+        } else {
+            None
+        };
+        let rep = if let Some((seq, kind, exp, stored)) = first_failure {
+            ChainVerificationReport {
                 valid: false,
                 total_events,
                 first_failed_seq: Some(seq),
                 failure_kind: Some(kind),
                 expected_hash: Some(exp),
                 stored_hash: Some(stored),
-            })
+                signed_events: if signed_events > 0 { Some(signed_events) } else { None },
+                unsigned_events: if signed_events > 0 { Some(unsigned_events) } else { None },
+                hmac_verified,
+            }
         } else {
-            Ok(ChainVerificationReport {
+            ChainVerificationReport {
                 valid: true,
                 total_events,
                 first_failed_seq: None,
                 failure_kind: None,
                 expected_hash: None,
                 stored_hash: None,
-            })
-        }
+                signed_events: if signed_events > 0 { Some(signed_events) } else { None },
+                unsigned_events: if signed_events > 0 { Some(unsigned_events) } else { None },
+                hmac_verified,
+            }
+        };
+        Ok((rep, last_seq, expected_prev))
     }
 
     /// Verifies the cryptographic hash chain of the entire event ledger.
@@ -1232,19 +1390,30 @@ impl CampaignDb {
         Ok((rep.valid, rep.total_events))
     }
 
-    /// Watermarked variant of `verify_event_chain_detailed` for high-frequency status
-    /// polls: the report is cached against the ledger high-water mark and reused until
-    /// the next event is appended. Explicit audits (`diagnose_campaign`) keep using the
-    /// always-fresh `verify_event_chain_detailed`.
+    /// Watermarked + O(tail) incremental variant of `verify_event_chain_detailed` for high-frequency
+    /// status polls: when new events are appended past a previously verified watermark, ONLY the
+    /// newly appended tail rows are hashed & verified instead of re-hashing the entire ledger.
     pub fn verify_event_chain_detailed_cached(&self) -> Result<ChainVerificationReport> {
         let watermark = self.max_event_seq()?;
-        if let Some((cached_seq, ref rep)) = *self.chain_report_cache.borrow() {
+        let cached = self.chain_report_cache.borrow().clone();
+        if let Some((cached_seq, cached_hash, cached_rep)) = cached {
             if cached_seq == watermark {
-                return Ok(rep.clone());
+                return Ok(cached_rep);
+            }
+            if cached_rep.valid && watermark > cached_seq {
+                let (rep, tip_seq, tip_hash) = self.verify_event_chain_from(
+                    cached_seq,
+                    &cached_hash,
+                    cached_rep.total_events,
+                    cached_rep.signed_events.unwrap_or(0),
+                    cached_rep.unsigned_events.unwrap_or(0),
+                )?;
+                *self.chain_report_cache.borrow_mut() = Some((tip_seq, tip_hash, rep.clone()));
+                return Ok(rep);
             }
         }
-        let rep = self.verify_event_chain_detailed()?;
-        *self.chain_report_cache.borrow_mut() = Some((watermark, rep.clone()));
+        let (rep, tip_seq, tip_hash) = self.verify_event_chain_from(0, "GENESIS", 0, 0, 0)?;
+        *self.chain_report_cache.borrow_mut() = Some((tip_seq, tip_hash, rep.clone()));
         Ok(rep)
     }
 
@@ -1410,6 +1579,17 @@ impl CampaignDb {
         let keywords_json = serde_json::to_string(&entry.keywords)?;
         let tags_json = serde_json::to_string(&entry.tags)?;
         let related_json = serde_json::to_string(&entry.related_ids)?;
+        let is_gm_secret = entry.visibility.eq_ignore_ascii_case("gm_secret");
+        let stored_body = if is_gm_secret {
+            self.encrypt_secret_field(&entry.body)
+        } else {
+            entry.body.clone()
+        };
+        let fts_body = if is_gm_secret && crate::crypto::is_encrypted(&stored_body) {
+            String::new()
+        } else {
+            entry.body.clone()
+        };
         self.conn.execute(
             "INSERT INTO lore_entries
              (id, title, category, summary, body, keywords_json, tags_json, visibility, always_include, related_ids_json, created_at_world_time, updated_at_world_time)
@@ -1430,7 +1610,7 @@ impl CampaignDb {
                 entry.title,
                 entry.category,
                 entry.summary,
-                entry.body,
+                stored_body,
                 keywords_json,
                 tags_json,
                 entry.visibility,
@@ -1451,7 +1631,7 @@ impl CampaignDb {
                 entry.title,
                 entry.category,
                 entry.summary,
-                entry.body,
+                fts_body,
                 entry.keywords.join(" "),
                 entry.tags.join(" "),
             ],
@@ -1460,15 +1640,19 @@ impl CampaignDb {
     }
 
     pub fn get_lore(&self, id: &str) -> Result<Option<LoreEntry>> {
-        self.conn
+        let mut opt = self
+            .conn
             .query_row(
                 "SELECT id, title, category, summary, body, keywords_json, tags_json, visibility, always_include, related_ids_json, created_at_world_time, updated_at_world_time
                  FROM lore_entries WHERE id = ?1",
                 params![id],
                 row_to_lore,
             )
-            .optional()
-            .map_err(Into::into)
+            .optional()?;
+        if let Some(ref mut e) = opt {
+            e.body = self.decrypt_secret_field(&e.body);
+        }
+        Ok(opt)
     }
 
     pub fn list_lore(&self, category: Option<&str>) -> Result<Vec<LoreEntry>> {
@@ -1480,7 +1664,9 @@ impl CampaignDb {
             )?;
             let rows = stmt.query_map(params![cat], row_to_lore)?;
             for r in rows {
-                out.push(r?);
+                let mut e = r?;
+                e.body = self.decrypt_secret_field(&e.body);
+                out.push(e);
             }
         } else {
             let mut stmt = self.conn.prepare(
@@ -1489,7 +1675,9 @@ impl CampaignDb {
             )?;
             let rows = stmt.query_map([], row_to_lore)?;
             for r in rows {
-                out.push(r?);
+                let mut e = r?;
+                e.body = self.decrypt_secret_field(&e.body);
+                out.push(e);
             }
         }
         Ok(out)
@@ -1524,6 +1712,7 @@ impl CampaignDb {
         let tags_json = serde_json::to_string(&text.tags)?;
         let related_json = serde_json::to_string(&text.related_ids)?;
 
+        let stored_gm_notes = self.encrypt_secret_field(&text.gm_notes);
         self.conn.execute(
             "INSERT INTO story_texts
              (id, title, medium, subject, author, language, condition, read_status, read_by_json,
@@ -1562,7 +1751,7 @@ impl CampaignDb {
                 text.summary,
                 text.content,
                 mechanics_json,
-                text.gm_notes,
+                stored_gm_notes,
                 keywords_json,
                 tags_json,
                 related_json,
@@ -1597,7 +1786,8 @@ impl CampaignDb {
     }
 
     pub fn get_text(&self, id: &str) -> Result<Option<StoryText>> {
-        self.conn
+        let mut opt = self
+            .conn
             .query_row(
                 "SELECT id, title, medium, subject, author, language, condition, read_status, read_by_json,
                         holder_or_location_id, summary, content, mechanics_json, gm_notes, keywords_json,
@@ -1606,8 +1796,11 @@ impl CampaignDb {
                 params![id],
                 row_to_text,
             )
-            .optional()
-            .map_err(Into::into)
+            .optional()?;
+        if let Some(ref mut t) = opt {
+            t.gm_notes = self.decrypt_secret_field(&t.gm_notes);
+        }
+        Ok(opt)
     }
 
     pub fn list_texts(&self) -> Result<Vec<StoryText>> {
@@ -1620,7 +1813,9 @@ impl CampaignDb {
         let rows = stmt.query_map([], row_to_text)?;
         let mut out = Vec::new();
         for r in rows {
-            out.push(r?);
+            let mut t = r?;
+            t.gm_notes = self.decrypt_secret_field(&t.gm_notes);
+            out.push(t);
         }
         Ok(out)
     }
@@ -2111,6 +2306,151 @@ impl CampaignDb {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Events strictly after `seq` (M5 projection tail).
+    pub fn list_events_after(&self, seq: i64) -> Result<Vec<WorldEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, session_number, world_time, real_timestamp, location_id,
+                    affected_entities_json, summary, payload_json, prev_hash, hash,
+                    actor_id, causal_event_ids_json, visibility
+             FROM events WHERE seq > ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![seq], row_to_event)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Loads event rows for an arbitrary set of sequence numbers (M5 projection
+    /// event_log hydration), in seq order. Chunked because SQLite caps the number
+    /// of bound parameters per statement.
+    pub fn list_events_by_seqs(&self, seqs: &[i64]) -> Result<Vec<WorldEvent>> {
+        let mut out = Vec::with_capacity(seqs.len());
+        if seqs.is_empty() {
+            return Ok(out);
+        }
+        let mut sorted: Vec<i64> = seqs.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        for chunk in sorted.chunks(900) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT seq, session_number, world_time, real_timestamp, location_id,
+                        affected_entities_json, summary, payload_json, prev_hash, hash,
+                        actor_id, causal_event_ids_json, visibility
+                 FROM events WHERE seq IN ({placeholders}) ORDER BY seq ASC"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let params: Vec<&dyn rusqlite::ToSql> =
+                chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+            let rows = stmt.query_map(params.as_slice(), row_to_event)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    // =========================================================================
+    // M5: persistent materialized projections.
+    //
+    // `projections` stores the per-entity projected CURRENT state (and the seq
+    // list of the events that fed it) so reads after a mutation incrementally
+    // apply only the tail instead of replaying the full ledger. The
+    // `projection_watermark` row records the ledger high-water mark the rows
+    // reflect plus a schema version and a kind-specific context blob (world
+    // clock for places). Rows are a CACHE: any inconsistency falls back to a
+    // full replay and re-materialization.
+    // =========================================================================
+
+    /// Returns `(seq, schema_version, context_json)` for a projection kind, or
+    /// None when nothing has been materialized yet.
+    pub fn projection_watermark(&self, kind: &str) -> Result<Option<(i64, i64, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, schema_version, context_json FROM projection_watermark WHERE kind = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![kind], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        Ok(match rows.next() {
+            Some(Ok(v)) => Some(v),
+            Some(Err(e)) => return Err(e.into()),
+            None => None,
+        })
+    }
+
+    /// All materialized rows for a kind as `(entity_id, baseline_json, state_json, event_seqs_json)`.
+    pub fn load_projection_rows(
+        &self,
+        kind: &str,
+    ) -> Result<Vec<(String, String, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT entity_id, baseline_json, state_json, event_seqs FROM projections WHERE kind = ?1",
+        )?;
+        let rows = stmt.query_map(params![kind], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Persists a materialized projection increment: upserts the dirty entity
+    /// rows, drops removed ones, and advances the watermark — all in one
+    /// transaction so the cache can never claim a half-applied tail.
+    #[allow(clippy::type_complexity)]
+    pub fn save_projection_state(
+        &self,
+        kind: &str,
+        seq: i64,
+        schema_version: i64,
+        context_json: &str,
+        upserts: &[(String, String, String, String)],
+        removed_ids: &[String],
+    ) -> Result<()> {
+        self.transaction(|| {
+            for (entity_id, baseline_json, state_json, event_seqs) in upserts {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO projections (kind, entity_id, baseline_json, state_json, event_seqs)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![kind, entity_id, baseline_json, state_json, event_seqs],
+                )?;
+            }
+            for id in removed_ids {
+                self.conn.execute(
+                    "DELETE FROM projections WHERE kind = ?1 AND entity_id = ?2",
+                    params![kind, id],
+                )?;
+            }
+            self.conn.execute(
+                "INSERT OR REPLACE INTO projection_watermark (kind, seq, schema_version, context_json)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![kind, seq, schema_version, context_json],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Drops all materialized projection rows and watermarks. Called after
+    /// ledger rewrites (rollback, restore) where the cache cannot be trusted.
+    pub fn wipe_projections(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM projections", [])?;
+        self.conn.execute("DELETE FROM projection_watermark", [])?;
+        Ok(())
     }
 
     /// Records `alias -> canonical_id` so event-ledger queries keep returning the full
@@ -2867,14 +3207,22 @@ impl CampaignDb {
     // -------------------------------------------------------------------------
 
     pub fn upsert_character_profile(&self, profile: &CharacterProfileExt) -> Result<()> {
-        let json = serde_json::to_string(profile)?;
+        let mut to_store = profile.clone();
+        if self.has_secret_key() && !to_store.secrets.is_empty() {
+            to_store.secrets = to_store
+                .secrets
+                .iter()
+                .map(|s| self.encrypt_secret_field(s))
+                .collect();
+        }
+        let json = serde_json::to_string(&to_store)?;
         self.conn.execute(
             "INSERT INTO character_profiles (character_id, profile_json, updated_at_world_time)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(character_id) DO UPDATE SET
                profile_json = excluded.profile_json,
                updated_at_world_time = excluded.updated_at_world_time",
-            params![profile.character_id, json, profile.updated_at_world_time],
+            params![to_store.character_id, json, to_store.updated_at_world_time],
         )?;
         Ok(())
     }
@@ -2889,9 +3237,53 @@ impl CampaignDb {
             )
             .optional()?;
         match raw {
-            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            Some(s) => {
+                let mut prof: CharacterProfileExt = serde_json::from_str(&s)?;
+                if prof.secrets.iter().any(|sec| crate::crypto::is_encrypted(sec)) {
+                    prof.secrets = prof
+                        .secrets
+                        .iter()
+                        .map(|sec| self.decrypt_secret_field(sec))
+                        .collect();
+                }
+                Ok(Some(prof))
+            }
             None => Ok(None),
         }
+    }
+
+    /// Retroactively encrypts all existing plaintext `gm_secret` lore bodies, `StoryText.gm_notes`,
+    /// and `CharacterProfileExt.secrets` in-place using the configured `--secret-key`.
+    pub fn encrypt_all_gm_secrets(&self) -> Result<(usize, usize, usize)> {
+        if !self.has_secret_key() {
+            bail!("Cannot encrypt secrets without a secret key (--secret-key / CHRONICLE_SECRET_KEY)");
+        }
+        self.transaction(|| {
+            let mut lore_n = 0usize;
+            for e in self.list_lore(None)? {
+                if e.visibility.eq_ignore_ascii_case("gm_secret") && !e.body.is_empty() {
+                    self.upsert_lore(&e)?;
+                    lore_n += 1;
+                }
+            }
+            let mut text_n = 0usize;
+            for t in self.list_texts()? {
+                if !t.gm_notes.is_empty() {
+                    self.upsert_text(&t)?;
+                    text_n += 1;
+                }
+            }
+            let mut prof_n = 0usize;
+            for ch in self.list_character_baselines()? {
+                if let Some(p) = self.get_character_profile(&ch.id)? {
+                    if !p.secrets.is_empty() {
+                        self.upsert_character_profile(&p)?;
+                        prof_n += 1;
+                    }
+                }
+            }
+            Ok((lore_n, text_n, prof_n))
+        })
     }
 
     pub fn upsert_knowledge_claim(&self, claim: &KnowledgeClaim) -> Result<()> {
@@ -4139,7 +4531,10 @@ impl CampaignDb {
 
     /// Rewinds the campaign database to event sequence `to_seq`, creating a timestamped backup first
     /// and reconstructing projected tables (relations, clocks, world clock, baselines) from events 1..=to_seq.
-    pub fn rollback_to_seq(&self, to_seq: i64) -> Result<PathBuf> {
+    /// Also returns the attachment backing-file renames the caller must undo on disk after the
+    /// database transaction commits (M2: the row is restored from its snapshot, but the bytes were
+    /// physically renamed at rename time — see `AttachmentFileUndo`).
+    pub fn rollback_to_seq(&self, to_seq: i64) -> Result<(PathBuf, Vec<AttachmentFileUndo>)> {
         let max_seq: i64 =
             self.conn
                 .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))?;
@@ -4217,7 +4612,7 @@ impl CampaignDb {
         // Unwind post-`to_seq` creations, delete the future events, and rebuild the
         // projected tables — all inside ONE transaction so an error mid-rollback can
         // never leave the campaign half-unwound.
-        self.transaction(|| {
+        let file_undos = self.transaction(|| {
             for ev in all_events.iter().filter(|e| e.seq > to_seq) {
                 match &ev.payload {
                     EventPayload::LoreRecorded { lore_id, .. } => {
@@ -4371,10 +4766,30 @@ impl CampaignDb {
                     renames_after.push((register.clone(), old_id.clone(), new_id.clone(), *merged));
                 }
             }
+            // M2: read the before-image snapshots ONCE up front — the rename-undo pass
+            // needs the pre-rename attachment rows (for backing-file undo), and the
+            // restore pass below reuses the same list.
+            let snapshots_after = self.earliest_snapshots_after(to_seq)?;
             let mut renamed_new_ids: std::collections::BTreeSet<(String, String)> =
                 std::collections::BTreeSet::new();
-            for (reg, _old, new, merged) in renames_after.iter().rev() {
+            let mut attachment_file_undos: Vec<AttachmentFileUndo> = Vec::new();
+            for (reg, old, new, merged) in renames_after.iter().rev() {
                 if !*merged {
+                    if reg == "attachment" {
+                        // Capture both rows BEFORE the renamed row is deleted so the
+                        // engine layer can rename the backing file back on disk after
+                        // this transaction commits (M2).
+                        let new_row = self.get_attachment(new).ok().flatten();
+                        let old_json = snapshots_after
+                            .iter()
+                            .find(|(r, e, _)| r == "attachment" && e == old)
+                            .map(|(_, _, j)| j.as_str());
+                        if let (Some(new_row), Some(old_json)) = (new_row, old_json) {
+                            if let Ok(old_row) = serde_json::from_str::<StoryAttachment>(old_json) {
+                                attachment_file_undos.push(AttachmentFileUndo { old_row, new_row });
+                            }
+                        }
+                    }
                     renamed_new_ids.insert((reg.clone(), new.clone()));
                     let _ = self.delete_entity_row_by_register(reg, new);
                 }
@@ -4454,7 +4869,7 @@ impl CampaignDb {
             {
                 created_after.insert(("place".into(), pid));
             }
-            for (reg, ent, json) in self.earliest_snapshots_after(to_seq)? {
+            for (reg, ent, json) in snapshots_after {
                 let skip = if reg == "campaign_meta" {
                     created_after.contains(&(reg.clone(), "*".to_string()))
                 } else {
@@ -4479,13 +4894,16 @@ impl CampaignDb {
                 "DELETE FROM entity_snapshots WHERE seq > ?1",
                 params![to_seq],
             )?;
+            // M5: the ledger was rewritten, so materialized projection rows are
+            // void — force the next read to rebuild from the surviving events.
+            self.wipe_projections()?;
 
             self.update_clock_and_session(&meta.clock, session)?;
-            Ok(())
+            Ok(attachment_file_undos)
         })?;
         self.chain_report_cache.borrow_mut().take();
 
-        Ok(backup_path)
+        Ok((backup_path, file_undos))
     }
 
     /// Restores the live database from an existing `campaign.backup-*.db` snapshot inside the
@@ -4554,6 +4972,9 @@ impl CampaignDb {
             "entity_aliases",
             "entity_snapshots",
         ];
+        // NOTE: `projections` / `projection_watermark` (M5 materialized cache) are
+        // deliberately NOT restored — they are a pure cache over `events`, and the
+        // backup may predate them. They are wiped below instead.
 
         let restore_result: Result<()> = (|| {
             self.conn
@@ -4653,6 +5074,9 @@ impl CampaignDb {
             }
             self.conn
                 .execute_batch("COMMIT; PRAGMA foreign_keys = ON;")?;
+            // M5: drop any stale materialized projection rows (the restored event
+            // history may not match what the current cache was built from).
+            let _ = self.wipe_projections();
             Ok(())
         })();
 

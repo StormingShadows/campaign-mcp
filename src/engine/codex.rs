@@ -749,6 +749,111 @@ impl CampaignEngine {
             .join(&att.stored_filename)
     }
 
+    /// Directory where backing files of deleted/merged attachments are parked so a
+    /// rollback can restore them (M2). Lives at the campaign ROOT — never inside
+    /// `docs/` — because `/api/docs/` serves the whole docs tree and trashed
+    /// gm_secret bytes must stay unreachable from the shareable docs.
+    pub fn attachment_trash_dir(&self, visibility: &str) -> PathBuf {
+        let bucket = if visibility.trim().eq_ignore_ascii_case("gm_secret") {
+            "gm_secret"
+        } else {
+            "public"
+        };
+        self.root_dir.join(".attachment-trash").join(bucket)
+    }
+
+    /// Moves an attachment's backing file into the timestamped trash area instead of
+    /// deleting it outright, keeping merges/deletes recoverable across `rollback_to_seq`.
+    /// Returns the trash path, or None when no backing file existed.
+    pub fn trash_attachment_file(&self, att: &StoryAttachment) -> Result<Option<PathBuf>> {
+        let src = self.attachment_file_path(att);
+        if !src.exists() {
+            return Ok(None);
+        }
+        let trash_dir = self.attachment_trash_dir(&att.visibility);
+        std::fs::create_dir_all(&trash_dir).with_context(|| {
+            format!("Cannot create attachment trash dir {}", trash_dir.display())
+        })?;
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%3f");
+        let dest = trash_dir.join(format!("{stamp}-{}", att.stored_filename));
+        std::fs::rename(&src, &dest).with_context(|| {
+            format!(
+                "Failed moving {} to attachment trash {}",
+                src.display(),
+                dest.display()
+            )
+        })?;
+        Ok(Some(dest))
+    }
+
+    /// Restores the newest trashed copy of `att`'s backing file when the expected file
+    /// is missing (rollback across a merge/delete). Returns true when bytes were restored.
+    pub fn restore_attachment_file_from_trash(&self, att: &StoryAttachment) -> Result<bool> {
+        if self.attachment_file_path(att).exists() {
+            return Ok(false);
+        }
+        let suffix = format!("-{}", att.stored_filename);
+        let mut best: Option<(String, PathBuf)> = None;
+        for bucket in ["public", "gm_secret"] {
+            let dir = self.attachment_trash_dir(bucket);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let Some(stamp) = name.strip_suffix(&suffix) else {
+                    continue;
+                };
+                if stamp.is_empty() || !stamp.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    continue;
+                }
+                if best
+                    .as_ref()
+                    .map(|(s, _)| stamp > s.as_str())
+                    .unwrap_or(true)
+                {
+                    best = Some((stamp.to_string(), entry.path()));
+                }
+            }
+        }
+        let Some((_, src)) = best else {
+            return Ok(false);
+        };
+        // Restore into the visibility-appropriate files dir (canonical location).
+        let dest = self
+            .attachment_files_dir(&att.visibility)
+            .join(&att.stored_filename);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if dest.exists() {
+            return Ok(false);
+        }
+        std::fs::rename(&src, &dest).with_context(|| {
+            format!(
+                "Failed restoring attachment file {} -> {}",
+                src.display(),
+                dest.display()
+            )
+        })?;
+        Ok(true)
+    }
+
+    /// Reconciles every attachment row with the filesystem: rows whose backing file is
+    /// missing get the newest trashed copy restored (M2 rollback across merge/delete).
+    /// Returns the number of restored files.
+    pub fn restore_missing_attachment_files_from_trash(&self) -> Result<usize> {
+        let mut restored = 0usize;
+        for att in self.db.list_attachments()? {
+            if !self.attachment_file_path(&att).exists()
+                && self.restore_attachment_file_from_trash(&att)?
+            {
+                restored += 1;
+            }
+        }
+        Ok(restored)
+    }
+
     pub fn search_attachments_by(
         &self,
         filter: &AttachmentSearchFilter,

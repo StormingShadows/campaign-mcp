@@ -100,6 +100,33 @@ fn benchmark_large_campaign_hot_paths() {
     .unwrap();
     let fts_time = t5.elapsed();
 
+    // M5: post-mutation read cost with persistent materialized projections.
+    // 1) Prime the materialization (first read after the bulk mutations pays a
+    //    one-time full replay + row write).
+    let _ = chronicle::projection::load_all_character_projections(engine.db(), None).unwrap();
+    let _ = chronicle::projection::load_all_place_projections(engine.db(), None).unwrap();
+    // 2) One more mutation invalidates the watermark...
+    let _ = chronicle::mcp::execute_tool(
+        &engine,
+        "modify_character_resource",
+        json!({ "character_id": "npc-0", "resource": "hp", "delta": -1 }),
+    )
+    .unwrap();
+    // 3) ...and the next read must apply ONLY the tail incrementally instead of
+    //    replaying the whole ledger.
+    let t6 = Instant::now();
+    let _ = chronicle::projection::load_all_character_projections(engine.db(), None).unwrap();
+    let mat_read_time = t6.elapsed();
+    // Reference: what the same read cost pre-M5 (forced full replay).
+    let t7 = Instant::now();
+    engine.db().wipe_projections().unwrap();
+    let _ = chronicle::projection::load_all_character_projections(engine.db(), None).unwrap();
+    let replay_read_time = t7.elapsed();
+    assert!(
+        mat_read_time <= replay_read_time,
+        "materialized read ({mat_read_time:?}) must not be slower than full replay ({replay_read_time:?})"
+    );
+
     println!(
         "\n=== Chronicle load benchmark ({} events) ===",
         report.total_events
@@ -110,4 +137,6 @@ fn benchmark_large_campaign_hot_paths() {
     println!("hash chain verification  : {:>10.2?}", chain_time);
     println!("full docs compile        : {:>10.2?}", compile_time);
     println!("FTS lore search          : {:>10.2?}", fts_time);
+    println!("post-mutation read (M5)  : {:>10.2?}", mat_read_time);
+    println!("  vs forced full replay  : {:>10.2?}", replay_read_time);
 }

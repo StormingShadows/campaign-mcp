@@ -398,6 +398,7 @@
         <div class="muted">Select a character on the left to inspect their Initial Profile, live Current Status, and Event Log.</div>
       </div>
     </div>
+
   </section>
 
   <!-- ========================================================= PROGRESSION & REALMS -->
@@ -543,6 +544,7 @@
         <div class="muted">Select a place to view Baseline Geography, Seasonal Profiles, Live Status, Landmarks, and History.</div>
       </div>
     </div>
+
   </section>
 
   <!-- ========================================================= ITEMS & RELICS -->
@@ -583,6 +585,7 @@
         <div class="muted">Select a carryable item, artifact, weapon, tool, keepsake, or book to inspect its provenance, ownership chain, and historical chronicle.</div>
       </div>
     </div>
+
   </section>
 
   <!-- ========================================================= ENTITY HISTORIES -->
@@ -654,6 +657,7 @@
         <div class="muted">Select a world-building / lore entry to inspect.</div>
       </div>
     </div>
+
   </section>
 
   <!-- ========================================================= BOOKS & SCROLLS -->
@@ -690,6 +694,7 @@
         <div class="muted">Select a book, scroll, grimoire, or ritual text to read and track its study history.</div>
       </div>
     </div>
+
   </section>
 
   <!-- ========================================================= ATTACHED DOCS & MEDIA -->
@@ -720,6 +725,7 @@
         <div class="muted">Select an attached reference doc, map, handout, or portrait to inspect its addressable path and preview.</div>
       </div>
     </div>
+
   </section>
 
   <!-- ========================================================= GRAPH -->
@@ -768,6 +774,26 @@
 
   <!-- ========================================================= DIRECTOR & ADMIN -->
   <section id="tab-director" class="tab-pane">
+    <div class="card" style="border-color: #38bdf8;">
+      <h2>
+        <span>Engine Supervision &amp; Security Bench <span class="pill" id="supVersionPill">v0.3.0</span></span>
+        <button class="sm" onclick="loadSupervisionBench()">Refresh Telemetry</button>
+      </h2>
+      <div id="supTelemetryGrid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:8px; margin-bottom:10px;">
+        <div class="muted" style="font-size:12px;">Loading engine telemetry...</div>
+      </div>
+      <div class="row" style="gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+        <button class="sm primary" onclick="supRebuildProjections()">Rebuild Materialized Projections</button>
+        <button class="sm" onclick="supRecompileDocs()">Recompile docs/ + docs/gm/</button>
+        <button class="sm" onclick="supEncryptSecrets()">Encrypt All GM Secrets</button>
+        <button class="sm danger" onclick="supEmptyTrash()">Empty Attachment Trash</button>
+        <button class="sm" onclick="supPreviewDoc('INDEX.md', 'Player-Safe docs/INDEX.md')">Preview Player docs/</button>
+        <button class="sm" onclick="supPreviewDoc('gm/INDEX.md', 'Full GM Mirror docs/gm/INDEX.md')">Preview GM docs/gm/</button>
+      </div>
+      <div id="supScopedClientsRow" class="muted" style="font-size:11.5px;"></div>
+      <div id="supActionOutput" class="pre-box" style="display:none; max-height:220px; overflow:auto; margin-top:8px;"></div>
+    </div>
+
     <div class="grid-2">
       <div class="card" style="border-color: #a855f7;">
         <h2>
@@ -911,6 +937,41 @@
         </div>
       </div>
     </div>
+
+
+    <div class="card" style="border-color: #f59e0b;">
+      <h2>
+        <span>All-98-Tools Authoritative Workbench <span class="pill" id="wbToolCount">0</span></span>
+        <div class="row">
+          <input id="wbToolFilter" placeholder="Filter tools by name or keyword..." oninput="filterWorkbenchTools()" style="width:230px;" />
+          <button class="sm" onclick="loadWorkbenchTools()">Reload Schemas</button>
+        </div>
+      </h2>
+      <div class="muted" style="font-size:12px; margin-bottom:8px;">
+        Direct manual execution across Chronicle's entire tool surface (all granular + unified domain tools). Select any tool to inspect its schema, pre-fill a parameter skeleton, and execute directly via <code>POST /api/tool/&lt;name&gt;</code>.
+      </div>
+      <div class="grid-2">
+        <div>
+          <div class="row" style="margin-bottom:6px; gap:6px;">
+            <select id="wbToolSelect" onchange="onWorkbenchToolSelect()" style="flex:1;"></select>
+            <button class="sm" onclick="fillWorkbenchSkeleton()">Fill Skeleton</button>
+          </div>
+          <div id="wbToolDesc" class="muted" style="font-size:11.5px; margin-bottom:6px; line-height:1.4;"></div>
+          <textarea id="wbToolArgs" rows="9" class="mono" style="width:100%; font-size:12px;" placeholder='{}'>{}</textarea>
+          <div class="row" style="margin-top:8px; justify-content:space-between;">
+            <span id="wbToolReqHint" class="muted mono" style="font-size:11px;"></span>
+            <button class="sm primary" onclick="executeWorkbenchTool()">Execute Tool &rarr;</button>
+          </div>
+        </div>
+        <div>
+          <div class="row" style="justify-content:space-between; margin-bottom:6px;">
+            <strong style="font-size:12.5px;">Execution Result <span id="wbStatusPill" class="pill" style="display:none;"></span></strong>
+            <button class="sm" onclick="copyWorkbenchOutput()">Copy JSON</button>
+          </div>
+          <div id="wbToolOutput" class="pre-box" style="min-height:220px; max-height:360px; overflow:auto;">Select a tool and click Execute Tool to run it directly against the engine.</div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- ========================================================= DIAGNOSTICS & CLEANUP -->
@@ -998,6 +1059,7 @@
         </div>
       </div>
     </div>
+
   </section>
 
   <!-- ========================================================= AI CONTEXT -->
@@ -1046,6 +1108,7 @@
         <div id="schemaOutput" class="pre-box">Select a schema format above to inspect or copy.</div>
       </div>
     </div>
+
   </section>
 </main>
 
@@ -2001,12 +2064,236 @@ let ROUTINE_CACHE = {};
 
 async function loadDirectorAdmin() {
   await Promise.all([
+    loadSupervisionBench(),
+    loadWorkbenchTools(),
     loadDirectorDirectives(),
     loadAdminClocks(),
     loadAdminRoutines(),
     loadAdminBackups(),
     populateQuickCharControls()
   ]);
+}
+
+// =====================================================================
+// ENGINE SUPERVISION BENCH & ALL-98-TOOLS WORKBENCH
+// =====================================================================
+let WORKBENCH_TOOLS = [];
+
+async function loadSupervisionBench() {
+  try {
+    const s = await api("/api/admin/supervision");
+    const verPill = document.getElementById("supVersionPill");
+    if (verPill) verPill.textContent = `v${s.version} • ${s.tool_profile} • ${s.total_tools} tools`;
+
+    const aud = s.audit_signing || {};
+    const enc = s.secret_encryption || {};
+    const proj = s.projections || {};
+    const docs = s.docs || {};
+    const trash = s.attachment_trash || {};
+    const card = (title, value, sub, border) => `
+      <div style="background:var(--bg2); border:1px solid ${border}; border-radius:7px; padding:8px 10px;">
+        <div class="muted" style="font-size:10.5px; text-transform:uppercase; letter-spacing:0.4px;">${title}</div>
+        <div style="font-size:13.5px; font-weight:700; margin:3px 0;">${value}</div>
+        <div class="muted" style="font-size:11px;">${sub}</div>
+      </div>`;
+
+    const hmacStatus = aud.enabled
+      ? (aud.hmac_verified === false ? "HMAC MISMATCH" : "HMAC-SHA256 Active")
+      : "Unsigned (Opt-in)";
+    const hmacBorder = aud.enabled ? (aud.hmac_verified === false ? "#ef4444" : "#10b981") : "var(--border)";
+    const encStatus = enc.enabled ? "Encrypted At Rest" : "Plaintext (Opt-in)";
+    const encBorder = enc.enabled ? "#10b981" : "var(--border)";
+    const projStatus = proj.up_to_date ? `Up to Date (#${proj.watermark_seq ?? 0})` : `Lagging (#${proj.watermark_seq ?? "none"} / #${proj.max_event_seq ?? 0})`;
+    const projBorder = proj.up_to_date ? "#38bdf8" : "#f59e0b";
+    const docsStatus = (docs.public_index_exists && docs.gm_index_exists) ? "docs/ + docs/gm/ Ready" : "Needs Recompile";
+    const trashKb = ((trash.total_bytes || 0) / 1024).toFixed(1);
+
+    const grid = document.getElementById("supTelemetryGrid");
+    if (grid) {
+      grid.innerHTML = [
+        card("Audit Log Signing", hmacStatus, `Chain: ${aud.valid ? "VALID" : "FAILED"} • ${aud.signed_events || 0} signed / ${aud.unsigned_events || 0} legacy`, hmacBorder),
+        card("GM Secret Crypto", encStatus, enc.enabled ? "enc:v1 CTR+HMAC active" : "Set CHRONICLE_SECRET_KEY", encBorder),
+        card("Materialized Projections", projStatus, `Max ledger seq #${proj.max_event_seq ?? 0}`, projBorder),
+        card("Docs GM-Screen Split", docsStatus, `Public: ${docs.public_index_exists ? "OK" : "missing"} • GM: ${docs.gm_index_exists ? "OK" : "missing"}`, "var(--border)"),
+        card("Attachment Trash", `${trash.count || 0} file(s) (${trashKb} KB)`, "Rollback-recoverable backups", "var(--border)"),
+        card("Current Caller", `${esc((s.caller && s.caller.label) || "local")}`, `Scope: ${esc((s.caller && s.caller.scope) || "admin")}`, "#a855f7"),
+      ].join("");
+    }
+
+    const scRow = document.getElementById("supScopedClientsRow");
+    if (scRow) {
+      const clients = s.scoped_clients || [];
+      scRow.innerHTML = clients.length
+        ? `<strong>Configured Scoped Model Clients:</strong> ` + clients.map(c =>
+            `<span class="pill" style="margin-left:4px;">${esc(c.label)} <span class="muted">(${esc(c.scope)})</span></span>`
+          ).join("")
+        : `<strong>Configured Scoped Model Clients:</strong> <span class="muted">None (full local/OAuth admin mode; set CHRONICLE_SCOPED_TOKENS to add per-model scopes)</span>`;
+    }
+  } catch (e) {
+    const grid = document.getElementById("supTelemetryGrid");
+    if (grid) grid.innerHTML = `<div class="muted">Telemetry unavailable: ${esc(e.message || e)}</div>`;
+  }
+}
+
+function showSupOutput(title, payload) {
+  const el = document.getElementById("supActionOutput");
+  if (!el) return;
+  el.style.display = "block";
+  el.textContent = typeof payload === "string"
+    ? `=== ${title} ===\n${payload}`
+    : `=== ${title} ===\n${JSON.stringify(payload, null, 2)}`;
+}
+
+async function supRebuildProjections() {
+  const res = await fetch("/api/admin/rebuild-projections", { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Rebuild failed"); return; }
+  toast(`Projections rebuilt in ${data.elapsed_ms} ms (#${data.watermark_seq})`);
+  showSupOutput("Rebuild Materialized Projections", data);
+  loadSupervisionBench();
+}
+
+async function supRecompileDocs() {
+  const res = await fetch("/api/tool/compile_docs", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Recompile failed"); return; }
+  toast("Recompiled docs/ and docs/gm/");
+  showSupOutput("Recompile docs/ + docs/gm/", data);
+  loadSupervisionBench();
+}
+
+async function supEncryptSecrets() {
+  const res = await fetch("/api/admin/encrypt-secrets", { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Encryption failed (is CHRONICLE_SECRET_KEY set?)"); showSupOutput("Encrypt Secrets Error", data); return; }
+  toast(`Encrypted ${data.lore_encrypted} lore, ${data.texts_encrypted} texts, ${data.profiles_encrypted} profiles`);
+  showSupOutput("Encrypt All GM Secrets", data);
+  loadSupervisionBench();
+}
+
+async function supEmptyTrash() {
+  if (!confirm("Permanently delete files in .attachment-trash/? (Only affects rollback recovery for deleted/merged attachments.)")) return;
+  const res = await fetch("/api/admin/empty-trash", { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Empty trash failed"); return; }
+  toast(`Emptied ${data.removed_files} file(s)`);
+  showSupOutput("Empty Attachment Trash", data);
+  loadSupervisionBench();
+}
+
+async function supPreviewDoc(relPath, title) {
+  const res = await fetch(`/api/docs/${encodeURIComponent(relPath).replace(/%2F/g, "/")}`);
+  const txt = await res.text();
+  showSupOutput(title, txt.slice(0, 4000));
+}
+
+async function loadWorkbenchTools() {
+  try {
+    const data = await api("/api/tools?format=mcp");
+    WORKBENCH_TOOLS = (data.tools || data || []).slice().sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    const cnt = document.getElementById("wbToolCount");
+    if (cnt) cnt.textContent = String(WORKBENCH_TOOLS.length);
+    filterWorkbenchTools();
+  } catch (e) {
+    const out = document.getElementById("wbToolOutput");
+    if (out) out.textContent = "Failed to load tool schemas: " + (e.message || e);
+  }
+}
+
+function filterWorkbenchTools() {
+  const q = (document.getElementById("wbToolFilter")?.value || "").trim().toLowerCase();
+  const sel = document.getElementById("wbToolSelect");
+  if (!sel) return;
+  const prev = sel.value;
+  const matched = WORKBENCH_TOOLS.filter(t =>
+    !q || (t.name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q)
+  );
+  sel.innerHTML = matched.map(t => `<option value="${esc(t.name)}">${esc(t.name)}</option>`).join("");
+  if (matched.some(t => t.name === prev)) sel.value = prev;
+  onWorkbenchToolSelect();
+}
+
+function onWorkbenchToolSelect() {
+  const name = document.getElementById("wbToolSelect")?.value || "";
+  const tool = WORKBENCH_TOOLS.find(t => t.name === name);
+  const descEl = document.getElementById("wbToolDesc");
+  const hintEl = document.getElementById("wbToolReqHint");
+  if (!tool) return;
+  if (descEl) descEl.textContent = (tool.description || "").slice(0, 320);
+  const schema = tool.inputSchema || tool.parameters || {};
+  const req = schema.required || [];
+  const props = Object.keys(schema.properties || {});
+  if (hintEl) {
+    hintEl.textContent = req.length
+      ? `Required: ${req.join(", ")} | Keys (${props.length}): ${props.slice(0, 8).join(", ")}${props.length > 8 ? "..." : ""}`
+      : `Optional keys (${props.length}): ${props.slice(0, 10).join(", ")}${props.length > 10 ? "..." : ""}`;
+  }
+}
+
+function fillWorkbenchSkeleton() {
+  const name = document.getElementById("wbToolSelect")?.value || "";
+  const tool = WORKBENCH_TOOLS.find(t => t.name === name);
+  const ta = document.getElementById("wbToolArgs");
+  if (!tool || !ta) return;
+  const schema = tool.inputSchema || tool.parameters || {};
+  const props = schema.properties || {};
+  const req = new Set(schema.required || []);
+  const skel = {};
+  const keys = req.size ? Array.from(req) : Object.keys(props).slice(0, 5);
+  keys.forEach(k => {
+    const p = props[k] || {};
+    if (p.default !== undefined) skel[k] = p.default;
+    else if (p.enum && p.enum.length) skel[k] = p.enum[0];
+    else if (p.type === "integer" || p.type === "number") skel[k] = 0;
+    else if (p.type === "boolean") skel[k] = false;
+    else if (p.type === "array") skel[k] = [];
+    else if (p.type === "object") skel[k] = {};
+    else skel[k] = "";
+  });
+  ta.value = JSON.stringify(skel, null, 2);
+}
+
+async function executeWorkbenchTool() {
+  const name = document.getElementById("wbToolSelect")?.value || "";
+  const ta = document.getElementById("wbToolArgs");
+  const out = document.getElementById("wbToolOutput");
+  const pill = document.getElementById("wbStatusPill");
+  if (!name || !ta || !out) return;
+  let parsed = {};
+  try {
+    parsed = ta.value.trim() ? JSON.parse(ta.value) : {};
+  } catch (e) {
+    toast("Invalid JSON arguments: " + e.message);
+    return;
+  }
+  out.textContent = `Running ${name}...`;
+  const res = await fetch(`/api/tool/${encodeURIComponent(name)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(parsed),
+  });
+  const text = await res.text();
+  if (pill) {
+    pill.style.display = "inline-block";
+    pill.textContent = `${res.status} ${res.ok ? "OK" : "ERR"}`;
+    pill.className = res.ok ? "pill buff" : "pill warn";
+  }
+  try {
+    out.textContent = JSON.stringify(JSON.parse(text), null, 2);
+  } catch (_) {
+    out.textContent = text;
+  }
+  if (res.ok) {
+    toast(`Executed ${name}`);
+    loadSupervisionBench();
+  }
+}
+
+function copyWorkbenchOutput() {
+  const out = document.getElementById("wbToolOutput");
+  if (!out) return;
+  navigator.clipboard?.writeText(out.textContent || "");
+  toast("Copied output JSON.");
 }
 
 async function loadDirectorDirectives() {

@@ -77,6 +77,15 @@ enum Commands {
         /// Explicitly accept the risk of binding to a non-loopback address without a token/OAuth (required to bind 0.0.0.0/LAN unauthenticated)
         #[arg(long = "unsafe-expose")]
         unsafe_expose: bool,
+        /// Per-model / per-client scoped token (`<label>:<scope>:<secret>`, scopes: read-public|read|write|admin; repeatable; also reads CHRONICLE_SCOPED_TOKENS)
+        #[arg(long = "scoped-token")]
+        scoped_token: Vec<String>,
+        /// Optional HMAC-SHA256 signing key for tamper-evident audit logs (also reads CHRONICLE_AUDIT_KEY)
+        #[arg(long = "audit-key")]
+        audit_key: Option<String>,
+        /// Optional at-rest encryption key for `gm_secret` content in SQLite (also reads CHRONICLE_SECRET_KEY)
+        #[arg(long = "secret-key")]
+        secret_key: Option<String>,
     },
 
     /// Run the Model Context Protocol (MCP) server (stdio for Codex CLI/Antigravity/Claude/Cursor, or Streamable HTTP for ChatGPT Web/Desktop/Colab).
@@ -117,6 +126,15 @@ enum Commands {
         /// Explicitly accept the risk of binding to a non-loopback address without a token/OAuth (required to bind 0.0.0.0/LAN unauthenticated)
         #[arg(long = "unsafe-expose")]
         unsafe_expose: bool,
+        /// Per-model / per-client scoped token (`<label>:<scope>:<secret>`, scopes: read-public|read|write|admin; repeatable; also reads CHRONICLE_SCOPED_TOKENS)
+        #[arg(long = "scoped-token")]
+        scoped_token: Vec<String>,
+        /// Optional HMAC-SHA256 signing key for tamper-evident audit logs (also reads CHRONICLE_AUDIT_KEY)
+        #[arg(long = "audit-key")]
+        audit_key: Option<String>,
+        /// Optional at-rest encryption key for `gm_secret` content in SQLite (also reads CHRONICLE_SECRET_KEY)
+        #[arg(long = "secret-key")]
+        secret_key: Option<String>,
     },
 
     /// Multi-dimensional 'Search By' queries across Characters, Places, Lore, Texts, Attachments, Events, Relations, or Everything.
@@ -239,6 +257,22 @@ enum Commands {
         campaign: PathBuf,
         #[arg(long)]
         to_seq: i64,
+    },
+
+    /// Rebuild the persistent materialized projection cache (M5) from a full ledger replay.
+    /// Useful after schema upgrades or if the cache looks stale; reads self-heal automatically, this just forces it now.
+    RebuildProjections {
+        #[arg(long, short = 'c')]
+        campaign: PathBuf,
+    },
+
+    /// Retroactively encrypt existing plaintext `gm_secret` lore bodies, text gm_notes, and character secrets at rest in SQLite.
+    EncryptSecrets {
+        #[arg(long, short = 'c')]
+        campaign: PathBuf,
+        /// Encryption key (also reads CHRONICLE_SECRET_KEY)
+        #[arg(long = "secret-key")]
+        secret_key: Option<String>,
     },
 
     /// Roll RPG dice (e.g. "2d20kh1+5", "4d6kh3", "1d100").
@@ -569,6 +603,26 @@ fn resolve_cors_origins(cli_values: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Parses `--scoped-token <label>:<scope>:<secret>` flags (falling back to comma-separated `CHRONICLE_SCOPED_TOKENS`).
+fn resolve_scoped_tokens(cli_values: Vec<String>) -> Result<Vec<chronicle::mcp::ScopedToken>> {
+    let raw: Vec<String> = if !cli_values.is_empty() {
+        cli_values
+    } else if let Ok(env_val) = std::env::var("CHRONICLE_SCOPED_TOKENS") {
+        env_val
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut parsed = Vec::with_capacity(raw.len());
+    for entry in raw {
+        parsed.push(chronicle::mcp::ScopedToken::parse(&entry)?);
+    }
+    Ok(parsed)
+}
+
 fn main() -> Result<()> {
     let builder = std::thread::Builder::new()
         .name("chronicle-main".to_string())
@@ -616,6 +670,9 @@ fn run_cli() -> Result<()> {
             cors_origin,
             tool_profile,
             unsafe_expose,
+            scoped_token,
+            audit_key,
+            secret_key,
         } => {
             if let Some(ref tp) = tool_profile {
                 chronicle::mcp::set_active_tool_profile(Some(
@@ -626,6 +683,7 @@ fn run_cli() -> Result<()> {
                 .or_else(|| std::env::var("CHRONICLE_MCP_TOKEN").ok())
                 .filter(|t| !t.trim().is_empty());
             let cors_origin = resolve_cors_origins(cors_origin);
+            let scoped_tokens = resolve_scoped_tokens(scoped_token)?;
             let oa_secret = oauth_secret
                 .or_else(|| std::env::var("CHRONICLE_OAUTH_SECRET").ok())
                 .filter(|s| !s.trim().is_empty());
@@ -649,6 +707,9 @@ fn run_cli() -> Result<()> {
                     allow_local_file_import,
                     allowed_origins: cors_origin.clone(),
                     unsafe_allow_unauthenticated_bind: unsafe_expose,
+                    scoped_tokens,
+                    audit_key,
+                    secret_key,
                 },
             )?;
         }
@@ -666,6 +727,9 @@ fn run_cli() -> Result<()> {
             cors_origin,
             tool_profile,
             unsafe_expose,
+            scoped_token,
+            audit_key,
+            secret_key,
         } => {
             if let Some(ref tp) = tool_profile {
                 chronicle::mcp::set_active_tool_profile(Some(
@@ -673,6 +737,7 @@ fn run_cli() -> Result<()> {
                 ));
             }
             let cors_origin = resolve_cors_origins(cors_origin);
+            let scoped_tokens = resolve_scoped_tokens(scoped_token)?;
             if transport.eq_ignore_ascii_case("http")
                 || transport.eq_ignore_ascii_case("streamable-http")
                 || transport.eq_ignore_ascii_case("streamable_http")
@@ -702,10 +767,23 @@ fn run_cli() -> Result<()> {
                         allow_local_file_import,
                         allowed_origins: cors_origin.clone(),
                         unsafe_allow_unauthenticated_bind: unsafe_expose,
+                        scoped_tokens,
+                        audit_key,
+                        secret_key,
                     },
                 )?;
             } else {
                 let engine = CampaignEngine::open_initialized(&campaign)?;
+                if let Some(ref ak) = audit_key {
+                    if !ak.trim().is_empty() {
+                        engine.db().set_audit_key(Some(ak.as_bytes().to_vec()));
+                    }
+                }
+                if let Some(ref sk) = secret_key {
+                    if !sk.trim().is_empty() {
+                        engine.db().set_secret_key(Some(sk.as_bytes().to_vec()));
+                    }
+                }
                 run_mcp_stdio(&engine)?;
             }
         }
@@ -1016,6 +1094,39 @@ fn run_cli() -> Result<()> {
                 report.place_files,
                 report.lore_files,
                 report.total_events
+            );
+        }
+
+        Commands::RebuildProjections { campaign } => {
+            let engine = CampaignEngine::open_initialized(&campaign)?;
+            let db = engine.db();
+            db.wipe_projections()?;
+            let t0 = std::time::Instant::now();
+            let chars = chronicle::projection::load_all_character_projections(db, None)?;
+            let places = chronicle::projection::load_all_place_projections(db, None)?;
+            let seq = db.max_event_seq()?;
+            println!(
+                "Rebuilt materialized projections from {} events in {:?}: {} character rows, {} place rows (watermark #{seq}).",
+                seq,
+                t0.elapsed(),
+                chars.len(),
+                places.len()
+            );
+        }
+
+        Commands::EncryptSecrets {
+            campaign,
+            secret_key,
+        } => {
+            let engine = CampaignEngine::open_initialized(&campaign)?;
+            if let Some(ref sk) = secret_key {
+                if !sk.trim().is_empty() {
+                    engine.db().set_secret_key(Some(sk.as_bytes().to_vec()));
+                }
+            }
+            let (lore_n, text_n, prof_n) = engine.db().encrypt_all_gm_secrets()?;
+            println!(
+                "Encrypted GM secrets at rest: {lore_n} gm_secret lore entries, {text_n} story_text gm_notes, {prof_n} character secret profiles."
             );
         }
 

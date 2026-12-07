@@ -6,7 +6,9 @@ use crate::models::{
     slugify, CatalogItem, CharacterProjection, EntityHistoryEntry, EventPayload, GraphRelation,
     LoreEntry, PlaceProjection, ProgressClock, StoryAttachment, StoryText, WorldEvent,
 };
-use crate::projection::{load_all_character_projections, load_all_place_projections};
+use crate::projection::{
+    load_all_character_projections, load_all_character_states, load_all_place_projections,
+};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
@@ -1298,33 +1300,36 @@ pub fn search_character_inventory(
     db: &CampaignDb,
     filter: &InventorySearchFilter,
 ) -> Result<InventorySearchResult> {
-    let chars: Vec<CharacterProjection> = if let Some(ref cid) = filter.character_id {
-        let trimmed = cid.trim();
-        if trimmed.is_empty() {
-            load_all_character_projections(db, None)?
-                .into_values()
-                .collect()
+    // M5: the inventory scan only reads current equipment — use the O(tail)
+    // materialized state loader instead of hydrating every event log.
+    let chars: Vec<crate::projection::CharacterStateView> =
+        if let Some(ref cid) = filter.character_id {
+            let trimmed = cid.trim();
+            if trimmed.is_empty() {
+                load_all_character_states(db)?.into_values().collect()
+            } else {
+                let target_slug = slugify(trimmed);
+                let resolved = db
+                    .list_character_baselines()?
+                    .into_iter()
+                    .find(|c| {
+                        c.id == target_slug
+                            || c.id.eq_ignore_ascii_case(trimmed)
+                            || c.name.eq_ignore_ascii_case(trimmed)
+                    })
+                    .map(|c| c.id)
+                    .unwrap_or(target_slug);
+                match crate::projection::load_character_projection(db, &resolved, None) {
+                    Ok(p) => vec![crate::projection::CharacterStateView {
+                        baseline: p.baseline,
+                        current: p.current,
+                    }],
+                    Err(_) => vec![],
+                }
+            }
         } else {
-            let target_slug = slugify(trimmed);
-            let resolved = db
-                .list_character_baselines()?
-                .into_iter()
-                .find(|c| {
-                    c.id == target_slug
-                        || c.id.eq_ignore_ascii_case(trimmed)
-                        || c.name.eq_ignore_ascii_case(trimmed)
-                })
-                .map(|c| c.id)
-                .unwrap_or(target_slug);
-            vec![crate::projection::load_character_projection(
-                db, &resolved, None,
-            )?]
-        }
-    } else {
-        load_all_character_projections(db, None)?
-            .into_values()
-            .collect()
-    };
+            load_all_character_states(db)?.into_values().collect()
+        };
 
     let mut total_inventory_count = 0usize;
     let mut tag_facets: std::collections::BTreeMap<String, usize> =

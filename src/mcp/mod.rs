@@ -66,6 +66,298 @@ pub fn is_supported_protocol_version(v: &str) -> bool {
     !t.is_empty() && SUPPORTED_PROTOCOL_VERSIONS.contains(&t)
 }
 
+/// Per-client/per-model permission scope (P3).
+/// Ordered from least privileged (`ReadPublic`) to full control (`Admin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolScope {
+    /// Player-safe read-only: read/query tools only, forces `include_gm_secrets: false` & `perspective: "player"`.
+    ReadPublic,
+    /// GM read-only: read/query/context tools (with GM view), zero state mutations.
+    Read,
+    /// Active play / session GM: read + gameplay mutations (`commit_turn`, `advance_time`, `adjust_bond`, etc.),
+    /// blocks destructive administrative operations (`delete_entity`, `rollback_to_event`, `restore_backup`, etc.).
+    Write,
+    /// Full unrestricted control (default for `--token`, `--oauth`, and local stdio).
+    Admin,
+}
+
+impl ToolScope {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read-public" | "read_public" | "player" | "public" => Ok(Self::ReadPublic),
+            "read" | "readonly" | "read-only" | "observer" => Ok(Self::Read),
+            "write" | "play" | "gm" | "session" => Ok(Self::Write),
+            "admin" | "full" | "all" => Ok(Self::Admin),
+            other => Err(anyhow!(
+                "Invalid tool scope '{other}'. Expected one of: read-public, read, write, admin"
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ReadPublic => "read-public",
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+impl std::fmt::Display for ToolScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Named per-model / per-client scoped bearer token (`label:scope:secret`).
+#[derive(Debug, Clone)]
+pub struct ScopedToken {
+    pub label: String,
+    pub scope: ToolScope,
+    pub secret: String,
+}
+
+impl ScopedToken {
+    /// Parses `<label>:<scope>:<secret>` (secret may itself contain `:`).
+    pub fn parse(raw: &str) -> Result<Self> {
+        let mut parts = raw.trim().splitn(3, ':');
+        let label = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("Invalid scoped token '{raw}': expected <label>:<scope>:<secret>"))?;
+        let scope_str = parts
+            .next()
+            .ok_or_else(|| anyhow!("Invalid scoped token '{raw}': missing <scope>"))?;
+        let secret = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("Invalid scoped token '{raw}': missing <secret>"))?;
+        let scope = ToolScope::parse(scope_str)?;
+        Ok(Self {
+            label: label.to_string(),
+            scope,
+            secret: secret.to_string(),
+        })
+    }
+}
+
+/// Classifies the minimum `ToolScope` required to execute `tool_name` with `args`.
+pub fn tool_required_scope(tool_name: &str, args: &Value) -> ToolScope {
+    let op = args
+        .get("op")
+        .or_else(|| args.get("action"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let sub = args
+        .get("sub_action")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if matches!(op.as_str(), "help" | "describe_op" | "schema") {
+        return ToolScope::ReadPublic;
+    }
+
+    match tool_name {
+        "campaign_status"
+        | "get_scene_context"
+        | "get_character"
+        | "get_place"
+        | "get_lore"
+        | "get_text"
+        | "get_item"
+        | "get_attachment"
+        | "read_campaign_file"
+        | "search_characters"
+        | "search_places"
+        | "search_lore"
+        | "search_texts"
+        | "search_items"
+        | "search_attachments"
+        | "search_relations"
+        | "search_history"
+        | "search_histories"
+        | "search_knowledge"
+        | "search_all"
+        | "search"
+        | "fetch"
+        | "query"
+        | "roll_dice" => ToolScope::ReadPublic,
+
+        "diagnose_campaign" => ToolScope::Read,
+
+        "delete_entity"
+        | "rollback_to_event"
+        | "restore_backup"
+        | "cleanup_campaign"
+        | "reclassify_entity"
+        | "rename_or_merge_entity"
+        | "update_campaign_meta"
+        | "update_character_baseline"
+        | "update_place_baseline"
+        | "backup_campaign"
+        | "compile_docs" => ToolScope::Admin,
+
+        "scene" => match op.as_str() {
+            "" | "status" | "context" | "get_scene_context" | "campaign_status" => {
+                ToolScope::ReadPublic
+            }
+            _ => ToolScope::Write,
+        },
+        "admin" => match op.as_str() {
+            "diagnose" | "diagnose_campaign" | "list_backups" => ToolScope::Read,
+            _ => ToolScope::Admin,
+        },
+        "character" => match op.as_str() {
+            "" | "get" | "get_character" => ToolScope::ReadPublic,
+            "pc_sheet" if matches!(sub.as_str(), "" | "get" | "get_sheet" | "summary") => {
+                ToolScope::ReadPublic
+            }
+            "routine" if matches!(sub.as_str(), "" | "list") => ToolScope::Read,
+            _ => ToolScope::Write,
+        },
+        "world" => match op.as_str() {
+            "get_place" | "get_grid" => ToolScope::ReadPublic,
+            "travel"
+                if matches!(
+                    sub.as_str(),
+                    "list_routes" | "list_grids" | "get_grid" | "calculate"
+                ) =>
+            {
+                ToolScope::ReadPublic
+            }
+            "clock" if matches!(sub.as_str(), "list") => ToolScope::ReadPublic,
+            "weather" if matches!(sub.as_str(), "" | "get") => ToolScope::ReadPublic,
+            _ => ToolScope::Write,
+        },
+        "society" => match op.as_str() {
+            "faction" if matches!(sub.as_str(), "" | "list" | "get") => ToolScope::ReadPublic,
+            "law" if matches!(sub.as_str(), "" | "get_reputation" | "check_jurisdiction") => {
+                ToolScope::ReadPublic
+            }
+            "autonomy" if matches!(sub.as_str(), "prepare" | "list_movements") => ToolScope::Read,
+            _ => ToolScope::Write,
+        },
+        "progression" => match op.as_str() {
+            "" | "get" | "list" | "list_ladders" | "status" => ToolScope::ReadPublic,
+            _ => ToolScope::Write,
+        },
+        "economy" => match op.as_str() {
+            "encumbrance" | "market_prices" | "get_currency" => ToolScope::ReadPublic,
+            _ => ToolScope::Write,
+        },
+        "resolve" => match op.as_str() {
+            "roll" | "roll_dice" => ToolScope::ReadPublic,
+            "check" if args.get("dry_run").and_then(|v| v.as_bool()) == Some(true) => {
+                ToolScope::ReadPublic
+            }
+            _ => ToolScope::Write,
+        },
+        "manage_signals" => match op.as_str() {
+            "" | "list" | "list_directives" => ToolScope::Read,
+            _ => ToolScope::Write,
+        },
+        "manage_routines" => match op.as_str() {
+            "" | "list" => ToolScope::Read,
+            _ => ToolScope::Write,
+        },
+        "manage_clock" if op == "list" => ToolScope::ReadPublic,
+        "manage_faction" if matches!(op.as_str(), "" | "list" | "get") => ToolScope::ReadPublic,
+        "manage_travel_and_exploration"
+            if matches!(
+                op.as_str(),
+                "list_routes" | "list_grids" | "get_grid" | "calculate"
+            ) =>
+        {
+            ToolScope::ReadPublic
+        }
+        "simulate_autonomy" if matches!(op.as_str(), "prepare" | "list_movements") => {
+            ToolScope::Read
+        }
+        "resolve_check" if args.get("dry_run").and_then(|v| v.as_bool()) == Some(true) => {
+            ToolScope::ReadPublic
+        }
+
+        "commit_turn" => {
+            let mut max_s = ToolScope::Write;
+            if let Some(actions) = args.get("actions").and_then(|v| v.as_array()) {
+                for step in actions {
+                    if let Some(t) = step
+                        .get("tool")
+                        .or_else(|| step.get("op"))
+                        .and_then(|v| v.as_str())
+                    {
+                        let s_args = step.get("args").unwrap_or(step);
+                        let req = tool_required_scope(t, s_args);
+                        if req > max_s {
+                            max_s = req;
+                        }
+                    }
+                }
+            }
+            max_s
+        }
+
+        _ => ToolScope::Write,
+    }
+}
+
+/// Enforces `caller_scope` on a tool invocation and forces player-safe POV for `ReadPublic` callers.
+pub fn enforce_tool_scope(
+    caller_scope: ToolScope,
+    caller_label: &str,
+    tool_name: &str,
+    args: &mut Value,
+) -> Result<()> {
+    let required = tool_required_scope(tool_name, args);
+    if caller_scope < required {
+        return Err(anyhow!(
+            "Forbidden: client '{caller_label}' (scope '{caller_scope}') is not permitted to invoke '{tool_name}' (requires scope '{required}')."
+        ));
+    }
+    if caller_scope == ToolScope::ReadPublic {
+        if let Some(obj) = args.as_object_mut() {
+            if tool_name == "read_campaign_file" {
+                obj.insert("gm_override".to_string(), json!(false));
+            } else if matches!(tool_name, "get_scene_context" | "scene") {
+                obj.insert("include_gm_secrets".to_string(), json!(false));
+                obj.insert("perspective".to_string(), json!("player"));
+            } else {
+                if obj.contains_key("gm_override") {
+                    obj.insert("gm_override".to_string(), json!(false));
+                }
+                if obj.contains_key("perspective") {
+                    obj.insert("perspective".to_string(), json!("player"));
+                }
+                if obj.contains_key("include_gm_secrets")
+                    || matches!(
+                        tool_name,
+                        "get_lore"
+                            | "search_lore"
+                            | "get_text"
+                            | "search_texts"
+                            | "get_item"
+                            | "search_items"
+                            | "get_attachment"
+                            | "search_attachments"
+                            | "search_history"
+                            | "search_all"
+                            | "query"
+                    )
+                {
+                    obj.insert("include_gm_secrets".to_string(), json!(false));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Controls which tool schema surface `tools/list` and `export_tool_schemas` advertise to MCP clients.
 /// Note: `execute_tool` ALWAYS accepts both unified domain tools AND all legacy granular tool names!
 
@@ -236,7 +528,16 @@ pub fn run_mcp_stdio(engine: &CampaignEngine) -> Result<()> {
             continue;
         };
 
-        let resp = handle_request(engine, id, &req.method, req.params, None, true);
+        let resp = handle_request(
+            engine,
+            id,
+            &req.method,
+            req.params,
+            None,
+            true,
+            ToolScope::Admin,
+            "stdio",
+        );
         write_response(&mut stdout, &resp)?;
     }
 
@@ -256,6 +557,25 @@ pub fn handle_mcp_jsonrpc_message_with_policy(
     raw: Value,
     base_url: Option<&str>,
     allow_local_file_import: bool,
+) -> Option<Value> {
+    handle_mcp_jsonrpc_message_with_scope(
+        engine,
+        raw,
+        base_url,
+        allow_local_file_import,
+        ToolScope::Admin,
+        "local",
+    )
+}
+
+/// Handles a single MCP JSON-RPC request while enforcing the caller's `ToolScope`.
+pub fn handle_mcp_jsonrpc_message_with_scope(
+    engine: &CampaignEngine,
+    raw: Value,
+    base_url: Option<&str>,
+    allow_local_file_import: bool,
+    caller_scope: ToolScope,
+    caller_label: &str,
 ) -> Option<Value> {
     let req: JsonRpcRequest = match serde_json::from_value(raw) {
         Ok(r) => r,
@@ -278,6 +598,8 @@ pub fn handle_mcp_jsonrpc_message_with_policy(
         req.params,
         base_url,
         allow_local_file_import,
+        caller_scope,
+        caller_label,
     );
     serde_json::to_value(resp).ok()
 }
@@ -289,6 +611,7 @@ fn write_response(stdout: &mut io::Stdout, resp: &JsonRpcResponse) -> Result<()>
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_request(
     engine: &CampaignEngine,
     id: Value,
@@ -296,6 +619,8 @@ fn handle_request(
     params: Value,
     base_url: Option<&str>,
     allow_local_file_import: bool,
+    caller_scope: ToolScope,
+    caller_label: &str,
 ) -> JsonRpcResponse {
     let outcome: Result<Value> = match method {
         "initialize" => {
@@ -326,7 +651,14 @@ fn handle_request(
         }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
-        "tools/call" => handle_tool_call(engine, params, base_url, allow_local_file_import),
+        "tools/call" => handle_tool_call(
+            engine,
+            params,
+            base_url,
+            allow_local_file_import,
+            caller_scope,
+            caller_label,
+        ),
         "resources/list" => handle_resources_list(engine),
         "resources/read" => handle_resources_read(engine, params),
         "prompts/list" => Ok(json!({ "prompts": prompt_definitions() })),
@@ -368,20 +700,25 @@ fn handle_tool_call(
     params: Value,
     base_url: Option<&str>,
     allow_local_file_import: bool,
+    caller_scope: ToolScope,
+    caller_label: &str,
 ) -> Result<Value> {
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("Missing tool name"))?;
-    let args = params
+    let mut args = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    let exec_result = match name {
-        "search" => execute_chatgpt_search(engine, args, base_url),
-        "fetch" => execute_chatgpt_fetch(engine, args, base_url),
-        _ => execute_tool_with_policy(engine, name, args, allow_local_file_import),
+    let exec_result = match enforce_tool_scope(caller_scope, caller_label, name, &mut args) {
+        Err(e) => Err(e),
+        Ok(()) => match name {
+            "search" => execute_chatgpt_search(engine, args, base_url),
+            "fetch" => execute_chatgpt_fetch(engine, args, base_url),
+            _ => execute_tool_with_policy(engine, name, args, allow_local_file_import),
+        },
     };
 
     match exec_result {
@@ -430,41 +767,68 @@ fn sanitize_http_response_value(val: &mut Value, campaign_root: &std::path::Path
     if root_no_slash.is_empty() {
         return;
     }
-    fn walk(v: &mut Value, root_fwd: &str, root_back: &str) {
-        match v {
-            Value::String(s) => {
-                let mut replaced = false;
-                if s.contains(root_back) {
-                    *s = s.replace(root_back, "").replace('\\', "/");
-                    replaced = true;
-                } else if s.contains(root_fwd) {
-                    *s = s.replace(root_fwd, "");
-                    replaced = true;
-                }
-                if replaced {
-                    let trimmed = s.trim_start_matches('/');
-                    if trimmed.is_empty() {
-                        *s = ".".to_string();
-                    } else {
-                        *s = trimmed.to_string();
-                    }
-                }
+    let root_back = root_no_slash.replace('/', "\\");
+    walk_path_like_strings(val, root_no_slash, &root_back);
+}
+
+/// Rewrites only values that ARE host paths under the campaign root (optionally behind a
+/// `file://` scheme) down to clean campaign-relative paths. Prose that merely CONTAINS
+/// the campaign root as a substring is left byte-for-byte untouched (L9): the previous
+/// substring-replace mangled GM-authored narrative that happened to mention the campaign
+/// directory. A value counts as a path only when, after an optional `file://` prefix, it
+/// STARTS with the campaign root and the remainder begins at a path boundary
+/// (end-of-string, `/`, or `\`) — so `D:\games\my-campaign\docs\lore\x.md` becomes
+/// `docs/lore/x.md` while "we camped outside D:\games\my-campaign last night" survives.
+fn walk_path_like_strings(v: &mut Value, root_fwd: &str, root_back: &str) {
+    match v {
+        Value::String(s) => {
+            if let Some(rel) = strip_campaign_root_prefix(s, root_fwd, root_back) {
+                *s = rel;
             }
-            Value::Array(arr) => {
-                for item in arr {
-                    walk(item, root_fwd, root_back);
-                }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                walk_path_like_strings(item, root_fwd, root_back);
             }
-            Value::Object(map) => {
-                for (_, item) in map.iter_mut() {
-                    walk(item, root_fwd, root_back);
-                }
+        }
+        Value::Object(map) => {
+            for (_, item) in map.iter_mut() {
+                walk_path_like_strings(item, root_fwd, root_back);
             }
-            _ => {}
+        }
+        _ => {}
+    }
+}
+
+fn strip_campaign_root_prefix(s: &str, root_fwd: &str, root_back: &str) -> Option<String> {
+    let mut t = s.trim();
+    // `file:///abs/path` and `file://D:\abs\path`: dropping the scheme leaves the
+    // absolute path (the third slash in file:/// IS the path's leading slash).
+    if let Some(rest) = t.strip_prefix("file://") {
+        t = rest;
+    }
+    for root in [root_fwd, root_back] {
+        if let Some(rest) = t.strip_prefix(root) {
+            let at_boundary = rest.is_empty()
+                || rest.starts_with('/')
+                || rest.starts_with('\\')
+                // URL-style suffixes glued onto the path (query / fragment / matrix).
+                || rest.starts_with('?')
+                || rest.starts_with('#')
+                || rest.starts_with(';');
+            if !at_boundary {
+                continue;
+            }
+            let cleaned = rest.replace('\\', "/");
+            let trimmed = cleaned.trim_start_matches('/');
+            return Some(if trimmed.is_empty() {
+                ".".to_string()
+            } else {
+                trimmed.to_string()
+            });
         }
     }
-    let root_back = root_no_slash.replace('/', "\\");
-    walk(val, root_no_slash, &root_back);
+    None
 }
 
 fn summarize_turn_action_result(tool: &str, res: &Value, seq_opt: Option<i64>) -> String {
@@ -519,3 +883,97 @@ pub(crate) use definitions::tool_definitions;
 pub(crate) use dispatch::*;
 pub(crate) use facades::*;
 pub(crate) use resources::*;
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sanitize(val: Value, root: &str) -> Value {
+        let mut v = val;
+        sanitize_http_response_value(&mut v, std::path::Path::new(root));
+        v
+    }
+
+    #[test]
+    fn path_like_values_are_rewritten_to_campaign_relative() {
+        let root = "/home/gm/games/my-campaign";
+        assert_eq!(
+            sanitize(json!("/home/gm/games/my-campaign/docs/lore/x.md"), root),
+            json!("docs/lore/x.md")
+        );
+        // Backslash-rooted Windows variant.
+        assert_eq!(
+            sanitize(
+                json!("D:\\games\\my-campaign\\docs\\lore\\x.md"),
+                "D:\\games\\my-campaign"
+            ),
+            json!("docs/lore/x.md")
+        );
+        // file:// scheme (single, double and triple slash forms).
+        assert_eq!(
+            sanitize(json!("file:///home/gm/games/my-campaign/docs/a.md"), root),
+            json!("docs/a.md")
+        );
+        assert_eq!(
+            sanitize(
+                json!("file://D:\\games\\my-campaign\\docs\\a.md"),
+                "D:\\games\\my-campaign"
+            ),
+            json!("docs/a.md")
+        );
+        // The root itself collapses to ".".
+        assert_eq!(
+            sanitize(json!("/home/gm/games/my-campaign"), root),
+            json!(".")
+        );
+        assert_eq!(
+            sanitize(json!("/home/gm/games/my-campaign/"), root),
+            json!(".")
+        );
+        // URL suffixes glued onto a path still count as path-like.
+        assert_eq!(
+            sanitize(json!("/home/gm/games/my-campaign/docs/a.md?v=2"), root),
+            json!("docs/a.md?v=2")
+        );
+    }
+
+    #[test]
+    fn prose_mentioning_the_root_is_left_untouched() {
+        let root = "/home/gm/games/my-campaign";
+        // L9 regression: substring matches inside prose must NOT be stripped.
+        let prose = "The archive sits at /home/gm/games/my-campaign but the key was lost.";
+        assert_eq!(sanitize(json!(prose), root), json!(prose));
+        let prose2 = "we camped outside D:\\games\\my-campaign last night, hungry";
+        assert_eq!(
+            sanitize(json!(prose2), "D:\\games\\my-campaign"),
+            json!(prose2)
+        );
+        // A sibling directory that merely shares the prefix is prose, not our root.
+        let sibling = "/home/gm/games/my-campaign-2/docs/x.md";
+        assert_eq!(sanitize(json!(sibling), root), json!(sibling));
+    }
+
+    #[test]
+    fn sanitizer_walks_nested_structures() {
+        let root = "/home/gm/games/my-campaign";
+        let mut v = json!({
+            "doc_path": "/home/gm/games/my-campaign/docs/characters/kai.md",
+            "notes": "see /home/gm/games/my-campaign/docs for more",
+            "related": [
+                "/home/gm/games/my-campaign/docs/places/tavern.md",
+                "plain lore text"
+            ],
+            "count": 7
+        });
+        sanitize_http_response_value(&mut v, std::path::Path::new(root));
+        assert_eq!(v["doc_path"], json!("docs/characters/kai.md"));
+        assert_eq!(
+            v["notes"],
+            json!("see /home/gm/games/my-campaign/docs for more")
+        );
+        assert_eq!(v["related"][0], json!("docs/places/tavern.md"));
+        assert_eq!(v["related"][1], json!("plain lore text"));
+        assert_eq!(v["count"], json!(7));
+    }
+}

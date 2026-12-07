@@ -925,6 +925,65 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
         }
     }
 
+    // 8b. Attachment filesystem hygiene (M2): trashed backing files waiting for a
+    // rollback, and unreferenced files squatting in the attachment directories.
+    {
+        let referenced: std::collections::BTreeSet<String> = attachments
+            .iter()
+            .map(|a| a.stored_filename.clone())
+            .collect();
+        for bucket in ["public", "gm_secret"] {
+            let trash_dir = engine.attachment_trash_dir(bucket);
+            if let Ok(entries) = std::fs::read_dir(&trash_dir) {
+                let names: Vec<String> = entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect();
+                if !names.is_empty() {
+                    findings.push(DiagnosticFinding {
+                        code: "ATTACHMENT_TRASH_PRESENT".to_string(),
+                        severity: "info".to_string(),
+                        register: "attachment".to_string(),
+                        entity_id: format!(".attachment-trash/{bucket}"),
+                        message: format!(
+                            "{} trashed attachment file(s) in {} (recoverable by rollbacks; \
+                             safe to delete manually once the campaign state is settled): {}",
+                            names.len(),
+                            trash_dir.display(),
+                            names.join(", ")
+                        ),
+                        suggested_tool: None,
+                        suggested_args: None,
+                    });
+                }
+            }
+            let files_dir = engine.attachment_files_dir(bucket);
+            if let Ok(entries) = std::fs::read_dir(&files_dir) {
+                let orphans: Vec<String> = entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .filter(|n| !referenced.contains(n))
+                    .collect();
+                if !orphans.is_empty() {
+                    findings.push(DiagnosticFinding {
+                        code: "ORPHAN_ATTACHMENT_FILE".to_string(),
+                        severity: "info".to_string(),
+                        register: "attachment".to_string(),
+                        entity_id: format!("docs/attachments/files ({bucket})"),
+                        message: format!(
+                            "{} unreferenced file(s) in {} (no attachment row points at them): {}",
+                            orphans.len(),
+                            files_dir.display(),
+                            orphans.join(", ")
+                        ),
+                        suggested_tool: None,
+                        suggested_args: None,
+                    });
+                }
+            }
+        }
+    }
+
     // 9. Knowledge Graph Relation checks
     for r in &relations {
         if !all_known_ids.contains(&r.source_id) {
@@ -2107,8 +2166,10 @@ pub fn rename_or_merge_entity(
                 target.related_ids = dedupe_slugs(target.related_ids);
                 db.upsert_attachment(&target)?;
                 db.delete_attachment(&old_id)?;
-                // L5: the merged-away row's backing file becomes an orphan on disk;
-                // remove it only when no surviving attachment still references it.
+                // M2: the merged-away row's backing file is parked in the campaign-root
+                // attachment trash (NOT deleted outright) so `rollback_to_seq` can
+                // restore the resurrected row's bytes; remove it only when no surviving
+                // attachment still references it.
                 let old_abs = engine.attachment_file_path(&old);
                 if old_abs.exists() {
                     let still_referenced = db
@@ -2116,7 +2177,7 @@ pub fn rename_or_merge_entity(
                         .iter()
                         .any(|a| a.stored_filename == old.stored_filename);
                     if !still_referenced {
-                        let _ = std::fs::remove_file(&old_abs);
+                        let _ = engine.trash_attachment_file(&old);
                     }
                 }
                 merged = true;
@@ -2560,10 +2621,8 @@ pub fn delete_entity(
             let id = slugify(&req.entity_id);
             if req.remove_backing_file {
                 if let Some(att) = db.get_attachment(&id)? {
-                    let abs = engine.attachment_file_path(&att);
-                    if abs.exists() {
-                        let _ = std::fs::remove_file(&abs);
-                    }
+                    // M2: trash instead of unlink so a rollback can restore the bytes.
+                    let _ = engine.trash_attachment_file(&att);
                 }
             }
             (id.clone(), db.delete_attachment(&id)?)

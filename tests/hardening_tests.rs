@@ -1029,3 +1029,253 @@ fn test_rollback_restores_edited_deleted_and_renamed_rows() {
     let hero2 = execute_tool(&engine, "get_character", json!({ "character_id": "hero" })).unwrap();
     assert!(hero2.to_string().contains("ORIGINAL-NOTES"));
 }
+
+// ===========================================================================
+// M2: rollback across an attachment RENAME renames the backing file back on
+// disk (the DB row was already restored from its before-image snapshot, but
+// the bytes physically moved at rename time — flagged by diagnose as
+// ATTACHMENT_FILE_MISSING before this fix).
+// ===========================================================================
+#[test]
+fn test_rollback_across_attachment_rename_restores_backing_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = init_engine(tmp.path());
+
+    let _ = execute_tool(
+        &engine,
+        "import_attachment",
+        json!({
+            "id": "old-map",
+            "title": "Old Map",
+            "text_content": "treasure at X",
+            "filename": "map.txt"
+        }),
+    )
+    .unwrap();
+    let seq_before = engine.db().max_event_seq().unwrap();
+    let old_file = engine
+        .docs_dir()
+        .join("attachments")
+        .join("files")
+        .join("old-map.txt");
+    assert!(old_file.exists(), "attachment file must exist after import");
+
+    // Non-merge rename: row + stored path + on-disk file all move (L5).
+    execute_tool(
+        &engine,
+        "rename_or_merge_entity",
+        json!({
+            "register": "attachment",
+            "old_id": "old-map",
+            "new_id": "new-map",
+            "reason": "renumbering"
+        }),
+    )
+    .unwrap();
+    let new_file = engine
+        .docs_dir()
+        .join("attachments")
+        .join("files")
+        .join("new-map.txt");
+    assert!(new_file.exists(), "file must be renamed on disk (L5)");
+    assert!(!old_file.exists());
+
+    engine.rollback_to_seq(seq_before).unwrap();
+
+    // Row is restored from the snapshot AND the backing file is renamed back.
+    let att = engine.db().get_attachment("old-map").unwrap().unwrap();
+    assert_eq!(att.stored_filename, "old-map.txt");
+    assert!(old_file.exists(), "backing file must be renamed back (M2)");
+    assert!(
+        !new_file.exists(),
+        "renamed-away file must be gone after rollback"
+    );
+    let report = chronicle::maintenance::diagnose_campaign(&engine).unwrap();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.code == "ATTACHMENT_FILE_MISSING"),
+        "diagnose must not flag the rolled-back attachment: {:?}",
+        report.findings
+    );
+}
+
+// ===========================================================================
+// M2: rollback across an attachment DELETE with remove_backing_file=true
+// restores the trashed bytes (delete now trashes instead of unlinking).
+// ===========================================================================
+#[test]
+fn test_rollback_across_attachment_delete_restores_trashed_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = init_engine(tmp.path());
+
+    let _ = execute_tool(
+        &engine,
+        "import_attachment",
+        json!({
+            "id": "scroll",
+            "title": "Ancient Scroll",
+            "text_content": "forbidden words",
+            "filename": "scroll.txt"
+        }),
+    )
+    .unwrap();
+    let seq_before = engine.db().max_event_seq().unwrap();
+    let file = engine
+        .docs_dir()
+        .join("attachments")
+        .join("files")
+        .join("scroll.txt");
+    assert!(file.exists());
+
+    execute_tool(
+        &engine,
+        "delete_entity",
+        json!({
+            "register": "attachment",
+            "entity_id": "scroll",
+            "remove_backing_file": true,
+            "reason": "cleanup"
+        }),
+    )
+    .unwrap();
+    assert!(!file.exists(), "backing file must be gone after delete");
+    // Bytes are parked in the campaign-root trash, not unlinked.
+    let trash = engine.attachment_trash_dir("public");
+    assert!(
+        std::fs::read_dir(&trash)
+            .map(|d| d.count() > 0)
+            .unwrap_or(false),
+        "delete must trash (not unlink) the backing file"
+    );
+
+    engine.rollback_to_seq(seq_before).unwrap();
+    assert!(file.exists(), "trashed backing file must be restored (M2)");
+    assert!(engine.db().get_attachment("scroll").unwrap().is_some());
+}
+
+// ===========================================================================
+// M2: rollback across an attachment MERGE restores the merged-away row and
+// its backing file from the trash.
+// ===========================================================================
+#[test]
+fn test_rollback_across_attachment_merge_restores_merged_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = init_engine(tmp.path());
+
+    for (id, body) in [("map-a", "alpha map"), ("map-b", "beta map")] {
+        let _ = execute_tool(
+            &engine,
+            "import_attachment",
+            json!({
+                "id": id,
+                "title": format!("Map {id}"),
+                "text_content": body,
+                "filename": format!("{id}.txt")
+            }),
+        )
+        .unwrap();
+    }
+    let seq_before = engine.db().max_event_seq().unwrap();
+    let file_a = engine
+        .docs_dir()
+        .join("attachments")
+        .join("files")
+        .join("map-a.txt");
+
+    execute_tool(
+        &engine,
+        "rename_or_merge_entity",
+        json!({
+            "register": "attachment",
+            "old_id": "map-a",
+            "new_id": "map-b",
+            "allow_merge": true,
+            "reason": "duplicate maps"
+        }),
+    )
+    .unwrap();
+    assert!(engine.db().get_attachment("map-a").unwrap().is_none());
+    assert!(
+        !file_a.exists(),
+        "merged-away file must leave the files dir"
+    );
+
+    engine.rollback_to_seq(seq_before).unwrap();
+    assert!(
+        engine.db().get_attachment("map-a").unwrap().is_some(),
+        "merged-away attachment row must be resurrected"
+    );
+    assert!(
+        file_a.exists(),
+        "merged-away backing file must be restored (M2)"
+    );
+}
+
+// ===========================================================================
+// Section 8: the cargo-fuzz target invariants, replayed as a smoke test so
+// `cargo test` (which cannot build the nightly-only fuzz crate) still guards
+// the hidden `fuzzing` surface and its contracts.
+// ===========================================================================
+#[test]
+fn test_fuzz_surface_invariants_on_seed_corpus() {
+    use std::io::Cursor;
+
+    // http_request: parse must be total; header values stay CRLF-free.
+    for seed in [
+        &b"GET /mcp HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\n\r\n"[..],
+        b"POST /api/tool/search?q=a%2Bb%26c HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        b"POST /mcp HTTP/1.1\r\nExpect: 100-continue\r\nAuthorization: BEARER tok\r\n\r\n",
+        b"\xff\xfe garbage \x00\r\n\r\n",
+    ] {
+        let mut cursor = Cursor::new(seed.to_vec());
+        if let Ok(Some(head)) = chronicle::fuzzing::parse_http_request_head(&mut cursor) {
+            assert!(!head.method.is_empty());
+            for v in head.headers.values() {
+                assert!(!v.contains('\r') && !v.contains('\n'));
+            }
+            let _ = chronicle::fuzzing::read_chunked_body(&mut cursor);
+        }
+    }
+
+    // chunked_body: hostile framing never panics.
+    for seed in [
+        &b"4\r\nabcd\r\n0\r\n\r\n"[..],
+        b"FFFFFFFF\r\n",
+        b"2;x=1\r\nab\r\nzz\r\n",
+    ] {
+        let mut cursor = Cursor::new(seed.to_vec());
+        let _ = chronicle::fuzzing::read_chunked_body(&mut cursor);
+    }
+
+    // base64: data-URI prefixes and padded input decode; junk errors (no panic).
+    assert_eq!(
+        chronicle::fuzzing::decode_base64("aGVsbG8gd29ybGQ=").unwrap(),
+        b"hello world".to_vec()
+    );
+    assert_eq!(
+        chronicle::fuzzing::decode_base64("data:image/png;base64,iVBORw0KGgo=").unwrap(),
+        vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+    );
+    assert!(chronicle::fuzzing::decode_base64("!!!!").is_err());
+
+    // dice_parser: expressions resolve or error, never panic.
+    assert!(chronicle::fuzzing::roll_dice("2d20kh1+5", Some(42)).is_ok());
+    assert!(chronicle::fuzzing::roll_dice("4d6kl3-2*(", Some(42)).is_err());
+
+    // fts_sanitizer: sanitized queries are only lowercase quoted phrases.
+    for q in ["a AND \"b\"* OR c) : d^", "龍 hidden sword", "((NEAR))"] {
+        let sanitized = chronicle::fuzzing::sanitize_fts_query(q);
+        for part in sanitized.split(" OR ") {
+            if part.is_empty() {
+                continue;
+            }
+            let inner = part
+                .strip_prefix('"')
+                .and_then(|p| p.strip_suffix("\"*"))
+                .unwrap_or(part);
+            assert!(!inner.contains('"') && !inner.contains('*') && !inner.contains(')'));
+        }
+    }
+}

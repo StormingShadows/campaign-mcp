@@ -1,5 +1,90 @@
 # Changelog
 
+## 0.3.0 — True Materialized Projections, Rollback-Safe Attachment Files, Fuzzing
+
+Third review pass: the M5 "full" upgrade (persistent materialized projections advanced
+incrementally instead of full-ledger replays), the last M2 rollback edge (attachment
+backing files follow the DB through renames, merges and deletes), the L9 response
+sanitizer fix, dedicated cargo-fuzz targets (Section 8), and a documented P3 product
+roadmap. All 74 tests pass with zero clippy warnings.
+
+### Performance — Persistent Materialized Projections (M5 full)
+
+- **Incremental materialization instead of full replay.** Character and place current
+  state is persisted per entity in new `projections` + `projection_watermark` tables
+  (baseline image, folded `CharacterCurrent`/`PlaceCurrent`, and the seq list of the
+  events that fed it). After a mutation, the next read loads only the tail (events past
+  the watermark), re-folds just the touched entities, and persists the touched rows —
+  no more replaying the entire ledger per read. Full-log reads hydrate event bodies from
+  the stored seq lists in batched queries, so the `load_all_*_projections` API contract
+  is unchanged.
+- **One fold implementation.** The per-event state transitions were extracted from
+  `project_character`/`project_place` into shared `apply_*_payload` /
+  `*_event_relevant` helpers used by BOTH the full-replay fold and the incremental
+  tail application — the two paths cannot drift.
+- **Correctness coverage.** Every edge the incremental path cannot prove safe (entity
+  with a missing row that was not created/renamed in the tail, baseline edits without a
+  touching event, world-clock changes, present-character drift, renames/merges, deletes,
+  watermark ahead of the ledger after `rollback_to_seq`/`restore_backup`, unparsable or
+  schema-drifted rows) either falls back to one full replay that re-materializes
+  everything, or is handled explicitly (alias-lineage history recovery for rename
+  targets, per-place present-list reconciliation, clock-context re-folds). New
+  `tests/materialized_projections.rs` proves byte-identical equivalence to forced full
+  replays after every mutation kind, across engine restarts, across rollbacks, and after
+  deliberate cache corruption.
+- **Self-healing & admin tooling.** `rollback_to_seq` and `restore_from_backup` wipe the
+  cache inside their transactions; any inconsistency degrades to a full replay. New
+  `chronicle rebuild-projections -c <campaign>` forces a rebuild from a full replay.
+- **State-only loaders.** New public `projection::load_all_character_states` /
+  `load_all_place_states` return baseline + current without event logs (O(tail));
+  `load_all_place_projections`' internal present-character pass and the inventory
+  search now use them, eliminating a hidden full character replay on every place read.
+- **Benchmark.** The opt-in load benchmark now reports the post-mutation read cost with
+  materialization against a forced full replay: ~3x faster at 7.6k events, widening
+  with ledger size.
+
+### Integrity — rollback-safe attachment files (M2 final edge)
+
+- Rolling back across an attachment **rename** now renames the backing file back on
+  disk (the DB row was already restored from its before-image snapshot; the bytes
+  physically moved at rename time). Chained renames unwind in reverse order, and the
+  undo preserves legacy public-location layouts for `gm_secret` files.
+- Attachment **merges** and `remove_backing_file` deletes no longer unlink bytes: they
+  move them to `<campaign>/.attachment-trash/{public,gm_secret}/` (timestamped, at the
+  campaign root — never inside the web-served `docs/` tree). `rollback_to_seq`
+  reconciles every attachment row with the filesystem and restores missing backing
+  files from the newest trashed copy, making rollbacks across merges/deletes lossless.
+- `diagnose_campaign` reports trashed files (`ATTACHMENT_TRASH_PRESENT`) and unreferenced
+  files squatting in the attachment directories (`ORPHAN_ATTACHMENT_FILE`), both as info
+  findings. Trash is safe to delete manually once the campaign state is settled.
+
+### Remote-MCP response sanitization (L9)
+
+- `sanitize_http_response_value` now rewrites only values that ARE host paths under the
+  campaign root (optionally behind a `file://` scheme, with a path-boundary check) down
+  to campaign-relative paths. GM-authored prose that merely CONTAINS the campaign root
+  as a substring is left byte-for-byte untouched (the old substring replace mangled
+  narrative text that happened to mention the campaign directory).
+
+### Fuzzing (Section 8)
+
+- New detached `fuzz/` cargo-fuzz crate with five libFuzzer targets for the
+  untrusted-byte parsers — `http_request` (request head parsing + `url_decode` +
+  header value sanitization, with CRLF-free header invariants), `chunked_body`
+  (hostile RFC 9112 framing), `base64`, `dice_parser`, and `fts_sanitizer` (sanitized
+  queries must decompose into quoted lowercase phrases only) — plus seed corpora and a
+  weekly/manual CI smoke job. The HTTP request parser was refactored into a
+  socket-free `parse_http_request_head` so fuzzers can drive it purely from bytes, and
+  a `test_fuzz_surface_invariants_on_seed_corpus` regression replays the same
+  invariants in the normal test suite. Also fixed a broken CI push filter
+  (`branches: ain, master]` → `[main, master]`).
+
+### Roadmap (documented, not implemented)
+
+Multi-user authentication with per-tool read/write/admin scopes, HMAC/asymmetric audit
+signatures on top of the SHA-256 v2 chain, and at-rest encryption for `gm_secret`
+content are P3 product-level features — tracked in the README roadmap section.
+
 ## 0.2.1 — Remaining Review Items: Auth Edges, Docs GM Screen, Rollback Restore
 
 Follow-up pass closing every remaining item from the 0.2.0 technical review verification:

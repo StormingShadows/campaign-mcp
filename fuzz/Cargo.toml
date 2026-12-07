@@ -1,0 +1,53 @@
+[package]
+name = "chronicle-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.chronicle]
+path = ".."
+
+# Detached from the workspace on purpose: cargo-fuzz needs a nightly
+# `-Zsanitizer=fuzzer` build that must never gate normal `cargo test` runs.
+[workspace]
+
+[[bin]]
+name = "http_request"
+path = "fuzz_targets/http_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunked_body"
+path = "fuzz_targets/chunked_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "base64"
+path = "fuzz_targets/base64.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dice_parser"
+path = "fuzz_targets/dice_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fts_sanitizer"
+path = "fuzz_targets/fts_sanitizer.rs"
+test = false
+doc = false
+bench = false

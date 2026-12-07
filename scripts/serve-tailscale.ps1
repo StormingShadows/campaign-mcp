@@ -68,6 +68,11 @@ function Save-EnvFile([string]$Path, [hashtable]$Values) {
     if ($Values.ContainsKey('CHRONICLE_MCP_TOKEN') -and $Values['CHRONICLE_MCP_TOKEN']) {
         $lines += "CHRONICLE_MCP_TOKEN=$($Values['CHRONICLE_MCP_TOKEN'])"
     }
+    foreach ($optKey in @('CHRONICLE_TOOL_PROFILE', 'CHRONICLE_AUDIT_KEY', 'CHRONICLE_SECRET_KEY', 'CHRONICLE_SCOPED_TOKENS')) {
+        if ($Values.ContainsKey($optKey) -and $Values[$optKey]) {
+            $lines += "$optKey=$($Values[$optKey])"
+        }
+    }
     Set-Content -Path $Path -Value $lines -Encoding UTF8
 }
 
@@ -330,6 +335,16 @@ try {
         if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
     }
     $psi.Arguments = ($quoted -join ' ')
+    # Forward P3 security env vars cleanly via process environment (never exposed on command line)
+    foreach ($secKey in @('CHRONICLE_AUDIT_KEY', 'CHRONICLE_SECRET_KEY', 'CHRONICLE_SCOPED_TOKENS')) {
+        $secVal = [Environment]::GetEnvironmentVariable($secKey)
+        if (-not $secVal -and $saved.ContainsKey($secKey) -and $saved[$secKey]) {
+            $secVal = $saved[$secKey]
+        }
+        if ($secVal) {
+            $psi.EnvironmentVariables[$secKey] = $secVal
+        }
+    }
 
     $proc = [System.Diagnostics.Process]::Start($psi)
 

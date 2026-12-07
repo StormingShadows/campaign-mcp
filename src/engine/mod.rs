@@ -339,7 +339,7 @@ pub(crate) fn guess_category_from_mime(mime: &str) -> &'static str {
 }
 
 /// Zero-dependency RFC 4648 base64 decoder (ignores whitespace & optional data-URI prefix).
-pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>> {
+pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
     let payload = match input.split_once(";base64,") {
         Some((_, rest)) => rest,
         None => input,

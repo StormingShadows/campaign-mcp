@@ -3,8 +3,52 @@ use super::*;
 
 impl CampaignEngine {
     pub fn rollback_to_seq(&self, to_seq: i64) -> Result<(PathBuf, CompileReport)> {
-        let backup = self.db.rollback_to_seq(to_seq)?;
+        let (backup, file_undos) = self.db.rollback_to_seq(to_seq)?;
         self.invalidate_read_caches();
+
+        // M2: the DB unwind restored pre-rename attachment rows, but the backing
+        // files were physically renamed at rename time (L5). Rename the bytes back
+        // in their CURRENT directory (preserves legacy public-location layouts for
+        // gm_secret files). Chained renames unwind in reverse-collection order.
+        for undo in &file_undos {
+            let from = self.attachment_file_path(&undo.new_row);
+            if !from.exists() {
+                continue;
+            }
+            let Some(dir) = from.parent() else {
+                continue;
+            };
+            let to = dir.join(&undo.old_row.stored_filename);
+            if from == to {
+                continue;
+            }
+            if to.exists() {
+                eprintln!(
+                    "[chronicle] rollback: attachment file {} already exists; leaving {} as-is",
+                    to.display(),
+                    from.display()
+                );
+                continue;
+            }
+            if let Err(e) = std::fs::rename(&from, &to) {
+                eprintln!(
+                    "[chronicle] rollback: failed renaming attachment file {} -> {}: {e}",
+                    from.display(),
+                    to.display()
+                );
+            }
+        }
+
+        // M2: rows resurrected from snapshots whose bytes were trashed by a
+        // merge/delete get the newest trashed copy restored.
+        match self.restore_missing_attachment_files_from_trash() {
+            Ok(n) if n > 0 => {
+                eprintln!("[chronicle] rollback: restored {n} attachment file(s) from trash")
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[chronicle] rollback: attachment trash restore failed: {e}"),
+        }
+
         let report = self.compile_docs()?;
         let _ = prune_orphaned_docs(&self.db, &self.docs_dir())?;
         Ok((backup, report))
