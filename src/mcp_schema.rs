@@ -218,6 +218,22 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "record_checkpoint",
             "checkpoint_summary",
             "transformation_log",
+            // Personas / social cover identities
+            "persona_id",
+            "display_name",
+            "cover_role",
+            "known_linked_by",
+            "outfit_id",
+            "cover_clock_id",
+            "public_summary",
+            "gm_notes",
+            "observer_id",
+            "switch_outfit",
+            "mark_compromised",
+            "stance",
+            "confidence",
+            "status",
+            "all",
             // Markers
             "id",
             "kind",
@@ -579,6 +595,7 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "target_id",
             "target_kind",
             "relation_type",
+            "strength",
             "direction",
             "visibility",
             "notes",
@@ -1216,7 +1233,7 @@ pub fn resolve_tool_name_for_help(domain: &str, target_op: Option<&str>) -> Opti
         ("character", "emotion" | "adjust_emotion" | "adjust_character_emotion") => {
             "adjust_character_emotion"
         }
-        ("character", "pc_sheet") => "manage_player_character",
+        ("character", "pc_sheet" | "persona") => "manage_player_character",
         ("character", "health") => "manage_health_and_downtime",
         ("character", "routine") => "manage_routines",
         ("progression", _) => "manage_progression",

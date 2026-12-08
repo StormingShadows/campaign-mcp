@@ -133,13 +133,56 @@ impl CampaignEngine {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
 
+            // 7. Overdue Obligations / Favors & Organic Co-Located Rumor Ripple
+            let now_total_hours = new_clock.total_hours();
+            let mut overdue_obligations = Vec::new();
+            if let Ok(open_obs) = self.db.list_obligations(None, None, None, Some("open"), true) {
+                for ob in open_obs {
+                    if let Some(due_h) = ob.due_world_hours {
+                        if now_total_hours >= (due_h as i64) {
+                            overdue_obligations.push(ob.id.clone());
+                            let _ = self.emit_signal(EngineSignal {
+                                id: format!("obligation-overdue-{}", ob.id),
+                                dedup_key: format!("obligation_overdue:{}", ob.id),
+                                category: "social".to_string(),
+                                severity: if ob.weight >= 60 {
+                                    "warning".to_string()
+                                } else {
+                                    "info".to_string()
+                                },
+                                code: "OBLIGATION_OVERDUE".to_string(),
+                                title: format!(
+                                    "Overdue {}: {} owes {}",
+                                    ob.kind, ob.debtor_id, ob.creditor_id
+                                ),
+                                summary: format!(
+                                    "{} (weight {}/100) — deadline passed at hour {due_h}.",
+                                    ob.summary, ob.weight
+                                ),
+                                entity_ids: vec![ob.creditor_id.clone(), ob.debtor_id.clone()],
+                                location_id: None,
+                                source_event_seq: None,
+                                created_at_world_time: new_clock.format_short(),
+                                updated_at_world_time: new_clock.format_short(),
+                                status: "active".to_string(),
+                                visibility: ob.visibility.clone(),
+                                suggested_actions: vec![],
+                            });
+                        }
+                    }
+                }
+            }
+            let rumor_ripples = self.tick_rumor_ripple(place_ids, &new_clock.format_short(), base_seed);
+
             let summary = format!(
-                "World advanced {duration_hours}h -> {} (season_changed={season_changed}, weather={}, recoveries={}, markets={}, upkeep={}, npc_movements={moved_count})",
+                "World advanced {duration_hours}h -> {} (season_changed={season_changed}, weather={}, recoveries={}, markets={}, upkeep={}, npc_movements={moved_count}, overdue_obligations={}, rumors={})",
                 new_clock.format_short(),
                 weather_updates.len(),
                 recovery_updates.len(),
                 market_reports.len(),
-                upkeep_applied.len()
+                upkeep_applied.len(),
+                overdue_obligations.len(),
+                rumor_ripples.len(),
             );
             let master_ev = self.db.append_event_causal(
                 place_ids.first().map(|s| slugify(s)),
@@ -176,10 +219,252 @@ impl CampaignEngine {
                 "market_reports": market_reports,
                 "upkeep_applied": upkeep_applied,
                 "npc_movements": npc_movements,
+                "overdue_obligations": overdue_obligations,
+                "rumor_ripples": rumor_ripples,
                 "autonomy_dossiers": dossiers,
                 "signals": active_signals
             }))
         })
+    }
+
+    /// Creates or updates a structured favor, debt, oath, or social leverage obligation.
+    pub fn upsert_obligation(
+        &self,
+        mut ob: crate::world_sim::ObligationRecord,
+    ) -> Result<(crate::world_sim::ObligationRecord, WorldEvent)> {
+        ob.creditor_id = resolve_social_entity_id(&self.db, &ob.creditor_id).0;
+        ob.debtor_id = resolve_social_entity_id(&self.db, &ob.debtor_id).0;
+        if ob.id.trim().is_empty() {
+            ob.id = slugify(&format!("{}-{}-{}", ob.kind, ob.debtor_id, ob.creditor_id));
+        } else {
+            ob.id = slugify(&ob.id);
+        }
+        ob.weight = ob.weight.clamp(1, 100);
+        let now = self.db.get_campaign_meta()?.clock.format_short();
+        if ob.created_at_world_time.is_empty() {
+            ob.created_at_world_time = now.clone();
+        }
+        ob.updated_at_world_time = now;
+        self.db.upsert_obligation(&ob)?;
+        let summary = format!(
+            "Obligation [{}]: {} owes {} — {} (weight {}/100, status={})",
+            ob.kind, ob.debtor_id, ob.creditor_id, ob.summary, ob.weight, ob.status
+        );
+        let ev = self.db.append_event_causal(
+            None,
+            vec![ob.creditor_id.clone(), ob.debtor_id.clone()],
+            summary.clone(),
+            EventPayload::NarrativeEvent {
+                title: format!("Obligation Recorded: {}", ob.id),
+                details: summary,
+                tags: vec!["obligation".to_string(), ob.kind.clone()],
+            },
+            EventCausalMeta {
+                actor_id: Some(ob.creditor_id.clone()),
+                causal_event_ids: vec![],
+                visibility: ob.visibility.clone(),
+            },
+        )?;
+        self.maybe_compile()?;
+        Ok((ob, ev))
+    }
+
+    /// Resolves an obligation as `"fulfilled" | "broken" | "forgiven"`, emitting an
+    /// `OBLIGATION_BROKEN` warning signal when broken.
+    pub fn resolve_obligation(
+        &self,
+        obligation_id: &str,
+        new_status: &str,
+        notes: &str,
+    ) -> Result<(crate::world_sim::ObligationRecord, WorldEvent)> {
+        let oid = slugify(obligation_id);
+        let mut ob = self
+            .db
+            .get_obligation(&oid)?
+            .ok_or_else(|| anyhow!("Obligation '{oid}' not found"))?;
+        let st = new_status.trim().to_ascii_lowercase();
+        if !matches!(st.as_str(), "open" | "fulfilled" | "broken" | "forgiven") {
+            bail!("Invalid obligation status '{new_status}'. Expected: open, fulfilled, broken, forgiven");
+        }
+        ob.status = st.clone();
+        if !notes.is_empty() {
+            ob.notes = notes.to_string();
+        }
+        let now = self.db.get_campaign_meta()?.clock.format_short();
+        ob.updated_at_world_time = now.clone();
+        self.db.upsert_obligation(&ob)?;
+
+        // Clear any overdue signal
+        let _ = self.update_signal(&format!("obligation_overdue:{}", ob.id), "resolved");
+
+        let summary = format!(
+            "Obligation '{}' ({} owes {}) marked '{}': {}",
+            ob.id, ob.debtor_id, ob.creditor_id, ob.status, ob.summary
+        );
+        let ev = self.db.append_event_causal(
+            None,
+            vec![ob.creditor_id.clone(), ob.debtor_id.clone()],
+            summary.clone(),
+            EventPayload::NarrativeEvent {
+                title: format!("Obligation {}: {}", ob.status, ob.id),
+                details: summary.clone(),
+                tags: vec!["obligation".to_string(), ob.status.clone()],
+            },
+            EventCausalMeta {
+                actor_id: Some(ob.debtor_id.clone()),
+                causal_event_ids: vec![],
+                visibility: ob.visibility.clone(),
+            },
+        )?;
+        if st == "broken" {
+            let _ = self.emit_signal(EngineSignal {
+                id: format!("obligation-broken-{}-{}", ob.id, ev.seq),
+                dedup_key: format!("obligation_broken:{}", ob.id),
+                category: "social".to_string(),
+                severity: "warning".to_string(),
+                code: "OBLIGATION_BROKEN".to_string(),
+                title: format!(
+                    "Broken {}: {} defaulted on {}",
+                    ob.kind, ob.debtor_id, ob.creditor_id
+                ),
+                summary,
+                entity_ids: vec![ob.creditor_id.clone(), ob.debtor_id.clone()],
+                location_id: None,
+                source_event_seq: Some(ev.seq),
+                created_at_world_time: now.clone(),
+                updated_at_world_time: now,
+                status: "active".to_string(),
+                visibility: ob.visibility.clone(),
+                suggested_actions: vec![],
+            });
+        }
+        self.maybe_compile()?;
+        Ok((ob, ev))
+    }
+
+    /// Subtle organic rumor ripple across co-located characters at scoped places during `advance_world`
+    /// (capped to at most 2 ripples per tick so estate/sect gossip emerges naturally without spam).
+    fn tick_rumor_ripple(
+        &self,
+        place_ids: &[String],
+        now_world_time: &str,
+        base_seed: u64,
+    ) -> Vec<serde_json::Value> {
+        let mut ripples = Vec::new();
+        if place_ids.is_empty() {
+            return ripples;
+        }
+        let Ok(claims) = self.db.list_knowledge_claims() else {
+            return ripples;
+        };
+        let Ok(chars) = self.db.list_character_baselines() else {
+            return ripples;
+        };
+        for (p_idx, raw_pid) in place_ids.iter().enumerate() {
+            if ripples.len() >= 2 {
+                break;
+            }
+            let pid = resolve_place_id(&self.db, raw_pid).unwrap_or_else(|_| slugify(raw_pid));
+            let mut present: Vec<String> = Vec::new();
+            for ch in &chars {
+                if let Ok(proj) = load_character_projection(&self.db, &ch.id, None) {
+                    let st_l = proj.current.alive_status.to_ascii_lowercase();
+                    let can_converse = !matches!(
+                        st_l.as_str(),
+                        "dead" | "deceased" | "incapacitated" | "unconscious"
+                    );
+                    if can_converse
+                        && proj.current.current_location.as_deref() == Some(pid.as_str())
+                    {
+                        present.push(ch.id.clone());
+                    }
+                }
+            }
+            if present.len() < 2 {
+                continue;
+            }
+            // Find a non-secret claim that one co-located character knows and another does not
+            for (c_idx, claim) in claims.iter().enumerate() {
+                if ripples.len() >= 2 {
+                    break;
+                }
+                if claim.visibility.eq_ignore_ascii_case("gm_secret") {
+                    continue;
+                }
+                let Ok(beliefs) = self.db.list_beliefs_for_claim(&claim.id) else {
+                    continue;
+                };
+                let knower = present.iter().find(|cid| {
+                    beliefs.iter().any(|b| {
+                        b.actor_id == **cid
+                            && matches!(
+                                b.stance.as_str(),
+                                "observed" | "testimony" | "documented" | "rumor" | "suspected"
+                            )
+                    })
+                });
+                let listener = present
+                    .iter()
+                    .find(|cid| !beliefs.iter().any(|b| b.actor_id == **cid));
+                if let (Some(src), Some(dst)) = (knower, listener) {
+                    // Deterministic ~50% gate per candidate so rumors feel organic
+                    let hash = base_seed
+                        .wrapping_add((p_idx as u64).wrapping_mul(31))
+                        .wrapping_add((c_idx as u64).wrapping_mul(131));
+                    if hash.is_multiple_of(2) {
+                        let belief = crate::autonomy::ActorBelief {
+                            claim_id: claim.id.clone(),
+                            actor_id: dst.clone(),
+                            stance: "rumor".to_string(),
+                            confidence: 40,
+                            perceived_claim: format!(
+                                "Overheard gossip from {src} at {pid}: {}",
+                                claim.claim
+                            ),
+                            source: format!("rumor_ripple:{src}@{pid}"),
+                            source_trustworthy: None,
+                            concealing: false,
+                            outdated: false,
+                            learned_at_world_time: now_world_time.to_string(),
+                            notes: String::new(),
+                        };
+                        if self.db.upsert_actor_belief(&belief).is_ok() {
+                            let _ = self.emit_signal(EngineSignal {
+                                id: format!("rumor-ripple-{}-{dst}", claim.id),
+                                dedup_key: format!("rumor_ripple:{}:{dst}", claim.id),
+                                category: "epistemic".to_string(),
+                                severity: "info".to_string(),
+                                code: "RUMOR_RIPPLE".to_string(),
+                                title: format!(
+                                    "Rumor Spread at {pid}: {dst} heard '{}'",
+                                    claim.subject
+                                ),
+                                summary: format!(
+                                    "{dst} picked up a rumor about '{}' from co-located {src} at {pid}.",
+                                    claim.subject
+                                ),
+                                entity_ids: vec![src.clone(), dst.clone(), claim.id.clone()],
+                                location_id: Some(pid.clone()),
+                                source_event_seq: None,
+                                created_at_world_time: now_world_time.to_string(),
+                                updated_at_world_time: now_world_time.to_string(),
+                                status: "active".to_string(),
+                                visibility: "gm_secret".to_string(),
+                                suggested_actions: vec![],
+                            });
+                            ripples.push(serde_json::json!({
+                                "claim_id": claim.id,
+                                "subject": claim.subject,
+                                "place_id": pid,
+                                "from": src,
+                                "to": dst,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        ripples
     }
 
     /// Resolves and cross-links cultivation manual references (`source_text_id`, `source_item_id`, `manual_title`)

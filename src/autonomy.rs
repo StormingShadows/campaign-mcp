@@ -87,6 +87,15 @@ pub struct CharacterProfileExt {
     pub secrets: Vec<String>,
     #[serde(default)]
     pub habits: Vec<String>,
+    /// Observable quirks, tells, or speech/body mannerisms that bring the character to life in play.
+    #[serde(default)]
+    pub quirks: Vec<String>,
+    /// Concrete personal tastes, pleasures, favored foods/teas/crafts, or affinities.
+    #[serde(default)]
+    pub likes: Vec<String>,
+    /// Concrete pet peeves, aversions, or social/sensory irritants.
+    #[serde(default)]
+    pub dislikes: Vec<String>,
     /// "cautious" | "measured" | "bold" | "reckless"
     #[serde(default = "default_risk_tolerance")]
     pub risk_tolerance: String,

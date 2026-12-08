@@ -120,10 +120,13 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
     counts.insert("clocks".to_string(), clocks.len());
     let factions = db.list_factions()?;
     counts.insert("factions".to_string(), factions.len());
+    let personas = db.list_personas(None).unwrap_or_default();
+    counts.insert("personas".to_string(), personas.len());
     counts.insert("events".to_string(), event_count);
 
     // Build known entity ID sets
     let char_ids: BTreeSet<String> = chars.iter().map(|c| c.baseline.id.clone()).collect();
+    let persona_ids: BTreeSet<String> = personas.iter().map(|p| p.id.clone()).collect();
     let place_ids: BTreeSet<String> = places.iter().map(|p| p.baseline.id.clone()).collect();
     let lore_ids: BTreeSet<String> = lore_entries.iter().map(|l| l.id.clone()).collect();
     let text_ids: BTreeSet<String> = texts.iter().map(|t| t.id.clone()).collect();
@@ -135,6 +138,7 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
     let mut all_known_ids: BTreeSet<String> = BTreeSet::new();
     for s in [
         &char_ids,
+        &persona_ids,
         &place_ids,
         &lore_ids,
         &text_ids,
@@ -149,6 +153,8 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
     let detect_actual_kind = |eid: &str| -> Option<&'static str> {
         if char_ids.contains(eid) {
             Some("character")
+        } else if persona_ids.contains(eid) {
+            Some("persona")
         } else if place_ids.contains(eid) {
             Some("place")
         } else if faction_ids.contains(eid) {

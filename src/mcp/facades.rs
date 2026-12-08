@@ -756,6 +756,15 @@ pub(crate) fn execute_domain_character(
                 allow_local_file_import,
             )
         }
+        "persona" => {
+            let mapped = with_sub_action_as_action(args, Some("list_personas"));
+            execute_tool_dispatch(
+                engine,
+                "manage_player_character",
+                mapped,
+                allow_local_file_import,
+            )
+        }
         "get_sheet"
         | "update_avatar"
         | "upsert_marker"
@@ -774,7 +783,12 @@ pub(crate) fn execute_domain_character(
         | "adjust_proficiency_xp"
         | "remove_proficiency"
         | "upsert_trait"
-        | "remove_trait" => {
+        | "remove_trait"
+        | "upsert_persona"
+        | "set_active_persona"
+        | "reveal_persona"
+        | "list_personas"
+        | "remove_persona" => {
             let mapped = with_sub_action_as_action(args, Some(&op));
             execute_tool_dispatch(
                 engine,

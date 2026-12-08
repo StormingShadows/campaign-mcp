@@ -27,6 +27,22 @@ fn sha256_hex(input: &str) -> String {
     out
 }
 
+fn hash_client_secret(secret: &str) -> String {
+    format!("sha256:{}", sha256_hex(secret))
+}
+
+fn client_secret_matches(provided: &str, stored: &str) -> bool {
+    if provided.is_empty() {
+        return false;
+    }
+    if let Some(expected_hex) = stored.strip_prefix("sha256:") {
+        let actual_hex = sha256_hex(provided);
+        constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes())
+    } else {
+        constant_time_eq(provided.as_bytes(), stored.as_bytes())
+    }
+}
+
 /// Validates and normalizes an OAuth 2.1 scope string against `SUPPORTED_OAUTH_SCOPES`.
 /// An empty scope defaults to `"mcp:tools mcp:resources"`. Unknown scopes are rejected (H-1).
 pub fn normalize_oauth_scope(raw: &str) -> std::result::Result<String, &'static str> {
@@ -349,7 +365,8 @@ impl OAuthStore {
 
     fn persist_client(&self, reg: &RegisteredClient) {
         if let Some(conn) = self.open_persist_conn() {
-            let uris_json = serde_json::to_string(&reg.redirect_uris).unwrap_or_else(|_| "[]".to_string());
+            let uris_json =
+                serde_json::to_string(&reg.redirect_uris).unwrap_or_else(|_| "[]".to_string());
             let _ = conn.execute(
                 "INSERT OR REPLACE INTO oauth_clients (client_id, client_secret, client_name, redirect_uris_json, token_endpoint_auth_method) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
@@ -423,7 +440,11 @@ impl OAuthStore {
         if self.token_failed_attempts >= 10 {
             self.token_locked_until_ms = Some(now_epoch_ms() + 60_000);
         }
-        self.persist_lockout("token", self.token_failed_attempts, self.token_locked_until_ms);
+        self.persist_lockout(
+            "token",
+            self.token_failed_attempts,
+            self.token_locked_until_ms,
+        );
         json_resp(
             401,
             "Unauthorized",
@@ -551,7 +572,7 @@ impl OAuthStore {
 
         let reg = RegisteredClient {
             client_id: client_id.clone(),
-            client_secret: client_secret.clone(),
+            client_secret: client_secret.as_deref().map(hash_client_secret),
             client_name: client_name.clone(),
             redirect_uris: redirect_uris.clone(),
             token_endpoint_auth_method: auth_method.clone(),
@@ -1019,9 +1040,7 @@ impl OAuthStore {
                             .get("client_secret")
                             .cloned()
                             .unwrap_or_else(|| basic_secret.clone());
-                        if provided.is_empty()
-                            || !constant_time_eq(provided.as_bytes(), expected_secret.as_bytes())
-                        {
+                        if !client_secret_matches(&provided, expected_secret) {
                             return self.token_fail(
                                 "invalid_client",
                                 "Client authentication failed (missing or wrong client_secret)",
@@ -1082,9 +1101,7 @@ impl OAuthStore {
                             .get("client_secret")
                             .cloned()
                             .unwrap_or_else(|| basic_secret.clone());
-                        if provided.is_empty()
-                            || !constant_time_eq(provided.as_bytes(), expected_secret.as_bytes())
-                        {
+                        if !client_secret_matches(&provided, expected_secret) {
                             return self.token_fail(
                                 "invalid_client",
                                 "Client authentication failed (missing or wrong client_secret)",

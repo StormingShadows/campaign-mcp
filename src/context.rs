@@ -551,10 +551,63 @@ pub fn assemble_scene_context(
         }
     }
 
+    // Active Personas / Social Cover Identities in Scene (dual-identity isolation)
+    let mut active_personas: BTreeMap<String, crate::models::CharacterPersona> = BTreeMap::new();
+    let mut isolated_true_id_pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut gm_only_secrets: Vec<String> = Vec::new();
+    for cid in &char_ids {
+        if let Ok(Some(ap)) = db.get_active_persona(cid) {
+            // Pull active persona into focus_entities so persona-scoped edges/obligations/lore load cleanly
+            let allow_persona_focus = effective_include_secrets
+                || pov_actor_id.is_some()
+                || (raw_persp.eq_ignore_ascii_case("player")
+                    && all_chars
+                        .get(cid)
+                        .map(|cp| cp.baseline.kind.eq_ignore_ascii_case("pc"))
+                        .unwrap_or(false));
+            if allow_persona_focus {
+                focus_entities.insert(ap.id.clone());
+            }
+            if effective_include_secrets {
+                let aware_str = if ap.known_linked_by.is_empty() {
+                    "none".to_string()
+                } else {
+                    ap.known_linked_by.join(", ")
+                };
+                gm_only_secrets.push(format!(
+                    "ACTIVE PERSONA (`{cid}`): presenting as '{}' (`{}`){} | Known linked by: [{}]",
+                    ap.display_name,
+                    ap.id,
+                    if ap.cover_role.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", ap.cover_role)
+                    },
+                    aware_str
+                ));
+            }
+            for other_cid in &char_ids {
+                if other_cid == cid {
+                    continue;
+                }
+                if ap.known_linked_by.iter().any(|k| k == other_cid) {
+                    if effective_include_secrets {
+                        gm_only_secrets.push(format!(
+                            "PERSONA AWARE (`{other_cid}`): KNOWS `{}` == `{cid}` (maintains public cover in front of unaware witnesses).",
+                            ap.id
+                        ));
+                    }
+                } else {
+                    isolated_true_id_pairs.insert((other_cid.clone(), cid.clone()));
+                }
+            }
+            active_personas.insert(cid.clone(), ap);
+        }
+    }
+
     // 1-hop Knowledge Graph edges around all focused entities
     let mut seen_edges: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut knowledge_graph_edges = Vec::new();
-    let mut gm_only_secrets: Vec<String> = Vec::new();
     for eid in &focus_entities {
         for mut rel in db.list_relations_for_entity(eid)? {
             let key = (
@@ -563,6 +616,40 @@ pub fn assemble_scene_context(
                 rel.target_id.clone(),
             );
             if seen_edges.insert(key) {
+                // Hard Persona Isolation: if source NPC is in the scene with target's active cover persona
+                // and does NOT know persona == true identity, isolate their true-identity edge out of the
+                // active graph so the GM never bleeds emotions across aliases!
+                if isolated_true_id_pairs.contains(&(rel.source_id.clone(), rel.target_id.clone()))
+                {
+                    if effective_include_secrets {
+                        let pid = active_personas
+                            .get(&rel.target_id)
+                            .map(|p| p.id.as_str())
+                            .unwrap_or("?");
+                        let dim_txt = rel.dimensions.format_compact();
+                        let stage_txt = if !rel.dimensions.is_empty() {
+                            format!(" | Stage: {}", rel.dimensions.compute_bond_stage())
+                        } else {
+                            String::new()
+                        };
+                        gm_only_secrets.push(format!(
+                            "PERSONA ISOLATION (DO NOT BLEED): `{}` does NOT know `{pid}` == `{}`! Play their live `{pid}` bond ONLY. Separate hidden attachment to true identity `{}`: -[{}]-> `{}` [{}{}]{} — dramatic irony ONLY unless a tell slips.",
+                            rel.source_id,
+                            rel.target_id,
+                            rel.target_id,
+                            rel.relation_type,
+                            rel.target_id,
+                            rel.visibility,
+                            stage_txt,
+                            if dim_txt.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({dim_txt})")
+                            }
+                        ));
+                    }
+                    continue;
+                }
                 if !effective_include_secrets {
                     if rel.visibility == "gm_secret" {
                         // Hide completely secret edges from player/NPC POV
@@ -946,7 +1033,7 @@ pub fn assemble_scene_context(
                 }
             }
         }
-        // Surface character private secrets & live emotional state only in GM eyes-only block
+        // Surface character private secrets & live emotional state + quirks/tastes in GM eyes-only block
         for cid in &present_char_ids {
             if let Ok(Some(ext)) = db.get_character_profile(cid) {
                 if !ext.emotional_state.is_default() {
@@ -954,6 +1041,19 @@ pub fn assemble_scene_context(
                         "NPC Mood (`{cid}`): {}",
                         ext.emotional_state.format_compact()
                     ));
+                }
+                if !ext.quirks.is_empty() || !ext.likes.is_empty() || !ext.dislikes.is_empty() {
+                    let mut bits = Vec::new();
+                    if !ext.quirks.is_empty() {
+                        bits.push(format!("quirks: {}", ext.quirks.join("; ")));
+                    }
+                    if !ext.likes.is_empty() {
+                        bits.push(format!("likes: {}", ext.likes.join(", ")));
+                    }
+                    if !ext.dislikes.is_empty() {
+                        bits.push(format!("dislikes: {}", ext.dislikes.join(", ")));
+                    }
+                    gm_only_secrets.push(format!("NPC Texture (`{cid}`): {}", bits.join(" | ")));
                 }
                 for sec in ext.secrets {
                     gm_only_secrets.push(format!("Character secret (`{cid}`): {sec}"));

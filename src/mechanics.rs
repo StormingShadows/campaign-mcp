@@ -87,6 +87,15 @@ pub struct RulesetProfile {
     /// Whether resolve_check auto-hydrates character stats/skills/conditions/items & place weather by default.
     #[serde(default = "default_true")]
     pub auto_hydrate: bool,
+    /// Optional random table ID auto-drawn on `critical_success` during `resolve_check`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critical_effect_table: Option<String>,
+    /// Optional random table ID auto-drawn on `critical_failure` (fumble) during `resolve_check`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fumble_effect_table: Option<String>,
+    /// Optional random table ID auto-drawn on ordinary `failure` for fail-forward complications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_forward_table: Option<String>,
     #[serde(default = "default_version")]
     pub version: u32,
 }
@@ -539,6 +548,9 @@ impl Default for RulesetProfile {
             auto_apply_stat_points: false,
             currency_rates: default_currency_rates(),
             auto_hydrate: true,
+            critical_effect_table: None,
+            fumble_effect_table: None,
+            fail_forward_table: None,
             version: 1,
         }
     }
@@ -668,6 +680,10 @@ pub struct CheckResolution {
     pub dry_run: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub odds_preview: Option<OddsPreview>,
+    /// Optional consequence/complication drawn from `critical_effect_table`, `fumble_effect_table`,
+    /// or `fail_forward_table` on the active `RulesetProfile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_effect: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_id: Option<i64>,
 }
@@ -2052,6 +2068,7 @@ pub fn evaluate_check(
             job_xp_gained: vec![],
             dry_run: true,
             odds_preview,
+            triggered_effect: None,
             event_id: None,
         });
     }
@@ -2090,6 +2107,7 @@ pub fn evaluate_check(
         job_xp_gained: vec![],
         dry_run: false,
         odds_preview: None,
+        triggered_effect: None,
         event_id: None,
     })
 }

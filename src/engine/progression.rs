@@ -635,6 +635,35 @@ impl CampaignEngine {
                 &format!("prog_bottleneck:{cid}:{}", track.track_id),
                 "resolved",
             );
+            // Breakthrough aura/attention hook: notify GM that nearby elders/rivals may notice the surge
+            let _ = self.emit_signal(EngineSignal {
+                id: format!("prog-aura-{cid}-{}-{}", track.track_id, ev.seq),
+                dedup_key: format!("prog_aura:{cid}:{}:{}", track.track_id, ev.seq),
+                category: "progression".to_string(),
+                severity: if check.outcome == "critical_success" {
+                    "warning".to_string()
+                } else {
+                    "info".to_string()
+                },
+                code: "BREAKTHROUGH_AURA".to_string(),
+                title: format!(
+                    "Breakthrough Aura: {} advanced '{}' -> {}",
+                    cid,
+                    track.name,
+                    track.format_stage()
+                ),
+                summary: format!(
+                    "{summary}. Consider whether nearby observers, elders, or rivals sense the spiritual/physique surge."
+                ),
+                entity_ids: vec![cid.clone(), track.track_id.clone()],
+                location_id: check.location_id.clone(),
+                source_event_seq: Some(ev.seq),
+                created_at_world_time: track.updated_at_world_time.clone(),
+                updated_at_world_time: track.updated_at_world_time.clone(),
+                status: "active".to_string(),
+                visibility: "gm_secret".to_string(),
+                suggested_actions: vec![],
+            });
             if let Some(rule) = Self::lookup_stage_rule(
                 &track,
                 ladder.as_ref(),
@@ -651,6 +680,41 @@ impl CampaignEngine {
                     applied_rules.push(rep);
                 }
             }
+        } else {
+            let is_crit_fail = check.outcome == "critical_failure";
+            let _ = self.emit_signal(EngineSignal {
+                id: format!("prog-backlash-{cid}-{}-{}", track.track_id, ev.seq),
+                dedup_key: format!("prog_backlash:{cid}:{}:{}", track.track_id, ev.seq),
+                category: "progression".to_string(),
+                severity: if is_crit_fail {
+                    "critical".to_string()
+                } else {
+                    "warning".to_string()
+                },
+                code: "BREAKTHROUGH_BACKLASH".to_string(),
+                title: format!(
+                    "Breakthrough {}: {} on '{}'",
+                    if is_crit_fail { "Backlash (Critical)" } else { "Stalled" },
+                    cid,
+                    track.name
+                ),
+                summary: format!(
+                    "{summary}. {}",
+                    if is_crit_fail {
+                        "Critical failure: consider meridian strain, Qi deviation condition, or lasting injury."
+                    } else {
+                        "Bottleneck remains active; consider temporary fatigue or required insight/resources."
+                    }
+                ),
+                entity_ids: vec![cid.clone(), track.track_id.clone()],
+                location_id: check.location_id.clone(),
+                source_event_seq: Some(ev.seq),
+                created_at_world_time: track.updated_at_world_time.clone(),
+                updated_at_world_time: track.updated_at_world_time.clone(),
+                status: "active".to_string(),
+                visibility: "gm_secret".to_string(),
+                suggested_actions: vec![],
+            });
         }
         self.maybe_compile()?;
         let mut resp = serde_json::json!({

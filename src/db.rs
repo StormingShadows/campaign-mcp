@@ -5,8 +5,9 @@ use crate::mechanics::{
     EncounterState, EventCausalMeta, RandomTable, RulesetProfile, StagedDiscovery,
 };
 use crate::models::{
-    CampaignMeta, CatalogItem, CharacterBaseline, EntityHistoryEntry, EventPayload, GraphRelation,
-    LoreEntry, PlaceBaseline, ProgressClock, StoryAttachment, StoryText, WorldClock, WorldEvent,
+    slugify, CampaignMeta, CatalogItem, CharacterBaseline, CharacterPersona, EntityHistoryEntry,
+    EventPayload, GraphRelation, LoreEntry, PlaceBaseline, ProgressClock, StoryAttachment,
+    StoryText, WorldClock, WorldEvent,
 };
 use crate::routines::CharacterRoutine;
 use crate::signals::EngineSignal;
@@ -653,6 +654,26 @@ impl CampaignDb {
                 crime_json TEXT NOT NULL,
                 recorded_at_world_time TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS obligations (
+                id TEXT PRIMARY KEY,
+                creditor_id TEXT NOT NULL,
+                debtor_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                visibility TEXT NOT NULL,
+                obligation_json TEXT NOT NULL,
+                updated_at_world_time TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS character_personas (
+                id TEXT PRIMARY KEY,
+                owner_character_id TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                persona_json TEXT NOT NULL,
+                updated_at_world_time TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_personas_owner ON character_personas(owner_character_id);
 
             CREATE TABLE IF NOT EXISTS reputation_scores (
                 entity_id TEXT NOT NULL,
@@ -1364,8 +1385,16 @@ impl CampaignDb {
                 failure_kind: Some(kind),
                 expected_hash: Some(exp),
                 stored_hash: Some(stored),
-                signed_events: if signed_events > 0 { Some(signed_events) } else { None },
-                unsigned_events: if signed_events > 0 { Some(unsigned_events) } else { None },
+                signed_events: if signed_events > 0 {
+                    Some(signed_events)
+                } else {
+                    None
+                },
+                unsigned_events: if signed_events > 0 {
+                    Some(unsigned_events)
+                } else {
+                    None
+                },
                 hmac_verified,
             }
         } else {
@@ -1376,8 +1405,16 @@ impl CampaignDb {
                 failure_kind: None,
                 expected_hash: None,
                 stored_hash: None,
-                signed_events: if signed_events > 0 { Some(signed_events) } else { None },
-                unsigned_events: if signed_events > 0 { Some(unsigned_events) } else { None },
+                signed_events: if signed_events > 0 {
+                    Some(signed_events)
+                } else {
+                    None
+                },
+                unsigned_events: if signed_events > 0 {
+                    Some(unsigned_events)
+                } else {
+                    None
+                },
                 hmac_verified,
             }
         };
@@ -3239,7 +3276,11 @@ impl CampaignDb {
         match raw {
             Some(s) => {
                 let mut prof: CharacterProfileExt = serde_json::from_str(&s)?;
-                if prof.secrets.iter().any(|sec| crate::crypto::is_encrypted(sec)) {
+                if prof
+                    .secrets
+                    .iter()
+                    .any(|sec| crate::crypto::is_encrypted(sec))
+                {
                     prof.secrets = prof
                         .secrets
                         .iter()
@@ -3256,7 +3297,9 @@ impl CampaignDb {
     /// and `CharacterProfileExt.secrets` in-place using the configured `--secret-key`.
     pub fn encrypt_all_gm_secrets(&self) -> Result<(usize, usize, usize)> {
         if !self.has_secret_key() {
-            bail!("Cannot encrypt secrets without a secret key (--secret-key / CHRONICLE_SECRET_KEY)");
+            bail!(
+                "Cannot encrypt secrets without a secret key (--secret-key / CHRONICLE_SECRET_KEY)"
+            );
         }
         self.transaction(|| {
             let mut lore_n = 0usize;
@@ -3850,6 +3893,228 @@ impl CampaignDb {
             out.push(rep);
         }
         Ok(out)
+    }
+
+    pub fn delete_reputation(&self, entity_id: &str, target_group_id: &str) -> Result<bool> {
+        let rows = self.conn.execute(
+            "DELETE FROM reputation_scores WHERE entity_id = ?1 AND target_group_id = ?2",
+            params![entity_id, target_group_id],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn upsert_obligation(&self, ob: &crate::world_sim::ObligationRecord) -> Result<()> {
+        let json = serde_json::to_string(ob)?;
+        self.conn.execute(
+            "INSERT INTO obligations (id, creditor_id, debtor_id, status, visibility, obligation_json, updated_at_world_time)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               creditor_id = excluded.creditor_id,
+               debtor_id = excluded.debtor_id,
+               status = excluded.status,
+               visibility = excluded.visibility,
+               obligation_json = excluded.obligation_json,
+               updated_at_world_time = excluded.updated_at_world_time",
+            params![
+                ob.id,
+                ob.creditor_id,
+                ob.debtor_id,
+                ob.status,
+                ob.visibility,
+                json,
+                ob.updated_at_world_time,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_obligation(&self, id: &str) -> Result<Option<crate::world_sim::ObligationRecord>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT obligation_json FROM obligations WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_obligations(
+        &self,
+        entity_id: Option<&str>,
+        creditor_id: Option<&str>,
+        debtor_id: Option<&str>,
+        status: Option<&str>,
+        include_gm_secrets: bool,
+    ) -> Result<Vec<crate::world_sim::ObligationRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT obligation_json FROM obligations ORDER BY rowid DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let ob: crate::world_sim::ObligationRecord = serde_json::from_str(&r?)?;
+            if !include_gm_secrets && ob.visibility.eq_ignore_ascii_case("gm_secret") {
+                continue;
+            }
+            if let Some(e) = entity_id {
+                if ob.creditor_id != e && ob.debtor_id != e {
+                    continue;
+                }
+            }
+            if let Some(c) = creditor_id {
+                if ob.creditor_id != c {
+                    continue;
+                }
+            }
+            if let Some(d) = debtor_id {
+                if ob.debtor_id != d {
+                    continue;
+                }
+            }
+            if let Some(st) = status {
+                if !ob.status.eq_ignore_ascii_case(st) {
+                    continue;
+                }
+            }
+            out.push(ob);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_obligation(&self, id: &str) -> Result<bool> {
+        let rows = self
+            .conn
+            .execute("DELETE FROM obligations WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn upsert_persona(&self, p: &CharacterPersona) -> Result<()> {
+        let json = serde_json::to_string(p)?;
+        self.conn.execute(
+            "INSERT INTO character_personas (id, owner_character_id, active, status, persona_json, updated_at_world_time)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               owner_character_id = excluded.owner_character_id,
+               active = excluded.active,
+               status = excluded.status,
+               persona_json = excluded.persona_json,
+               updated_at_world_time = excluded.updated_at_world_time",
+            params![
+                p.id,
+                p.owner_character_id,
+                if p.active { 1i64 } else { 0i64 },
+                p.status,
+                json,
+                p.updated_at_world_time,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_persona(&self, id: &str) -> Result<Option<CharacterPersona>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT persona_json FROM character_personas WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_personas(&self, owner_character_id: Option<&str>) -> Result<Vec<CharacterPersona>> {
+        let mut out = Vec::new();
+        if let Some(owner) = owner_character_id {
+            let mut stmt = self.conn.prepare(
+                "SELECT persona_json FROM character_personas WHERE owner_character_id = ?1 ORDER BY active DESC, id ASC",
+            )?;
+            let rows = stmt.query_map(params![owner], |r| r.get::<_, String>(0))?;
+            for r in rows {
+                out.push(serde_json::from_str(&r?)?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT persona_json FROM character_personas ORDER BY owner_character_id ASC, active DESC, id ASC",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for r in rows {
+                out.push(serde_json::from_str(&r?)?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn get_active_persona(&self, owner_character_id: &str) -> Result<Option<CharacterPersona>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT persona_json FROM character_personas WHERE owner_character_id = ?1 AND active = 1 LIMIT 1",
+                params![owner_character_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn set_active_persona(
+        &self,
+        owner_character_id: &str,
+        persona_id: Option<&str>,
+        world_time: &str,
+    ) -> Result<Option<CharacterPersona>> {
+        let existing = self.list_personas(Some(owner_character_id))?;
+        let mut chosen: Option<CharacterPersona> = None;
+        for mut p in existing {
+            let want_active = persona_id.map(|pid| pid == p.id).unwrap_or(false);
+            if p.active != want_active {
+                p.active = want_active;
+                p.updated_at_world_time = world_time.to_string();
+                self.upsert_persona(&p)?;
+            }
+            if want_active {
+                chosen = Some(p);
+            }
+        }
+        Ok(chosen)
+    }
+
+    pub fn delete_persona(&self, id: &str) -> Result<bool> {
+        let rows = self
+            .conn
+            .execute("DELETE FROM character_personas WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn find_persona_by_slug_or_name(&self, input: &str) -> Result<Option<CharacterPersona>> {
+        let raw = input.trim();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let slug = slugify(raw);
+        if let Some(p) = self.get_persona(&slug)? {
+            return Ok(Some(p));
+        }
+        let low = raw.to_lowercase();
+        let all = self.list_personas(None)?;
+        if let Some(p) = all
+            .into_iter()
+            .find(|p| p.display_name.to_lowercase() == low)
+        {
+            return Ok(Some(p));
+        }
+        Ok(None)
     }
 
     pub fn upsert_injury(&self, inj: &InjuryRecord) -> Result<()> {

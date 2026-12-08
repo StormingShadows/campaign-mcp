@@ -149,6 +149,10 @@ pub struct ResourcePool {
     pub max: i64,
     #[serde(default)]
     pub unit: String,
+    /// Optional recharge cadence honored by `rest_characters`:
+    /// `"short_rest" | "long_rest" | "daily" | "manual"` (default `None` = legacy refill-on-rest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recharge: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -1162,6 +1166,47 @@ fn default_rel_visibility() -> String {
     "public".to_string()
 }
 
+fn default_persona_status() -> String {
+    "active".to_string()
+}
+
+fn default_persona_vis() -> String {
+    "gm_secret".to_string()
+}
+
+/// First-class social persona / cover identity owned by a single physical character.
+/// Separates social tallies (incoming bonds, faction reputation, obligations, warrants)
+/// from physical state (HP, Qi, stats, body measurements, inventory, location) so NPCs
+/// who do not know the link hold independent emotional attachments without bleed.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CharacterPersona {
+    pub id: String,
+    pub owner_character_id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub cover_role: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default = "default_persona_status")]
+    pub status: String,
+    /// Character IDs who KNOW `id == owner_character_id`.
+    #[serde(default)]
+    pub known_linked_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outfit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_clock_id: Option<String>,
+    #[serde(default)]
+    pub public_summary: String,
+    #[serde(default)]
+    pub gm_notes: String,
+    /// Visibility of the link between this persona and its owner ("gm_secret" default | "public").
+    #[serde(default = "default_persona_vis")]
+    pub visibility: String,
+    #[serde(default)]
+    pub updated_at_world_time: String,
+}
+
 /// Blades-in-the-Dark style Progress Clock / Quest / Threat / Timed Countdown Tracker.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProgressClock {
@@ -1263,6 +1308,8 @@ pub enum EventPayload {
         set_max: Option<i64>,
         #[serde(default)]
         unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recharge: Option<String>,
         #[serde(default)]
         remove: bool,
         #[serde(default)]

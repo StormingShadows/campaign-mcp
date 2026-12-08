@@ -386,8 +386,7 @@ impl CampaignEngine {
         mut member: FactionMember,
     ) -> Result<(FactionRecord, WorldEvent)> {
         let mut f = self.get_faction(faction_id)?;
-        member.character_id = resolve_character_id(&self.db, &member.character_id)
-            .unwrap_or_else(|_| slugify(&member.character_id));
+        member.character_id = resolve_social_entity_id(&self.db, &member.character_id).0;
         let cid = member.character_id.clone();
         if let Some(ex) = f.members.iter_mut().find(|m| m.character_id == cid) {
             *ex = member;
@@ -404,8 +403,7 @@ impl CampaignEngine {
         reason: &str,
     ) -> Result<(FactionRecord, WorldEvent)> {
         let mut f = self.get_faction(faction_id)?;
-        let cid =
-            resolve_character_id(&self.db, character_id).unwrap_or_else(|_| slugify(character_id));
+        let cid = resolve_social_entity_id(&self.db, character_id).0;
         let before = f.members.len();
         f.members.retain(|m| m.character_id != cid);
         if f.members.len() == before {

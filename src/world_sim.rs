@@ -1136,6 +1136,51 @@ fn default_warrant_status() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ObligationRecord {
+    #[serde(default)]
+    pub id: String,
+    /// Entity who holds the favor, debt, oath, or leverage.
+    pub creditor_id: String,
+    /// Entity who owes the favor, debt, oath, or is under leverage.
+    pub debtor_id: String,
+    /// "favor" | "debt" | "oath" | "leverage" | "blackmail" | "sect_duty"
+    #[serde(default = "default_obligation_kind")]
+    pub kind: String,
+    /// Importance/weight (1..=100).
+    #[serde(default = "default_obligation_weight")]
+    pub weight: i64,
+    pub summary: String,
+    /// "public" | "gm_secret"
+    #[serde(default = "default_obligation_visibility")]
+    pub visibility: String,
+    /// "open" | "fulfilled" | "broken" | "forgiven"
+    #[serde(default = "default_obligation_status")]
+    pub status: String,
+    /// Optional deadline in world-clock total hours (triggers OBLIGATION_OVERDUE signal in advance_world).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_world_hours: Option<u64>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub created_at_world_time: String,
+    #[serde(default)]
+    pub updated_at_world_time: String,
+}
+
+fn default_obligation_kind() -> String {
+    "favor".to_string()
+}
+fn default_obligation_weight() -> i64 {
+    30
+}
+fn default_obligation_visibility() -> String {
+    "public".to_string()
+}
+fn default_obligation_status() -> String {
+    "open".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReputationStanding {
     pub entity_id: String,
     pub target_group_id: String,

@@ -376,6 +376,10 @@ pub fn resolve_character_id(db: &CampaignDb, input: &str) -> Result<String> {
     if let Some(m) = all.iter().find(|c| c.name.to_lowercase() == low) {
         return Ok(m.id.clone());
     }
+    // Exact persona slug or display_name -> resolves to physical owner character for mechanical ops
+    if let Ok(Some(persona)) = db.find_persona_by_slug_or_name(raw) {
+        return Ok(persona.owner_character_id);
+    }
     // Partial match on id, name, or title
     let matches: Vec<_> = all
         .iter()
@@ -404,6 +408,33 @@ pub fn resolve_character_id(db: &CampaignDb, input: &str) -> Result<String> {
                 .join(", ")
         )),
     }
+}
+
+/// Resolves an entity ID for social tallies (relations, bonds, faction membership, reputation,
+/// obligations) while STRICTLY PRESERVING registered `CharacterPersona` IDs instead of collapsing
+/// them into the physical owner's character ID.
+pub fn resolve_social_entity_id(db: &CampaignDb, input: &str) -> (String, &'static str) {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return (slugify(raw), "entity");
+    }
+    if let Ok(Some(persona)) = db.find_persona_by_slug_or_name(raw) {
+        return (persona.id, "persona");
+    }
+    let slug = slugify(raw);
+    if db.get_character_baseline(&slug).ok().flatten().is_some() {
+        return (slug, "character");
+    }
+    if db.get_faction(&slug).ok().flatten().is_some() {
+        return (slug, "faction");
+    }
+    if db.get_place_baseline(&slug).ok().flatten().is_some() {
+        return (slug, "place");
+    }
+    if let Ok(cid) = resolve_character_id(db, raw) {
+        return (cid, "character");
+    }
+    (slug, "entity")
 }
 
 /// Resolves an exact slug, case-insensitive name, or unique substring to a Place ID.

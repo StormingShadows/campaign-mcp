@@ -631,14 +631,71 @@ pub(crate) fn tool_manage_law_and_reputation(
                     let (rep, ev) = engine.modify_reputation(&eid, &tid, delta, &notes)?;
                     Ok(json!({ "event_seq": ev.seq, "reputation": rep }))
                 }
+                "remove_reputation" => {
+                    let eid = req_str(args, "entity_id")?;
+                    let tid = req_str(args, "target_group_id")?;
+                    let notes = opt_str(args, "notes")
+                        .or_else(|| opt_str(args, "reason"))
+                        .unwrap_or_default();
+                    let (removed, ev) = engine.remove_reputation(&eid, &tid, &notes)?;
+                    Ok(json!({ "event_seq": ev.seq, "removed": removed, "entity_id": eid, "target_group_id": tid }))
+                }
                 "get_reputation" => {
                     let eid = opt_str(args, "entity_id").map(|s| slugify(&s));
                     let tid = opt_str(args, "target_group_id").map(|s| slugify(&s));
                     let list = engine.db().list_reputations(eid.as_deref(), tid.as_deref())?;
                     Ok(json!({ "count": list.len(), "standings": list }))
                 }
+                "upsert_obligation" => {
+                    let ob = crate::world_sim::ObligationRecord {
+                        id: opt_str(args, "obligation_id")
+                            .or_else(|| opt_str(args, "id"))
+                            .unwrap_or_default(),
+                        creditor_id: req_str(args, "creditor_id")?,
+                        debtor_id: req_str(args, "debtor_id")?,
+                        kind: opt_str(args, "kind").unwrap_or_else(|| "favor".to_string()),
+                        weight: args.get("weight").and_then(|v| v.as_i64()).unwrap_or(30),
+                        summary: req_str(args, "summary")?,
+                        visibility: opt_str(args, "visibility")
+                            .unwrap_or_else(|| "public".to_string()),
+                        status: opt_str(args, "status").unwrap_or_else(|| "open".to_string()),
+                        due_world_hours: args.get("due_world_hours").and_then(|v| v.as_u64()),
+                        notes: opt_str(args, "notes").unwrap_or_default(),
+                        created_at_world_time: String::new(),
+                        updated_at_world_time: String::new(),
+                    };
+                    let (saved, ev) = engine.upsert_obligation(ob)?;
+                    Ok(json!({ "event_seq": ev.seq, "obligation": saved }))
+                }
+                "resolve_obligation" => {
+                    let oid = opt_str(args, "obligation_id")
+                        .or_else(|| opt_str(args, "id"))
+                        .ok_or_else(|| anyhow!("Missing 'obligation_id'"))?;
+                    let st = opt_str(args, "status").unwrap_or_else(|| "fulfilled".to_string());
+                    let notes = opt_str(args, "notes").unwrap_or_default();
+                    let (saved, ev) = engine.resolve_obligation(&oid, &st, &notes)?;
+                    Ok(json!({ "event_seq": ev.seq, "obligation": saved }))
+                }
+                "list_obligations" => {
+                    let eid = opt_str(args, "entity_id").map(|s| slugify(&s));
+                    let cid = opt_str(args, "creditor_id").map(|s| slugify(&s));
+                    let did = opt_str(args, "debtor_id").map(|s| slugify(&s));
+                    let st = opt_str(args, "status");
+                    let inc_gm = args
+                        .get("include_gm_secrets")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let list = engine.db().list_obligations(
+                        eid.as_deref(),
+                        cid.as_deref(),
+                        did.as_deref(),
+                        st.as_deref(),
+                        inc_gm,
+                    )?;
+                    Ok(json!({ "count": list.len(), "obligations": list }))
+                }
                 other => Err(anyhow!(
-                    "Unknown manage_law_and_reputation action '{other}'. Expected: upsert_jurisdiction, check_jurisdiction, record_crime, update_warrant, modify_reputation, get_reputation."
+                    "Unknown manage_law_and_reputation action '{other}'. Expected: upsert_jurisdiction, check_jurisdiction, record_crime, update_warrant, modify_reputation, remove_reputation, get_reputation, upsert_obligation, resolve_obligation, list_obligations."
                 )),
             }
     }

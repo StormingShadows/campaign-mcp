@@ -18,22 +18,22 @@ use crate::mechanics::{
     RandomTable, RulesetProfile, SkillProgressionOutcome, StagedDiscovery, StagedDiscoveryItem,
 };
 use crate::models::{
-    slugify, CampaignMeta, CatalogItem, CharacterBaseline, CharacterProjection, EntityHistoryEntry,
-    EventPayload, GraphRelation, Item, Landmark, LoreEntry, PlaceBaseline, PlaceProjection,
-    ProgressClock, Route, Skill, StatusCondition, StoryAttachment, StoryText, Technique,
-    WorldClock, WorldEvent,
+    slugify, CampaignMeta, CatalogItem, CharacterBaseline, CharacterPersona, CharacterProjection,
+    EntityHistoryEntry, EventPayload, GraphRelation, Item, Landmark, LoreEntry, PlaceBaseline,
+    PlaceProjection, ProgressClock, Route, Skill, StatusCondition, StoryAttachment, StoryText,
+    Technique, WorldClock, WorldEvent,
 };
 use crate::projection::{
     load_all_character_projections, load_all_place_projections, load_character_projection,
     load_place_projection,
 };
 use crate::search::{
-    resolve_character_id, resolve_place_id, search_all, search_attachments_filtered,
-    search_characters, search_events_filtered, search_histories_filtered, search_items_filtered,
-    search_lore_filtered, search_places, search_relations_filtered, search_texts_filtered,
-    AttachmentSearchFilter, CharacterSearchFilter, EventSearchFilter, HistorySearchFilter,
-    ItemSearchFilter, LoreSearchFilter, OmniSearchResult, PlaceSearchFilter, RelationSearchFilter,
-    TextSearchFilter,
+    resolve_character_id, resolve_place_id, resolve_social_entity_id, search_all,
+    search_attachments_filtered, search_characters, search_events_filtered,
+    search_histories_filtered, search_items_filtered, search_lore_filtered, search_places,
+    search_relations_filtered, search_texts_filtered, AttachmentSearchFilter,
+    CharacterSearchFilter, EventSearchFilter, HistorySearchFilter, ItemSearchFilter,
+    LoreSearchFilter, OmniSearchResult, PlaceSearchFilter, RelationSearchFilter, TextSearchFilter,
 };
 use crate::signals::EngineSignal;
 use crate::world_sim::{

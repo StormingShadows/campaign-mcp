@@ -2705,7 +2705,18 @@ async function runOmniSearch() {
 }
 document.getElementById("omniInput").addEventListener("keydown", e => { if (e.key === "Enter") runOmniSearch(); });
 
-function jumpToChar(id) { switchTab("characters"); selectChar(id); }
+function jumpToChar(id) {
+  const p = (STATE.allPersonas || []).find(x => x.id === id);
+  if (p) {
+    STATE.bondScopeFilter = STATE.bondScopeFilter || {};
+    STATE.bondScopeFilter[p.owner_character_id] = p.id;
+    switchTab("characters");
+    selectChar(p.owner_character_id);
+    return;
+  }
+  switchTab("characters");
+  selectChar(id);
+}
 function jumpToPlace(id) { switchTab("places"); selectPlace(id); }
 function jumpToItem(id) { switchTab("items"); selectItem(id); }
 function jumpToLore(id) { switchTab("lore"); selectLore(id); }
@@ -2763,6 +2774,13 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
   STATE.charCache[b.id] = { equipment: c.equipment || [], profile: data.profile || null, equipment_fit: eqFit };
   const logs = data.character.event_log || [];
   const rels = data.relations || [];
+  const personas = data.personas || [];
+  const allPersonas = data.all_personas || [];
+  const activePersona = data.active_persona || null;
+  const reputations = data.reputations || [];
+  const obligations = data.obligations || [];
+  STATE.allPersonas = allPersonas;
+  STATE.lastCharPayload = data;
   const tracks = data.progression_tracks || [];
   const ladders = data.progression_ladders || [];
   const manuals = data.manuals || [];
@@ -2806,6 +2824,11 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
       <div>
         <h2 style="margin:0;">${esc(b.name)} <span class="muted" style="font-weight:400;">${esc(b.title ? '— ' + b.title : '')}</span></h2>
         <div class="muted" style="font-size:12px;">ID: <span class="mono">${esc(b.id)}</span> &bull; ${esc(b.origin)} &bull; ${esc(b.archetype)} &bull; Faction: ${esc(b.faction || 'None')}</div>
+        ${activePersona ? `<div style="margin-top:6px;" class="row">
+          <span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;font-weight:700;">&#127917; Active Cover Persona: ${esc(activePersona.display_name)} (${esc(activePersona.id)})</span>
+          <span class="muted" style="font-size:11.5px;">${esc(activePersona.cover_role || "")}</span>
+          <button class="sm" onclick="setActivePersonaUi('${escJs(b.id)}','')">Return to True Identity</button>
+        </div>` : ""}
       </div>
       <div class="row">
         <button class="sm" onclick="viewDocModal('characters/${esc(b.id)}.md')">View Compiled .md</button>
@@ -2922,7 +2945,10 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
       </div>
     </div>
 
-    ${renderCharEmotionsAndBondsHtml(b.id, data.profile, data.derived_mood || 'Composed', rels, data.bond_stages || [])}
+    ${renderCharQuirksAndTastesHtml(data.profile)}
+    ${renderCharPersonasHtml(b.id, personas, activePersona, "char")}
+    ${renderCharEmotionsAndBondsHtml(b.id, data.profile, data.derived_mood || 'Composed', rels, data.bond_stages || [], personas, allPersonas, "char")}
+    ${renderCharStandingAndObligationsHtml(b.id, personas, reputations, obligations)}
 
     <div class="section-banner"><span>1. Initial / Baseline Profile (Immutable Reference)</span><span class="muted">${esc(b.created_at_world_time)}</span></div>
     <div style="font-size:12.5px; line-height:1.5;">
@@ -2939,19 +2965,220 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
   `;
 }
 
-function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bondStages) {
+function renderCharQuirksAndTastesHtml(profile) {
+  if (!profile) return "";
+  const quirks = profile.quirks || [];
+  const habits = profile.habits || [];
+  const likes = profile.likes || [];
+  const dislikes = profile.dislikes || [];
+  const fears = profile.fears || [];
+  const temp = profile.temperament || "";
+  if (!temp && !quirks.length && !habits.length && !likes.length && !dislikes.length && !fears.length) return "";
+  const chipList = (items, style) => items.map(x => `<span class="pill" style="white-space:normal; line-height:1.35; ${style}">${esc(x)}</span>`).join(" ");
+  return `<div class="card" style="background:var(--bg2); padding:12px; margin:12px 0;">
+    <h3 style="margin:0 0 8px 0;">Temperament, Quirks &amp; Personal Tastes</h3>
+    ${temp ? `<div style="font-size:12.5px; margin-bottom:8px;"><strong>Temperament:</strong> ${esc(temp)}</div>` : ""}
+    ${quirks.length ? `<div style="margin-bottom:6px; font-size:12px;"><strong class="muted">Quirks &amp; Tells:</strong><div class="row" style="gap:5px; margin-top:4px; flex-wrap:wrap;">${chipList(quirks, "background:#1e293b;border:1px solid #38bdf8;color:#e0f2fe;")}</div></div>` : ""}
+    ${habits.length ? `<div style="margin-bottom:6px; font-size:12px;"><strong class="muted">Habits:</strong><div class="row" style="gap:5px; margin-top:4px; flex-wrap:wrap;">${chipList(habits, "background:#1e293b;border:1px solid #64748b;color:#e2e8f0;")}</div></div>` : ""}
+    <div class="grid-2" style="gap:8px; margin-top:6px;">
+      ${likes.length ? `<div style="font-size:12px;"><strong style="color:#34d399;">Likes:</strong><div class="row" style="gap:5px; margin-top:4px; flex-wrap:wrap;">${chipList(likes, "background:#064e3b;border:1px solid #10b981;color:#d1fae5;")}</div></div>` : ""}
+      ${dislikes.length ? `<div style="font-size:12px;"><strong style="color:#f87171;">Dislikes:</strong><div class="row" style="gap:5px; margin-top:4px; flex-wrap:wrap;">${chipList(dislikes, "background:#7f1d1d;border:1px solid #ef4444;color:#fee2e2;")}</div></div>` : ""}
+    </div>
+    ${fears.length ? `<div style="margin-top:6px; font-size:12px;"><strong style="color:#fbbf24;">Fears:</strong> ${fears.map(f => esc(f)).join(" &bull; ")}</div>` : ""}
+  </div>`;
+}
+
+function renderCharPersonasHtml(charId, personas, activePersona, ctxMode) {
+  const list = personas || [];
+  const pfx = ctxMode === "pc" ? "pc_per" : "ch_per";
+  const allCharOpts = (STATE.characters || []).filter(c => c.id !== charId)
+    .map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`).join("");
+
+  const cardsHtml = list.length ? list.map((p, idx) => {
+    const known = p.known_linked_by || [];
+    const knownHtml = known.length
+      ? known.map(k => `<a class="pill" style="cursor:pointer; background:#0f766e; color:#ccfbf1; border:1px solid #14b8a6;" onclick="jumpToChar('${escJs(k)}')">&#10003; ${esc(k)}</a>`).join(" ")
+      : `<span class="muted" style="font-size:11.5px;">Nobody yet (fully compartmentalized)</span>`;
+    return `<div style="background:var(--bg); border:1px solid ${p.active ? "#a855f7" : "var(--border)"}; border-radius:8px; padding:10px; margin-bottom:8px;">
+      <div class="row" style="justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <div class="row" style="gap:6px; align-items:center;">
+          <strong style="font-size:14px;">&#127917; ${esc(p.display_name)}</strong>
+          <span class="pill mono">${esc(p.id)}</span>
+          ${p.active ? `<span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;font-weight:700;">ACTIVE COVER</span>` : `<span class="pill">${esc(p.status || "dormant")}</span>`}
+          ${p.cover_role ? `<span class="muted" style="font-size:12px;">${esc(p.cover_role)}</span>` : ""}
+        </div>
+        <div class="row" style="gap:5px;">
+          ${p.active
+            ? `<button class="sm" onclick="setActivePersonaUi('${escJs(charId)}','','${ctxMode}')">Return to True Identity</button>`
+            : `<button class="sm primary" onclick="setActivePersonaUi('${escJs(charId)}','${escJs(p.id)}','${ctxMode}')">Activate Cover</button>`}
+        </div>
+      </div>
+      ${p.public_summary ? `<div style="font-size:12px; margin-top:5px;">${esc(p.public_summary)}</div>` : ""}
+      ${p.gm_notes ? `<div class="muted" style="font-size:11.5px; margin-top:4px; padding:5px 8px; background:rgba(168,85,247,0.08); border-left:2px solid #a855f7; border-radius:4px;"><strong>GM Cover Notes:</strong> ${esc(p.gm_notes)}</div>` : ""}
+      <div style="margin-top:7px; font-size:12px;">
+        <strong class="muted">NPCs Who Know <code>${esc(p.id)} == ${esc(charId)}</code> (${known.length}):</strong>
+        <div class="row" style="gap:5px; margin-top:4px; flex-wrap:wrap;">${knownHtml}</div>
+      </div>
+      <div class="row" style="margin-top:8px; padding-top:7px; border-top:1px solid rgba(255,255,255,0.06); gap:6px; flex-wrap:wrap;">
+        <select id="${pfx}_rev_obs_${idx}" style="width:210px; font-size:11.5px;">
+          <option value="">Select NPC to reveal identity to...</option>
+          ${allCharOpts}
+        </select>
+        <input id="${pfx}_rev_rsn_${idx}" placeholder="How they discovered the link..." style="flex:1; min-width:160px; font-size:11.5px;" />
+        <button class="sm danger" onclick="revealPersonaUi('${escJs(charId)}','${escJs(p.id)}','${pfx}_rev_obs_${idx}','${pfx}_rev_rsn_${idx}','${ctxMode}')">Reveal Identity (Check Collision)</button>
+      </div>
+    </div>`;
+  }).join("") : `<div class="muted" style="font-size:12px; margin-bottom:8px;">No cover personas registered for this character yet.</div>`;
+
+  const bodyHtml = `${cardsHtml}
+    <details style="margin-top:6px;">
+      <summary class="muted" style="font-size:12px; cursor:pointer;">+ Register / Update Cover Persona</summary>
+      <div class="form-grid" style="margin-top:8px;">
+        <label>Persona Slug ID<input id="${pfx}_new_id" placeholder="e.g. shen-qinglan" /></label>
+        <label>Display Name<input id="${pfx}_new_name" placeholder="e.g. Shen Qinglan (沈清岚)" /></label>
+        <label>Cover Role<input id="${pfx}_new_role" placeholder="e.g. Hall of Still Waters Inner Disciple" /></label>
+        <label>Activate Immediately?<select id="${pfx}_new_active"><option value="true">Yes (Active Cover)</option><option value="false">No (Dormant)</option></select></label>
+        <label class="full">Public Cover Summary<input id="${pfx}_new_pub" placeholder="What unaware NPCs see..." /></label>
+        <label class="full">GM Cover Notes<input id="${pfx}_new_gm" placeholder="Exposure risks, tells, compartmentalization rules..." /></label>
+      </div>
+      <div style="margin-top:8px;"><button class="sm primary" onclick="upsertPersonaUi('${escJs(charId)}','${pfx}','${ctxMode}')">Save Persona</button></div>
+    </details>`;
+
+  if (!list.length && ctxMode === "char") {
+    return `<details class="card" style="background:var(--bg2); padding:10px 12px; margin:10px 0;">
+      <summary style="cursor:pointer; font-weight:700; font-size:13px;">&#127917; Cover Personas &amp; Aliases (0)</summary>
+      <div style="margin-top:8px;">${bodyHtml}</div>
+    </details>`;
+  }
+
+  return `<div class="card" style="background:var(--bg2); padding:12px; margin:12px 0; border-color:rgba(168,85,247,0.4);">
+    <div class="row" style="justify-content:space-between; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+      <div class="row" style="gap:8px; align-items:center;">
+        <h3 style="margin:0;">&#127917; Personas &amp; Cover Identities (${list.length})</h3>
+        ${activePersona ? `<span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;">Presenting as: ${esc(activePersona.display_name)}</span>` : `<span class="pill">Presenting as True Identity</span>`}
+      </div>
+      <span class="muted" style="font-size:11px;">Unaware NPCs hold isolated emotional attachments per persona</span>
+    </div>
+    ${bodyHtml}
+  </div>`;
+}
+
+function renderCharStandingAndObligationsHtml(charId, personas, reputations, obligations) {
+  const reps = reputations || [];
+  const obs = obligations || [];
+  if (!reps.length && !obs.length) return "";
+  const personaIds = new Set((personas || []).map(p => p.id));
+  const scopeBadge = (eid) => personaIds.has(eid)
+    ? `<span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;">&#127917; ${esc(eid)}</span>`
+    : `<span class="pill">👤 ${esc(eid)}</span>`;
+
+  return `<div class="grid-2" style="margin:12px 0;">
+    <div class="card" style="background:var(--bg2); padding:12px;">
+      <h3 style="margin:0 0 8px 0;">Faction Reputation by Identity (${reps.length})</h3>
+      ${reps.length ? `<table><tr><th>Identity</th><th>Faction / Group</th><th>Score</th><th>Notes</th></tr>` +
+        reps.map(r => `<tr>
+          <td>${scopeBadge(r.entity_id)}</td>
+          <td class="mono">${esc(r.target_group_id)}</td>
+          <td><span class="pill ${r.score >= 0 ? 'buff' : 'debuff'}">${r.score > 0 ? '+' + r.score : r.score} (${esc(r.tier || '')})</span></td>
+          <td class="muted" style="font-size:11.5px;">${esc(r.notes || '')}</td>
+        </tr>`).join("") + `</table>` : '<div class="muted" style="font-size:12px;">No faction reputations recorded.</div>'}
+    </div>
+    <div class="card" style="background:var(--bg2); padding:12px;">
+      <h3 style="margin:0 0 8px 0;">Structured Oaths, Favors &amp; Leverage (${obs.length})</h3>
+      ${obs.length ? obs.map(o => `<div style="background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:7px 9px; margin-bottom:6px; font-size:12px;">
+        <div class="row" style="justify-content:space-between; gap:6px; flex-wrap:wrap;">
+          <div class="row" style="gap:5px;">
+            <span class="pill">${esc(o.kind)}</span>
+            <span class="pill">wt ${o.weight}/100</span>
+            ${o.visibility === "gm_secret" ? `<span class="pill warn">GM Secret</span>` : ""}
+            <span class="pill">${esc(o.status)}</span>
+          </div>
+          <span class="mono muted" style="font-size:11px;">${esc(o.debtor_id)} &rarr; ${esc(o.creditor_id)}</span>
+        </div>
+        <div style="margin-top:4px;">${esc(o.summary)}</div>
+      </div>`).join("") : '<div class="muted" style="font-size:12px;">No active obligations recorded.</div>'}
+    </div>
+  </div>`;
+}
+
+function setBondScopeFilter(charId, scope, ctxMode) {
+  STATE.bondScopeFilter = STATE.bondScopeFilter || {};
+  STATE.bondScopeFilter[charId] = scope;
+  if (ctxMode === "pc") {
+    renderPlayerCharacter();
+  } else {
+    selectChar(charId, null, true);
+  }
+}
+
+function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bondStages, ownedPersonas, allPersonas, ctxMode) {
   const es = (profile && profile.emotional_state) || {};
   const moodStr = derivedMood || es.dominant_mood || "Composed";
   const moodLower = moodStr.toLowerCase();
   const moodBg = moodLower.includes("furious") || moodLower.includes("angry")
     ? "#7f1d1d;color:#fecaca;border:1px solid #ef4444"
-    : (moodLower.includes("irritat") || moodLower.includes("exasperat") || moodLower.includes("wary") || moodLower.includes("anxious")
+    : (moodLower.includes("irritat") || moodLower.includes("exasperat") || moodLower.includes("wary") || moodLower.includes("anxious") || moodLower.includes("taut") || moodLower.includes("alert")
       ? "#78350f;color:#fde68a;border:1px solid #f59e0b"
-      : (moodLower.includes("warm") || moodLower.includes("pleased")
+      : (moodLower.includes("warm") || moodLower.includes("pleased") || moodLower.includes("serene") || moodLower.includes("approving") || moodLower.includes("proud")
         ? "#064e3b;color:#a7f3d0;border:1px solid #10b981"
-        : (moodLower.includes("fluster") || moodLower.includes("melanchol") || moodLower.includes("wistful")
+        : (moodLower.includes("fluster") || moodLower.includes("melanchol") || moodLower.includes("wistful") || moodLower.includes("weary")
           ? "#4c1d95;color:#ddd6fe;border:1px solid #8b5cf6"
           : "#1e293b;color:#e2e8f0;border:1px solid #475569")));
+
+  const personaById = {};
+  (allPersonas || STATE.allPersonas || []).forEach(p => { personaById[p.id] = p; });
+  const myPersonas = ownedPersonas || [];
+  const myPersonaIds = new Set(myPersonas.map(p => p.id));
+
+  // Detect dual-identity attachments when viewing an NPC who has bonds to BOTH a persona AND its true owner while unaware!
+  const dualIdentityAlerts = [];
+  const allRels = rels || [];
+  Object.values(personaById).forEach(p => {
+    if (p.owner_character_id === charId) return;
+    const hasToPersona = allRels.some(r => r.source_id === charId && r.target_id === p.id);
+    const hasToOwner = allRels.some(r => r.source_id === charId && r.target_id === p.owner_character_id);
+    const knowsLink = (p.known_linked_by || []).includes(charId);
+    if (hasToPersona && hasToOwner && !knowsLink) {
+      dualIdentityAlerts.push({ persona: p, mode: "dual_unaware" });
+    } else if ((hasToPersona || hasToOwner) && knowsLink) {
+      dualIdentityAlerts.push({ persona: p, mode: "aware" });
+    } else if (hasToPersona && !knowsLink) {
+      dualIdentityAlerts.push({ persona: p, mode: "persona_only_unaware" });
+    }
+  });
+
+  const personaIsolationBannerHtml = dualIdentityAlerts.map(a => {
+    if (a.mode === "dual_unaware") {
+      return `<div style="margin-bottom:8px; padding:8px 10px; border-radius:7px; background:rgba(245,158,11,0.14); border:1px solid #f59e0b; font-size:12px;">
+        <strong style="color:#fde68a;">&#9888;&#65039; Dual-Identity Attachment Split (Persona Isolation Active):</strong>
+        <span class="mono">${esc(charId)}</span> holds <strong>separate emotional attachments</strong> toward
+        <strong>&#127917; ${esc(a.persona.display_name)}</strong> (<code>${esc(a.persona.id)}</code>) AND toward
+        <strong>${esc(a.persona.owner_character_id)}</strong> — and <strong>does not know they are the same person</strong>.
+        Adjust each bond independently below.
+      </div>`;
+    }
+    if (a.mode === "aware") {
+      return `<div style="margin-bottom:8px; padding:7px 10px; border-radius:7px; background:rgba(20,184,166,0.12); border:1px solid #14b8a6; font-size:12px;">
+        <strong style="color:#99f6e4;">&#10003; Persona-Aware NPC:</strong>
+        <span class="mono">${esc(charId)}</span> <strong>KNOWS</strong> <code>${esc(a.persona.id)} == ${esc(a.persona.owner_character_id)}</code> (maintains cover in front of unaware witnesses).
+      </div>`;
+    }
+    return `<div style="margin-bottom:8px; padding:7px 10px; border-radius:7px; background:rgba(168,85,247,0.12); border:1px solid #a855f7; font-size:12px;">
+      <strong style="color:#ddd6fe;">&#127917; Cover-Persona Only:</strong>
+      <span class="mono">${esc(charId)}</span> only knows <strong>${esc(a.persona.display_name)}</strong> (<code>${esc(a.persona.id)}</code>) and does not know true identity <code>${esc(a.persona.owner_character_id)}</code>.
+    </div>`;
+  }).join("");
+
+  // Optional identity-scope filter tabs when viewing a character who owns personas (e.g. Yan Shichuan)
+  const activeScope = (STATE.bondScopeFilter && STATE.bondScopeFilter[charId]) || "all";
+  const scopeTabsHtml = myPersonas.length ? `<div class="row" style="gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+    <button class="sm ${activeScope === 'all' ? 'primary' : ''}" onclick="setBondScopeFilter('${escJs(charId)}','all','${ctxMode || 'char'}')">All Bonds (${allRels.length})</button>
+    <button class="sm ${activeScope === charId ? 'primary' : ''}" onclick="setBondScopeFilter('${escJs(charId)}','${escJs(charId)}','${ctxMode || 'char'}')">&#128100; True Identity: ${esc(charId)} (${allRels.filter(r => r.source_id === charId || r.target_id === charId).length})</button>
+    ${myPersonas.map(p => {
+      const cnt = allRels.filter(r => r.source_id === p.id || r.target_id === p.id).length;
+      return `<button class="sm ${activeScope === p.id ? 'primary' : ''}" style="${activeScope === p.id ? 'background:#6d28d9;border-color:#a855f7;' : ''}" onclick="setBondScopeFilter('${escJs(charId)}','${escJs(p.id)}','${ctxMode || 'char'}')">&#127917; Persona: ${esc(p.display_name)} (${cnt})</button>`;
+    }).join("")}
+  </div>` : "";
 
   const personalAxes = [
     ["Warmth", es.warmth || 0, "#10b981"],
@@ -2985,7 +3212,7 @@ function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bond
           `<div style="padding:3px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
             <span class="mono muted">${esc(tr.world_time || "")}</span>
             <span class="pill" style="margin:0 4px;">${esc(tr.emotion)} ${tr.delta > 0 ? "+" + tr.delta : tr.delta}</span>
-            ${tr.source_entity_id ? `<span class="muted">(${esc(tr.source_entity_id)})</span> ` : ""}
+            ${tr.source_entity_id ? `<span class="pill" style="${personaById[tr.source_entity_id] ? 'background:#4c1d95;color:#ede9fe;' : ''}">${personaById[tr.source_entity_id] ? '&#127917; ' : ''}${esc(tr.source_entity_id)}</span> ` : ""}
             <span>${esc(tr.reason || "")}</span>
           </div>`).join("")}</div></details>`
     : "";
@@ -3008,10 +3235,21 @@ function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bond
   ];
   const axisOpts = bondAxisMeta.map(([k, l]) => `<option value="${k}">${l}</option>`).join("");
 
-  const bondCardsHtml = (rels || []).map((r, idx) => {
-    const isOutgoing = r.source_id === charId;
+  const pfx = ctxMode === "pc" ? "pc_bd" : "ch_bd";
+  const filteredIndexed = allRels.map((r, idx) => ({ r, idx })).filter(({ r }) => {
+    if (!myPersonas.length || activeScope === "all") return true;
+    return r.source_id === activeScope || r.target_id === activeScope;
+  });
+
+  const bondCardsHtml = filteredIndexed.map(({ r, idx }) => {
+    const isMyPersonaTarget = myPersonaIds.has(r.target_id);
+    const isMyPersonaSource = myPersonaIds.has(r.source_id);
+    const isOutgoing = r.source_id === charId || isMyPersonaSource;
     const otherId = isOutgoing ? r.target_id : r.source_id;
     const dirArrow = isOutgoing ? "&rarr;" : "&larr;";
+    const targetPersona = personaById[r.target_id] || null;
+    const isPersonaEdge = Boolean(targetPersona || r.target_kind === "persona" || isMyPersonaTarget || isMyPersonaSource);
+    const otherPersona = personaById[otherId] || null;
     const dims = r.dimensions || {};
     const stage = (bondStages && bondStages[idx]) ? bondStages[idx] : (dims.bond_stage || "Acquaintance");
     const stLow = stage.toLowerCase();
@@ -3024,6 +3262,16 @@ function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bond
           : (stLow.includes("irritat") || stLow.includes("wary") || stLow.includes("watchful")
             ? "background:#78350f;color:#fde68a;border:1px solid #f59e0b;"
             : "background:#1e293b;color:#cbd5e1;border:1px solid #475569;")));
+
+    const scopePill = isMyPersonaTarget
+      ? `<span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;">&#127917; Toward Persona: ${esc(r.target_id)}</span>`
+      : (targetPersona
+        ? `<span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;">&#127917; Cover Persona (${esc(targetPersona.display_name)})</span>`
+        : (myPersonas.length && !isOutgoing
+          ? `<span class="pill" style="background:#1e293b;color:#cbd5e1;border:1px solid #64748b;">&#128100; Toward True Identity</span>`
+          : (Object.values(personaById).some(p => p.owner_character_id === r.target_id && !(p.known_linked_by || []).includes(r.source_id))
+            ? `<span class="pill warn" title="Unaware of active cover persona">&#128100; True Identity Only (Isolated)</span>`
+            : "")));
 
     const activeMeters = bondAxisMeta.filter(([k]) => dims[k] != null && dims[k] > 0);
     const metersHtml = activeMeters.length
@@ -3055,32 +3303,40 @@ function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bond
           }).join("")}</div></details>`
       : "";
 
-    const cidSafe = `bond_${idx}`;
-    return `<div style="background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; margin-bottom:8px;">
+    const cidSafe = `${pfx}_bond_${idx}`;
+    return `<div style="background:var(--bg); border:1px solid ${isPersonaEdge ? 'rgba(168,85,247,0.5)' : 'var(--border)'}; border-radius:8px; padding:10px; margin-bottom:8px;">
       <div class="row" style="justify-content:space-between; gap:8px; flex-wrap:wrap;">
-        <div class="row" style="gap:6px; align-items:center;">
+        <div class="row" style="gap:6px; align-items:center; flex-wrap:wrap;">
           <span class="muted">${dirArrow}</span>
-          <a style="font-weight:700; cursor:pointer;" onclick="jumpToChar('${escJs(otherId)}')">${esc(otherId)}</a>
+          <a style="font-weight:700; cursor:pointer;" onclick="jumpToChar('${escJs(otherId)}')">${otherPersona ? '&#127917; ' + esc(otherPersona.display_name) + ' (' + esc(otherId) + ')' : esc(otherId)}</a>
           <span class="pill">${esc(r.relation_type)}</span>
+          ${r.strength != null ? `<span class="pill mono">${r.strength > 0 ? '+' + r.strength : r.strength}</span>` : ""}
           <span class="pill" style="${stageStyle}">${esc(stage)}</span>
+          ${scopePill}
           ${r.visibility === "gm_secret" ? `<span class="pill warn" title="Hidden from Player POV">GM Secret</span>` : ""}
         </div>
         <span class="muted mono" style="font-size:10.5px;">${esc(r.updated_at_world_time || "")}</span>
       </div>
       ${r.notes ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">${esc(r.notes)}</div>` : ""}
       ${metersHtml}
-      ${isOutgoing ? `
       <div class="row" style="margin-top:8px; padding-top:7px; border-top:1px solid rgba(255,255,255,0.06); gap:5px; flex-wrap:wrap;">
-        <select id="${cidSafe}_ax" style="width:125px; font-size:11.5px;">${axisOpts}</select>
-        <input id="${cidSafe}_rsn" placeholder="Reason for shift..." style="flex:1; min-width:130px; font-size:11.5px;" />
-        <button class="sm danger" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',-10)">-10</button>
-        <button class="sm" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',-3)">-3</button>
-        <button class="sm primary" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',3)">+3</button>
-        <button class="sm primary" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',10)">+10</button>
-      </div>` : ""}
+        <span class="muted" style="font-size:10.5px;">${esc(r.source_id)} &rarr; ${esc(r.target_id)}:</span>
+        <select id="${cidSafe}_ax" style="width:120px; font-size:11.5px;">${axisOpts}</select>
+        <input id="${cidSafe}_rsn" placeholder="Reason for shift..." style="flex:1; min-width:120px; font-size:11.5px;" />
+        <button class="sm danger" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',-10,'${escJs(charId)}','${ctxMode || 'char'}')">-10</button>
+        <button class="sm" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',-3,'${escJs(charId)}','${ctxMode || 'char'}')">-3</button>
+        <button class="sm primary" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',3,'${escJs(charId)}','${ctxMode || 'char'}')">+3</button>
+        <button class="sm primary" onclick="applyBondShift('${escJs(r.source_id)}','${escJs(r.target_id)}','${escJs(r.relation_type)}','${cidSafe}',10,'${escJs(charId)}','${ctxMode || 'char'}')">+10</button>
+      </div>
       ${histHtml}
     </div>`;
   }).join("");
+
+  const targetDatalistId = `${pfx}_bond_targets`;
+  const targetOptions = [
+    ...(Object.values(personaById).map(p => `<option value="${esc(p.id)}">🎭 Persona: ${esc(p.display_name)} (owner: ${esc(p.owner_character_id)})</option>`)),
+    ...((STATE.characters || []).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`))
+  ].join("");
 
   return `<div class="card" style="background:var(--bg2); padding:12px; margin:12px 0;">
     <div class="row" style="justify-content:space-between; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
@@ -3092,7 +3348,7 @@ function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bond
     </div>
     ${personalBarsHtml}
     <div class="row" style="margin-top:8px; padding:7px 8px; background:var(--bg); border-radius:6px; gap:6px; flex-wrap:wrap;">
-      <select id="em_axis" style="width:130px; font-size:12px;">
+      <select id="${pfx}_em_axis" style="width:130px; font-size:12px;">
         <option value="warmth">Warmth</option>
         <option value="anger">Anger</option>
         <option value="anxiety">Anxiety</option>
@@ -3102,95 +3358,150 @@ function renderCharEmotionsAndBondsHtml(charId, profile, derivedMood, rels, bond
         <option value="curiosity">Curiosity</option>
         <option value="amusement">Amusement</option>
       </select>
-      <input id="em_delta" type="number" value="10" style="width:68px; font-size:12px;" title="Delta (-100 to +100)" />
-      <input id="em_reason" placeholder="Reason for mood shift..." style="flex:1; min-width:150px; font-size:12px;" />
-      <button class="sm primary" onclick="applyCharEmotionShift('${escJs(charId)}')">Shift Mood</button>
+      <input id="${pfx}_em_delta" type="number" value="10" style="width:68px; font-size:12px;" title="Delta (-100 to +100)" />
+      <input id="${pfx}_em_reason" placeholder="Reason for mood shift..." style="flex:1; min-width:150px; font-size:12px;" />
+      <button class="sm primary" onclick="applyCharEmotionShift('${escJs(charId)}','${pfx}','${ctxMode || 'char'}')">Shift Mood</button>
     </div>
     ${triggersHtml}
 
     <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border);">
       <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-        <strong style="font-size:13px;">Interpersonal Bonds &amp; Knowledge Graph (${(rels || []).length})</strong>
+        <strong style="font-size:13px;">Interpersonal Bonds &amp; Persona Attachments (${filteredIndexed.length}/${allRels.length})</strong>
         <span class="muted" style="font-size:11px;">Gradual inertia active on slow-burn axes</span>
       </div>
-      ${bondCardsHtml || '<div class="muted" style="font-size:12px; margin-bottom:8px;">No tracked bonds yet.</div>'}
+      ${personaIsolationBannerHtml}
+      ${scopeTabsHtml}
+      ${bondCardsHtml || '<div class="muted" style="font-size:12px; margin-bottom:8px;">No tracked bonds in this view.</div>'}
+      <datalist id="${targetDatalistId}">${targetOptions}</datalist>
       <div class="row" style="margin-top:8px; padding:8px; background:var(--bg); border-radius:6px; gap:6px; flex-wrap:wrap;">
-        <input id="nb_target" placeholder="Target character slug (e.g. yan-shichuan)" style="width:185px; font-size:12px;" />
-        <input id="nb_type" placeholder="Relation type (e.g. mentor, confidant)" value="bond" style="width:140px; font-size:12px;" />
-        <select id="nb_axis" style="width:125px; font-size:12px;">${axisOpts}</select>
-        <input id="nb_delta" type="number" value="10" style="width:64px; font-size:12px;" />
-        <input id="nb_reason" placeholder="Initial impression / reason..." style="flex:1; min-width:140px; font-size:12px;" />
-        <button class="sm primary" onclick="createNewBondShift('${escJs(charId)}')">+ Track Bond</button>
+        <input id="${pfx}_nb_target" list="${targetDatalistId}" placeholder="Target character or 🎭 persona (e.g. shen-qinglan)" style="width:225px; font-size:12px;" />
+        <input id="${pfx}_nb_type" placeholder="Relation type (e.g. INNER_HALL_JUNIOR)" value="bond" style="width:155px; font-size:12px;" />
+        <select id="${pfx}_nb_axis" style="width:120px; font-size:12px;">${axisOpts}</select>
+        <input id="${pfx}_nb_delta" type="number" value="10" style="width:64px; font-size:12px;" />
+        <input id="${pfx}_nb_reason" placeholder="Initial impression / reason..." style="flex:1; min-width:130px; font-size:12px;" />
+        <button class="sm primary" onclick="createNewBondShift('${escJs(charId)}','${pfx}','${ctxMode || 'char'}')">+ Track Bond</button>
       </div>
     </div>
   </div>`;
 }
 
-async function applyCharEmotionShift(cid) {
-  const emotion = document.getElementById("em_axis")?.value || "warmth";
-  const delta = parseInt(document.getElementById("em_delta")?.value || "0", 10);
-  const reason = (document.getElementById("em_reason")?.value || "").trim();
-  if (!delta) return;
-  const res = await fetch("/api/characters/emotion", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ character_id: cid, emotion, delta, reason }),
-  });
-  if (!res.ok) { toast("Failed to update mood."); return; }
-  const data = await res.json();
-  toast(`Mood updated: ${data.dominant_mood || "updated"}`);
-  selectChar(cid);
+async function setActivePersonaUi(charId, personaId, ctxMode) {
+  try {
+    const data = await api("/api/personas/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ character_id: charId, persona_id: personaId || "" }),
+    });
+    toast(data.summary || "Updated active cover persona.");
+    if (ctxMode === "pc") loadPlayerCharacter(charId); else selectChar(charId);
+  } catch (e) { toast("Persona switch failed: " + e.message); }
 }
 
-async function applyBondShift(sourceId, targetId, relationType, prefix, delta) {
-  const axis = document.getElementById(prefix + "_ax")?.value || "affection";
-  const reason = (document.getElementById(prefix + "_rsn")?.value || "").trim();
-  const res = await fetch("/api/relations/adjust_bond", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      source_id: sourceId,
-      target_id: targetId,
-      relation_type: relationType,
-      axis,
-      delta,
-      gradual: true,
-      also_shift_mood: true,
-      reason,
-    }),
-  });
-  if (!res.ok) { toast("Failed to adjust bond."); return; }
-  const data = await res.json();
-  toast(`Bond shifted (${axis} ${delta > 0 ? "+" + delta : delta}) -> ${data.bond_stage || ""}`);
-  selectChar(sourceId);
+async function upsertPersonaUi(charId, pfx, ctxMode) {
+  try {
+    const persona_id = (document.getElementById(pfx + "_new_id")?.value || "").trim();
+    const display_name = (document.getElementById(pfx + "_new_name")?.value || "").trim();
+    const cover_role = (document.getElementById(pfx + "_new_role")?.value || "").trim();
+    const active = (document.getElementById(pfx + "_new_active")?.value || "false") === "true";
+    const public_summary = (document.getElementById(pfx + "_new_pub")?.value || "").trim();
+    const gm_notes = (document.getElementById(pfx + "_new_gm")?.value || "").trim();
+    if (!persona_id && !display_name) { toast("Enter a persona slug or display name."); return; }
+    const data = await api("/api/personas/upsert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ character_id: charId, persona_id, display_name, cover_role, active, public_summary, gm_notes }),
+    });
+    toast(data.summary || "Saved cover persona.");
+    if (ctxMode === "pc") loadPlayerCharacter(charId); else selectChar(charId);
+  } catch (e) { toast("Failed to save persona: " + e.message); }
 }
 
-async function createNewBondShift(sourceId) {
-  const targetId = (document.getElementById("nb_target")?.value || "").trim();
-  const relationType = (document.getElementById("nb_type")?.value || "bond").trim();
-  const axis = document.getElementById("nb_axis")?.value || "warmth";
-  const delta = parseInt(document.getElementById("nb_delta")?.value || "10", 10);
-  const reason = (document.getElementById("nb_reason")?.value || "").trim();
-  if (!targetId) { toast("Enter a target character slug."); return; }
-  const res = await fetch("/api/relations/adjust_bond", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      source_id: sourceId,
-      target_id: targetId,
-      relation_type: relationType,
-      axis,
-      delta,
-      gradual: true,
-      also_shift_mood: true,
-      visibility: "gm_secret",
-      reason,
-    }),
-  });
-  if (!res.ok) { toast("Failed to create bond."); return; }
-  const data = await res.json();
-  toast(`Bond tracked -> ${data.bond_stage || ""}`);
-  selectChar(sourceId);
+async function revealPersonaUi(charId, personaId, obsSelId, rsnInputId, ctxMode) {
+  try {
+    const observer_id = (document.getElementById(obsSelId)?.value || "").trim();
+    const reason = (document.getElementById(rsnInputId)?.value || "").trim();
+    if (!observer_id) { toast("Select an NPC to reveal this cover persona to."); return; }
+    const data = await api("/api/personas/reveal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ persona_id: personaId, observer_id, reason }),
+    });
+    const colMsg = data.dual_attachment_collision
+      ? ` DUAL-ATTACHMENT COLLISION! ${observer_id} held bonds to BOTH identities!`
+      : "";
+    toast((data.summary || "Persona revealed.") + colMsg);
+    if (ctxMode === "pc") loadPlayerCharacter(charId); else selectChar(charId);
+  } catch (e) { toast("Reveal failed: " + e.message); }
+}
+
+async function applyCharEmotionShift(cid, pfx, ctxMode) {
+  try {
+    const p = pfx || "ch_bd";
+    const emotion = document.getElementById(p + "_em_axis")?.value || "warmth";
+    const delta = parseInt(document.getElementById(p + "_em_delta")?.value || "0", 10);
+    const reason = (document.getElementById(p + "_em_reason")?.value || "").trim();
+    if (!delta) return;
+    const data = await api("/api/characters/emotion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ character_id: cid, emotion, delta, reason }),
+    });
+    toast(`Mood updated: ${data.dominant_mood || "updated"}`);
+    if (ctxMode === "pc") loadPlayerCharacter(cid); else selectChar(cid);
+  } catch (e) { toast("Failed to update mood: " + e.message); }
+}
+
+async function applyBondShift(sourceId, targetId, relationType, prefix, delta, reloadCharId, ctxMode) {
+  try {
+    const axis = document.getElementById(prefix + "_ax")?.value || "affection";
+    const reason = (document.getElementById(prefix + "_rsn")?.value || "").trim();
+    const data = await api("/api/relations/adjust_bond", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source_id: sourceId,
+        target_id: targetId,
+        relation_type: relationType,
+        axis,
+        delta,
+        gradual: true,
+        also_shift_mood: true,
+        reason,
+      }),
+    });
+    toast(`Bond shifted (${sourceId} -> ${targetId}: ${axis} ${delta > 0 ? "+" + delta : delta}) -> ${data.bond_stage || ""}`);
+    const targetReload = reloadCharId || sourceId;
+    if (ctxMode === "pc") loadPlayerCharacter(targetReload); else selectChar(targetReload);
+  } catch (e) { toast("Failed to adjust bond: " + e.message); }
+}
+
+async function createNewBondShift(sourceId, pfx, ctxMode) {
+  try {
+    const p = pfx || "ch_bd";
+    const targetId = (document.getElementById(p + "_nb_target")?.value || "").trim();
+    const relationType = (document.getElementById(p + "_nb_type")?.value || "bond").trim();
+    const axis = document.getElementById(p + "_nb_axis")?.value || "warmth";
+    const delta = parseInt(document.getElementById(p + "_nb_delta")?.value || "10", 10);
+    const reason = (document.getElementById(p + "_nb_reason")?.value || "").trim();
+    if (!targetId) { toast("Enter a target character or persona slug."); return; }
+    const data = await api("/api/relations/adjust_bond", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source_id: sourceId,
+        target_id: targetId,
+        relation_type: relationType,
+        axis,
+        delta,
+        gradual: true,
+        also_shift_mood: true,
+        visibility: "gm_secret",
+        reason,
+      }),
+    });
+    toast(`Bond tracked -> ${data.bond_stage || ""}`);
+    if (ctxMode === "pc") loadPlayerCharacter(sourceId); else selectChar(sourceId);
+  } catch (e) { toast("Failed to create bond: " + e.message); }
 }
 
 async function quickRes(cid, res, delta) {
@@ -4309,13 +4620,23 @@ async function loadGraph() {
   for (const [k, id] of Object.entries(map)) { const v = document.getElementById(id).value.trim(); if (v) params.set(k, v); }
   const data = await api("/api/relations?" + params.toString());
   const rels = data.relations || [];
-  renderSvgGraph(rels);
+  const personas = data.personas || STATE.allPersonas || [];
+  STATE.allPersonas = personas;
+  const pSet = new Set(personas.map(p => p.id));
+  renderSvgGraph(rels, pSet);
   document.getElementById("graphTable").innerHTML = rels.length ? `<table><tr><th>Source</th><th>Relation</th><th>Target</th><th>Strength</th><th>Notes</th></tr>` +
-    rels.map(r => `<tr><td class="mono">${esc(r.source_id)}</td><td><span class="pill">${esc(r.relation_type)}</span></td><td class="mono">${esc(r.target_id)}</td><td>${r.strength ?? '—'}</td><td>${esc(r.notes)}</td></tr>`).join("") + `</table>`
+    rels.map(r => `<tr>
+      <td class="mono"><a onclick="jumpToChar('${escJs(r.source_id)}')">${pSet.has(r.source_id) ? '&#127917; ' : ''}${esc(r.source_id)}</a></td>
+      <td><span class="pill">${esc(r.relation_type)}</span></td>
+      <td class="mono"><a onclick="jumpToChar('${escJs(r.target_id)}')">${pSet.has(r.target_id) ? '<span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;">&#127917; ' + esc(r.target_id) + '</span>' : esc(r.target_id)}</a></td>
+      <td>${r.strength != null ? (r.strength > 0 ? '+' + r.strength : r.strength) : '—'}</td>
+      <td>${esc(r.notes)}</td>
+    </tr>`).join("") + `</table>`
     : '<div class="muted">No relations match these filters.</div>';
 }
 
-function renderSvgGraph(rels) {
+function renderSvgGraph(rels, personaSet) {
+  const pSet = personaSet || new Set((STATE.allPersonas || []).map(p => p.id));
   const svg = document.getElementById("graphSvg");
   const nodeSet = new Set();
   rels.forEach(r => { nodeSet.add(r.source_id); nodeSet.add(r.target_id); });
@@ -4331,16 +4652,18 @@ function renderSvgGraph(rels) {
   rels.forEach(r => {
     const p1 = pos[r.source_id], p2 = pos[r.target_id];
     const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
-    const color = r.strength != null ? (r.strength >= 0 ? "#34d399" : "#f87171") : "#38bdf8";
-    html += `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="${color}" stroke-width="2" stroke-opacity="0.7" />`;
-    html += `<rect x="${mx-58}" y="${my-10}" width="116" height="18" rx="4" fill="#121722" stroke="${color}" stroke-opacity="0.5"/>`;
+    const isPer = pSet.has(r.target_id) || pSet.has(r.source_id);
+    const color = isPer ? "#a855f7" : (r.strength != null ? (r.strength >= 0 ? "#34d399" : "#f87171") : "#38bdf8");
+    html += `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" stroke="${color}" stroke-width="2" stroke-opacity="0.75" ${isPer ? 'stroke-dasharray="5,3"' : ''} />`;
+    html += `<rect x="${mx-58}" y="${my-10}" width="116" height="18" rx="4" fill="#121722" stroke="${color}" stroke-opacity="0.55"/>`;
     html += `<text x="${mx}" y="${my+3}" fill="#e6ebf5" font-size="10" text-anchor="middle">${esc(r.relation_type)}${r.strength!=null?' ('+(r.strength>0?'+':'')+r.strength+')':''}</text>`;
   });
   nodes.forEach(n => {
     const p = pos[n];
+    const isPer = pSet.has(n);
     html += `<g style="cursor:pointer" onclick="document.getElementById('gf_entity').value='${esc(n)}'; loadGraph();">
-      <rect x="${p.x-72}" y="${p.y-16}" width="144" height="32" rx="16" fill="#1b2436" stroke="#e89b3c" stroke-width="1.5"/>
-      <text x="${p.x}" y="${p.y+4}" fill="#e6ebf5" font-size="11.5" font-weight="600" text-anchor="middle">${esc(n)}</text>
+      <rect x="${p.x-76}" y="${p.y-16}" width="152" height="32" rx="16" fill="${isPer ? '#2e1065' : '#1b2436'}" stroke="${isPer ? '#a855f7' : '#e89b3c'}" stroke-width="${isPer ? '2' : '1.5'}" ${isPer ? 'stroke-dasharray="4,2"' : ''}/>
+      <text x="${p.x}" y="${p.y+4}" fill="${isPer ? '#ede9fe' : '#e6ebf5'}" font-size="11.5" font-weight="600" text-anchor="middle">${isPer ? '🎭 ' : ''}${esc(n)}</text>
     </g>`;
   });
   svg.innerHTML = html;
@@ -5927,8 +6250,16 @@ function renderPlayerCharacter() {
         </div>
       </div>
     `;
+  } else if (sub === "personas") {
+    STATE.allPersonas = d.all_personas || STATE.allPersonas || [];
+    subBody = `
+      ${renderCharPersonasHtml(cid, d.personas || [], d.active_persona || null, "pc")}
+      ${renderCharEmotionsAndBondsHtml(cid, p, d.derived_mood || "Composed", d.relations || [], d.bond_stages || [], d.personas || [], d.all_personas || [], "pc")}
+      ${renderCharStandingAndObligationsHtml(cid, d.personas || [], d.reputations || [], d.obligations || [])}
+    `;
   }
 
+  const activeCover = d.active_persona || null;
   root.innerHTML = `
     <div class="pc-hero">
       <div class="pc-portrait" id="pcPortraitBox">${esc(initials)}</div>
@@ -5943,6 +6274,7 @@ function renderPlayerCharacter() {
               <span class="pill ${esc(b.kind)}">${esc(b.kind.toUpperCase())}</span>
               <span class="pill">${esc(c.alive_status)}</span>
               <span class="pill">@ ${esc(c.current_location || "unknown")}</span>
+              ${activeCover ? `<span class="pill" style="background:#4c1d95;color:#ede9fe;border:1px solid #a855f7;font-weight:700;cursor:pointer;" onclick="pcSwitchSub('personas')">&#127917; Cover: ${esc(activeCover.display_name)}</span>` : ""}
               ${equippedTitles.map(t => `<span class="pill warn">${esc(t.name)}</span>`).join("")}
             </div>
             ${ageMeta ? `<div class="muted" style="font-size:12px; margin-top:6px;">${esc(ageMeta)}</div>` : ""}
@@ -5970,6 +6302,7 @@ function renderPlayerCharacter() {
       <button class="subtab ${sub === "jobs" ? "active" : ""}" onclick="pcSwitchSub('jobs')">3. Jobs &amp; Cultivation</button>
       <button class="subtab ${sub === "skills" ? "active" : ""}" onclick="pcSwitchSub('skills')">4. Skills, Proficiencies &amp; Arts</button>
       <button class="subtab ${sub === "titles" ? "active" : ""}" onclick="pcSwitchSub('titles')">5. Titles, Items &amp; Vitals</button>
+      <button class="subtab ${sub === "personas" ? "active" : ""}" onclick="pcSwitchSub('personas')">6. &#127917; Personas, Bonds &amp; Standing</button>
     </div>
 
     ${subBody}

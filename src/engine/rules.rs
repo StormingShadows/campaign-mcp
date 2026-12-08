@@ -373,6 +373,59 @@ impl CampaignEngine {
                 }
             }
 
+            // Optional crit / fumble / fail-forward consequence table hook on RulesetProfile
+            let hook_table: Option<(&str, &str)> = match res.outcome.as_str() {
+                "critical_success" => profile
+                    .critical_effect_table
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|t| ("critical_effect", t)),
+                "critical_failure" => profile
+                    .fumble_effect_table
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|t| ("fumble_effect", t)),
+                "failure" | "fail" => profile
+                    .fail_forward_table
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|t| ("fail_forward_complication", t)),
+                _ => None,
+            };
+            if let Some((hook_kind, table_id)) = hook_table {
+                let draw_req = DrawTableRequest {
+                    table_id: table_id.to_string(),
+                    count: 1,
+                    context: crate::mechanics::DrawContext {
+                        location: res.location_id.clone(),
+                        tags: vec![hook_kind.to_string()],
+                        ..Default::default()
+                    },
+                    seed: Some(res.seed.wrapping_add(0x9E37_79B9_7F4A_7C15)),
+                    replacement: true,
+                    deck_scope: None,
+                    reset_deck: false,
+                    stage_discovery: Some(false),
+                    log_to_ledger: true,
+                    causal_event_ids: res.event_id.into_iter().collect(),
+                };
+                if let Ok(draw_out) = self.draw_random_table(draw_req) {
+                    if let Some(first) = draw_out.draws.first() {
+                        res.consequences
+                            .push(format!("[{hook_kind}] {}", first.result));
+                        res.triggered_effect = Some(serde_json::json!({
+                            "kind": hook_kind,
+                            "table_id": table_id,
+                            "entry_id": first.entry_id,
+                            "result": first.result,
+                            "rarity": first.rarity,
+                            "notes": first.notes,
+                            "roll_value": first.roll_value,
+                        }));
+                    }
+                }
+            }
+
             self.maybe_compile()?;
         }
 
@@ -1333,6 +1386,138 @@ impl CampaignEngine {
         )?;
         self.maybe_compile()?;
         Ok(enc)
+    }
+
+    /// Rolls a 2d6 encounter morale check for `side`. If the roll exceeds `threshold`
+    /// (default 7, or derived from `faction_id`'s morale `0..=100` → `4..=11`), active
+    /// participants on that side break (`fled`, or `surrendered` on margin >= 4) and a signal fires.
+    pub fn encounter_morale_check(
+        &self,
+        encounter_id: &str,
+        side: &str,
+        threshold_opt: Option<i64>,
+        faction_id_opt: Option<&str>,
+        reason: &str,
+        seed: Option<u64>,
+    ) -> Result<(EncounterState, serde_json::Value, WorldEvent)> {
+        let eid = slugify(encounter_id);
+        let mut enc = self
+            .db
+            .get_encounter(&eid)?
+            .ok_or_else(|| anyhow!("Encounter '{eid}' not found"))?;
+        if enc.status != "active" {
+            bail!("Encounter '{eid}' is not active (status: {})", enc.status);
+        }
+        let threshold = if let Some(t) = threshold_opt {
+            t.clamp(2, 12)
+        } else if let Some(fid) = faction_id_opt.filter(|s| !s.trim().is_empty()) {
+            let fslug = slugify(fid);
+            self.db
+                .get_faction(&fslug)?
+                .map(|f| (4 + ((f.morale.clamp(0, 100) * 7) / 100)).clamp(4, 11))
+                .unwrap_or(7)
+        } else {
+            7
+        };
+
+        let dice = crate::dice::roll_dice("2d6", seed)?;
+        let roll = dice.total;
+        let broken = roll > threshold;
+        let margin = roll - threshold;
+        let new_status = if margin >= 4 { "surrendered" } else { "fled" };
+        let mut affected_ids = Vec::new();
+        if broken {
+            for p in &mut enc.participants {
+                if p.side.eq_ignore_ascii_case(side) && p.status.eq_ignore_ascii_case("active") {
+                    p.status = new_status.to_string();
+                    affected_ids.push(p.entity_id.clone());
+                }
+            }
+            self.db.upsert_encounter(&enc)?;
+        }
+
+        let summary = if broken {
+            format!(
+                "Encounter '{}' morale BROKEN for side '{}' (2d6={} > threshold {}; {} participant(s) {}){}",
+                enc.title,
+                side,
+                roll,
+                threshold,
+                affected_ids.len(),
+                new_status,
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {reason}")
+                }
+            )
+        } else {
+            format!(
+                "Encounter '{}' morale HELD for side '{}' (2d6={} <= threshold {}){}",
+                enc.title,
+                side,
+                roll,
+                threshold,
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {reason}")
+                }
+            )
+        };
+
+        let mut ev_entities = vec![enc.id.clone()];
+        ev_entities.extend(affected_ids.clone());
+        let ev = self.db.append_event(
+            enc.location_id.clone(),
+            ev_entities,
+            summary.clone(),
+            EventPayload::NarrativeEvent {
+                title: format!(
+                    "Morale {}: {}",
+                    if broken { "Broken" } else { "Held" },
+                    side
+                ),
+                details: summary.clone(),
+                tags: vec!["encounter".to_string(), "morale".to_string()],
+            },
+        )?;
+
+        if broken {
+            let _ = self.emit_signal(EngineSignal {
+                id: String::new(),
+                dedup_key: format!(
+                    "encounter_morale:{}:{}:r{}",
+                    enc.id,
+                    slugify(side),
+                    enc.round
+                ),
+                category: "encounter".to_string(),
+                code: "ENCOUNTER_MORALE_BROKEN".to_string(),
+                severity: "warning".to_string(),
+                title: format!("Morale broken: '{}' ({})", side, new_status),
+                summary: summary.clone(),
+                entity_ids: affected_ids.clone(),
+                location_id: enc.location_id.clone(),
+                suggested_actions: vec![],
+                visibility: "player".to_string(),
+                status: "active".to_string(),
+                source_event_seq: Some(ev.seq),
+                created_at_world_time: String::new(),
+                updated_at_world_time: String::new(),
+            });
+        }
+        self.maybe_compile()?;
+        let outcome = serde_json::json!({
+            "side": side,
+            "roll": roll,
+            "rolls": dice.rolls,
+            "threshold": threshold,
+            "morale_broken": broken,
+            "new_status": if broken { serde_json::Value::String(new_status.to_string()) } else { serde_json::Value::Null },
+            "affected_participants": affected_ids,
+        });
+        Ok((enc, outcome, ev))
     }
 
     pub fn end_encounter(

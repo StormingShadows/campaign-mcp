@@ -945,8 +945,7 @@ fn handle_connection(
         }
     };
 
-    let auth_enabled =
-        bearer_token.is_some() || oauth.is_some() || !scoped_tokens.is_empty();
+    let auth_enabled = bearer_token.is_some() || oauth.is_some() || !scoped_tokens.is_empty();
     let cors = effective_cors_origin(&req, allowed_origins, auth_enabled);
 
     // Handle CORS preflight: allowed origins (including OAuth 2.1 & authenticated /mcp) get 204;
@@ -996,13 +995,9 @@ fn handle_connection(
     // 2. Unauthenticated initial probes to /mcp receive 401 + WWW-Authenticate (RFC 9728 OAuth
     //    discovery) instead of a 403 CSRF error that prevents OAuth from starting.
     if auth_enabled && is_protected && !has_valid_bearer {
-        if let Err(unauth) = check_authorization(
-            &req,
-            &origin,
-            bearer_token,
-            scoped_tokens,
-            oauth.as_ref(),
-        ) {
+        if let Err(unauth) =
+            check_authorization(&req, &origin, bearer_token, scoped_tokens, oauth.as_ref())
+        {
             log_http_outcome(&req, &unauth);
             return send_outcome(&mut stream, &req, unauth, cors.as_deref());
         }
@@ -1027,19 +1022,14 @@ fn handle_connection(
     }
 
     // Enforce Bearer / Scoped Token / OAuth access token on /mcp and /api/*
-    let caller = match check_authorization(
-        &req,
-        &origin,
-        bearer_token,
-        scoped_tokens,
-        oauth.as_ref(),
-    ) {
-        Ok(c) => c,
-        Err(unauth) => {
-            log_http_outcome(&req, &unauth);
-            return send_outcome(&mut stream, &req, unauth, cors.as_deref());
-        }
-    };
+    let caller =
+        match check_authorization(&req, &origin, bearer_token, scoped_tokens, oauth.as_ref()) {
+            Ok(c) => c,
+            Err(unauth) => {
+                log_http_outcome(&req, &unauth);
+                return send_outcome(&mut stream, &req, unauth, cors.as_deref());
+            }
+        };
 
     let outcome = route_http_full(
         &req,
@@ -1110,8 +1100,11 @@ fn log_http_outcome(req: &HttpRequest, outcome: &HttpOutcome) {
                 .get("error_description")
                 .and_then(|x| x.as_str())
                 .or_else(|| {
-                    v.get("error")
-                        .and_then(|e| e.get("message").and_then(|x| x.as_str()).or_else(|| e.as_str()))
+                    v.get("error").and_then(|e| {
+                        e.get("message")
+                            .and_then(|x| x.as_str())
+                            .or_else(|| e.as_str())
+                    })
                 });
             if let Some(msg) = err_str {
                 let short: String = msg.chars().take(160).collect();
@@ -1187,7 +1180,11 @@ pub fn dispatch_http_with_oauth(
     match route_request_with_engine(&req, engine, engine.root_dir(), false, &caller) {
         Ok((ct, bytes)) => (200, ct, vec![], bytes),
         Err(e) => (
-            if e.to_string().starts_with("Forbidden:") { 403 } else { 400 },
+            if e.to_string().starts_with("Forbidden:") {
+                403
+            } else {
+                400
+            },
             "application/json; charset=utf-8".to_string(),
             vec![],
             json!({ "error": e.to_string() }).to_string().into_bytes(),
@@ -1240,7 +1237,11 @@ pub fn dispatch_http_with_scoped_tokens(
     match route_request_with_engine(&req, engine, engine.root_dir(), false, &caller) {
         Ok((ct, bytes)) => (200, ct, bytes),
         Err(e) => (
-            if e.to_string().starts_with("Forbidden:") { 403 } else { 400 },
+            if e.to_string().starts_with("Forbidden:") {
+                403
+            } else {
+                400
+            },
             "application/json; charset=utf-8".to_string(),
             json!({ "error": e.to_string() }).to_string().into_bytes(),
         ),
@@ -1311,7 +1312,13 @@ fn route_http_full(
         return handle_mcp_http(req, &engine, base_url, allow_local_file_import, caller);
     }
 
-    match route_request(req, engine_mutex, campaign_dir, allow_local_file_import, caller) {
+    match route_request(
+        req,
+        engine_mutex,
+        campaign_dir,
+        allow_local_file_import,
+        caller,
+    ) {
         Ok((ct, bytes)) => HttpOutcome {
             status: 200,
             status_text: "OK",
@@ -1323,7 +1330,11 @@ fn route_http_full(
             let is_forbidden = e.to_string().starts_with("Forbidden:");
             HttpOutcome {
                 status: if is_forbidden { 403 } else { 400 },
-                status_text: if is_forbidden { "Forbidden" } else { "Bad Request" },
+                status_text: if is_forbidden {
+                    "Forbidden"
+                } else {
+                    "Bad Request"
+                },
                 content_type: "application/json; charset=utf-8".to_string(),
                 body: json!({ "error": e.to_string() }).to_string().into_bytes(),
                 extra_headers: vec![],
@@ -1878,7 +1889,49 @@ fn route_request_with_engine(
         let id = url_decode(&path["/api/characters/".len()..]);
         let as_of = parse_opt_i64(&req.query, "as_of_seq");
         let proj = engine.get_character(&id, as_of)?;
-        let rels = engine.db().list_relations_for_entity(&proj.baseline.id)?;
+        let personas = engine
+            .db()
+            .list_personas(Some(&proj.baseline.id))
+            .unwrap_or_default();
+        let all_personas = engine.db().list_personas(None).unwrap_or_default();
+        let active_persona = personas.iter().find(|p| p.active).cloned();
+        let mut rels = engine.db().list_relations_for_entity(&proj.baseline.id)?;
+        for p in &personas {
+            if let Ok(prels) = engine.db().list_relations_for_entity(&p.id) {
+                for r in prels {
+                    if !rels.iter().any(|x| {
+                        x.source_id == r.source_id
+                            && x.relation_type == r.relation_type
+                            && x.target_id == r.target_id
+                    }) {
+                        rels.push(r);
+                    }
+                }
+            }
+        }
+        let mut reputations = engine
+            .db()
+            .list_reputations(Some(&proj.baseline.id), None)
+            .unwrap_or_default();
+        let mut obligations = engine
+            .db()
+            .list_obligations(Some(&proj.baseline.id), None, None, None, true)
+            .unwrap_or_default();
+        for p in &personas {
+            if let Ok(preps) = engine.db().list_reputations(Some(&p.id), None) {
+                reputations.extend(preps);
+            }
+            if let Ok(pobs) = engine
+                .db()
+                .list_obligations(Some(&p.id), None, None, None, true)
+            {
+                for ob in pobs {
+                    if !obligations.iter().any(|x| x.id == ob.id) {
+                        obligations.push(ob);
+                    }
+                }
+            }
+        }
         let histories = engine.db().list_histories_for_entity(&proj.baseline.id)?;
         let progression_tracks = engine.db().list_character_progressions(&proj.baseline.id)?;
         let progression_ladders = engine.db().list_progression_ladders()?;
@@ -1924,6 +1977,11 @@ fn route_request_with_engine(
         return json_bytes(&json!({
             "character": proj,
             "profile": profile,
+            "personas": personas,
+            "all_personas": all_personas,
+            "active_persona": active_persona,
+            "reputations": reputations,
+            "obligations": obligations,
             "derived_mood": derived_mood,
             "bond_stages": bond_stages,
             "equipment_fit": equipment_fit,
@@ -2235,7 +2293,42 @@ fn route_request_with_engine(
             hops: parse_opt_u8(&req.query, "hops"),
         };
         let list = engine.search_relations_by(&filter)?;
-        return json_bytes(&json!({ "count": list.len(), "relations": list }));
+        let personas = engine.db().list_personas(None).unwrap_or_default();
+        return json_bytes(
+            &json!({ "count": list.len(), "relations": list, "personas": personas }),
+        );
+    }
+
+    if req.method == "GET" && path == "/api/personas" {
+        let owner = opt_q(&req.query, "character_id");
+        let personas = engine.db().list_personas(owner.as_deref())?;
+        return json_bytes(&json!({ "count": personas.len(), "personas": personas }));
+    }
+
+    if req.method == "POST" && path == "/api/personas/upsert" {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+        let cid = body
+            .get("character_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let out = engine.upsert_persona_action(cid.as_deref(), &body)?;
+        return json_bytes(&out);
+    }
+
+    if req.method == "POST" && path == "/api/personas/activate" {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+        let cid = body
+            .get("character_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let out = engine.set_active_persona_action(cid.as_deref(), &body)?;
+        return json_bytes(&out);
+    }
+
+    if req.method == "POST" && path == "/api/personas/reveal" {
+        let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
+        let out = engine.reveal_persona_action(&body)?;
+        return json_bytes(&out);
     }
 
     if req.method == "POST" && path == "/api/relations/adjust_bond" {
@@ -2504,8 +2597,9 @@ pub fn parse_http_request_head<R: BufRead>(reader: &mut R) -> Result<Option<Pars
                     .map_err(|_| anyhow!("Invalid Content-Length header value"))?;
                 content_length = Some(parsed);
             } else if key == "transfer-encoding" {
-                // M-2 (RFC 9112 §6.1): parse Transfer-Encoding as a strict comma-separated token list;
-                // only `chunked` as the final transfer coding is supported.
+                // M-2 (RFC 9112 §6.1): only plain `chunked` (or `identity, chunked`) is supported;
+                // reject unimplemented transfer codings like `gzip, chunked` so we never treat
+                // compressed wire bytes as a raw body.
                 has_transfer_encoding = true;
                 let tokens: Vec<String> = val
                     .split(',')
@@ -2515,12 +2609,10 @@ pub fn parse_http_request_head<R: BufRead>(reader: &mut R) -> Result<Option<Pars
                 if tokens.is_empty() || tokens.last().map(|s| s.as_str()) != Some("chunked") {
                     return Err(anyhow!("Unsupported or malformed Transfer-Encoding header"));
                 }
-                if tokens.len() > 1
-                    && tokens[..tokens.len() - 1]
-                        .iter()
-                        .any(|t| !matches!(t.as_str(), "gzip" | "deflate" | "identity"))
-                {
-                    return Err(anyhow!("Unsupported Transfer-Encoding coding"));
+                if tokens.len() > 1 && tokens[..tokens.len() - 1].iter().any(|t| t != "identity") {
+                    return Err(anyhow!(
+                        "Unsupported Transfer-Encoding coding (only chunked is supported)"
+                    ));
                 }
                 is_chunked = true;
             } else if key == "expect" && val.to_lowercase().contains("100-continue") {

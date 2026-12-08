@@ -197,7 +197,10 @@ fn test_per_model_scoped_tokens_enforce_read_write_admin_boundaries() {
         br#"{"label":"admin-ok"}"#,
     );
     assert_eq!(st, 200);
-    assert_eq!(ToolScope::parse("read-public").unwrap(), ToolScope::ReadPublic);
+    assert_eq!(
+        ToolScope::parse("read-public").unwrap(),
+        ToolScope::ReadPublic
+    );
 }
 
 #[test]
@@ -211,7 +214,9 @@ fn test_hmac_signed_audit_log_and_incremental_chain_verification() {
     let unsigned_before = rep0.total_events;
 
     // Enable HMAC-SHA256 audit signing and append new signed events
-    engine.db().set_audit_key(Some(b"audit-signing-secret-01".to_vec()));
+    engine
+        .db()
+        .set_audit_key(Some(b"audit-signing-secret-01".to_vec()));
     execute_tool(
         &engine,
         "advance_time",
@@ -288,7 +293,9 @@ fn test_at_rest_gm_secret_encryption_and_retroactive_migration() {
     engine.db().upsert_character_profile(&prof).unwrap();
 
     // Retroactively encrypt all existing gm_secret data at rest
-    engine.db().set_secret_key(Some(b"campaign-vault-master-key".to_vec()));
+    engine
+        .db()
+        .set_secret_key(Some(b"campaign-vault-master-key".to_vec()));
     let (lore_n, text_n, prof_n) = engine.db().encrypt_all_gm_secrets().unwrap();
     assert_eq!(lore_n, 1);
     assert_eq!(text_n, 1);
@@ -297,24 +304,43 @@ fn test_at_rest_gm_secret_encryption_and_retroactive_migration() {
     // Inspect raw SQLite storage: plaintext secrets MUST NOT appear on disk!
     let raw = Connection::open(tmp.path().join("campaign.db")).unwrap();
     let raw_lore_body: String = raw
-        .query_row("SELECT body FROM lore_entries WHERE id = 'hidden-plot'", [], |r| r.get(0))
+        .query_row(
+            "SELECT body FROM lore_entries WHERE id = 'hidden-plot'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(is_encrypted(&raw_lore_body));
     assert!(!raw_lore_body.contains("imperial jade seal"));
 
     let raw_fts_body: String = raw
-        .query_row("SELECT body FROM lore_fts WHERE id = 'hidden-plot'", [], |r| r.get(0))
+        .query_row(
+            "SELECT body FROM lore_fts WHERE id = 'hidden-plot'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert!(raw_fts_body.is_empty(), "Encrypted gm_secret body must not leak into lore_fts");
+    assert!(
+        raw_fts_body.is_empty(),
+        "Encrypted gm_secret body must not leak into lore_fts"
+    );
 
     let raw_text_gm: String = raw
-        .query_row("SELECT gm_notes FROM story_texts WHERE id = 'sealed-scroll'", [], |r| r.get(0))
+        .query_row(
+            "SELECT gm_notes FROM story_texts WHERE id = 'sealed-scroll'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(is_encrypted(&raw_text_gm));
     assert!(!raw_text_gm.contains("moonlit-cedar"));
 
     let raw_prof: String = raw
-        .query_row("SELECT profile_json FROM character_profiles WHERE character_id = 'hero'", [], |r| r.get(0))
+        .query_row(
+            "SELECT profile_json FROM character_profiles WHERE character_id = 'hero'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(!raw_prof.contains("missing heir"));
 
@@ -338,8 +364,12 @@ fn test_oauth_redirect_uri_userinfo_bypass_and_ipv6_loopback() {
     use chronicle::oauth::redirect_uri_is_acceptable;
 
     // M-3: userinfo@ loopback-spoofing must be rejected
-    assert!(!redirect_uri_is_acceptable("http://127.0.0.1:443@evil.com/cb"));
-    assert!(!redirect_uri_is_acceptable("http://localhost:80@evil.com/cb"));
+    assert!(!redirect_uri_is_acceptable(
+        "http://127.0.0.1:443@evil.com/cb"
+    ));
+    assert!(!redirect_uri_is_acceptable(
+        "http://localhost:80@evil.com/cb"
+    ));
     assert!(!redirect_uri_is_acceptable("https://user:pass@evil.com/cb"));
     assert!(!redirect_uri_is_acceptable("http://evil.com/cb"));
 
@@ -455,7 +485,10 @@ fn test_oauth_scope_enforcement_and_sqlite_persistence() {
     )));
 
     let mut auth_hdr = BTreeMap::new();
-    auth_hdr.insert("authorization".to_string(), format!("Bearer {access_token}"));
+    auth_hdr.insert(
+        "authorization".to_string(),
+        format!("Bearer {access_token}"),
+    );
 
     // Read-only `mcp:resources` token CAN read campaign_status after restart...
     let (st_read, _, _, _) = dispatch_http_with_oauth(
@@ -467,7 +500,10 @@ fn test_oauth_scope_enforcement_and_sqlite_persistence() {
         auth_hdr.clone(),
         b"{}",
     );
-    assert_eq!(st_read, 200, "Persisted OAuth token must work after restart");
+    assert_eq!(
+        st_read, 200,
+        "Persisted OAuth token must work after restart"
+    );
 
     // ...but MUST be rejected (403 Forbidden) on mutating tools!
     let (st_write, _, _, _) = dispatch_http_with_oauth(
@@ -485,7 +521,8 @@ fn test_oauth_scope_enforcement_and_sqlite_persistence() {
     );
 
     // Refresh token also survived restart and rotates cleanly
-    let ref_form = format!("grant_type=refresh_token&refresh_token={refresh_token}&client_id={cid}");
+    let ref_form =
+        format!("grant_type=refresh_token&refresh_token={refresh_token}&client_id={cid}");
     let (st_ref, _, _, _) = dispatch_http_with_oauth(
         &engine,
         &reloaded,
@@ -516,11 +553,16 @@ fn test_strict_http_framing_and_fts_token_cap() {
     );
     assert!(chronicle::fuzzing::parse_http_request_head(&mut cl_te).is_err());
 
-    // M-2: bogus Transfer-Encoding substring rejected
+    // M-2: bogus Transfer-Encoding substring and unsupported pre-codings rejected
     let mut bad_te = Cursor::new(
         b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunkedx\r\n\r\n".to_vec(),
     );
     assert!(chronicle::fuzzing::parse_http_request_head(&mut bad_te).is_err());
+    let mut gzip_te = Cursor::new(
+        b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"
+            .to_vec(),
+    );
+    assert!(chronicle::fuzzing::parse_http_request_head(&mut gzip_te).is_err());
 
     // H-3: invalid post-chunk CRLF rejected
     let mut bad_crlf = Cursor::new(b"4\r\nDATAjunkline\r\n0\r\n\r\n".to_vec());
@@ -543,6 +585,229 @@ fn test_strict_http_framing_and_fts_token_cap() {
         .collect::<Vec<_>>()
         .join(" ");
     let q = chronicle::fuzzing::sanitize_fts_query(&huge);
-    assert!(q.split(" OR ").count() <= 32, "FTS tokens must be capped at 32");
+    assert!(
+        q.split(" OR ").count() <= 32,
+        "FTS tokens must be capped at 32"
+    );
     assert!(q.len() <= 1024, "FTS query must be capped at 1024 bytes");
+}
+
+#[test]
+fn test_rpg_drama_hooks_rest_recharge_morale_obligations_and_rumors() {
+    let (_tmp, engine) = init_test_engine();
+
+    // 1. ResourcePool.recharge honored by rest_characters
+    execute_tool(
+        &engine,
+        "create_character",
+        json!({
+            "id": "lin-mei",
+            "name": "Lin Mei",
+            "kind": "npc",
+            "initial_location": "pavilion",
+            "initial_resources": {
+                "Qi": { "current": 10, "max": 50, "unit": "pts", "recharge": "short_rest" },
+                "SpiritSense": { "current": 2, "max": 10, "unit": "uses", "recharge": "long_rest" },
+                "JadeSeal": { "current": 0, "max": 1, "unit": "charge", "recharge": "manual" }
+            }
+        }),
+    )
+    .unwrap();
+
+    execute_tool(
+        &engine,
+        "rest_characters",
+        json!({ "character_ids": ["lin-mei"], "rest_type": "short", "advance_minutes": 60 }),
+    )
+    .unwrap();
+    let ch_short = execute_tool(
+        &engine,
+        "get_character",
+        json!({ "character_id": "lin-mei" }),
+    )
+    .unwrap();
+    assert_eq!(
+        ch_short["character"]["current"]["resources"]["Qi"]["current"],
+        35
+    );
+    assert_eq!(
+        ch_short["character"]["current"]["resources"]["SpiritSense"]["current"],
+        2
+    );
+    assert_eq!(
+        ch_short["character"]["current"]["resources"]["JadeSeal"]["current"],
+        0
+    );
+
+    execute_tool(
+        &engine,
+        "rest_characters",
+        json!({ "character_ids": ["lin-mei"], "rest_type": "long", "advance_minutes": 480 }),
+    )
+    .unwrap();
+    let ch_long = execute_tool(
+        &engine,
+        "get_character",
+        json!({ "character_id": "lin-mei" }),
+    )
+    .unwrap();
+    assert_eq!(
+        ch_long["character"]["current"]["resources"]["SpiritSense"]["current"],
+        10
+    );
+    assert_eq!(
+        ch_long["character"]["current"]["resources"]["JadeSeal"]["current"],
+        0
+    );
+
+    // 2. Fail-forward consequence table hook on RulesetProfile
+    execute_tool(
+        &engine,
+        "upsert_random_table",
+        json!({
+            "id": "alchemy-complications",
+            "name": "Alchemy Complications",
+            "entries": [
+                { "entry_id": "scorch", "result": "Scorched Cauldron", "weight": 10, "notes": "Smoke draws nearby disciples." }
+            ]
+        }),
+    )
+    .unwrap();
+    execute_tool(
+        &engine,
+        "upsert_ruleset_profile",
+        json!({
+            "preset": "cultivation_d20",
+            "id": "cult-test",
+            "fail_forward_table": "alchemy-complications",
+            "fumble_effect_table": "alchemy-complications"
+        }),
+    )
+    .unwrap();
+    let chk = execute_tool(
+        &engine,
+        "resolve_check",
+        json!({
+            "actor_id": "hero",
+            "action": "Refine volatile elixir",
+            "profile": "cult-test",
+            "difficulty": 99,
+            "seed": 7
+        }),
+    )
+    .unwrap();
+    assert!(
+        chk["triggered_effect"]["result"] == "Scorched Cauldron",
+        "Expected fail_forward/fumble hook to draw Scorched Cauldron, got: {chk}"
+    );
+
+    // 3. Encounter morale_check flips active hostile participants on broken morale
+    execute_tool(
+        &engine,
+        "manage_encounter",
+        json!({
+            "action": "start",
+            "encounter_id": "gate-skirmish",
+            "title": "Gate Skirmish",
+            "location_id": "pavilion",
+            "participants": [
+                { "entity_id": "hero", "name": "Hero", "side": "party", "initiative": 15 },
+                { "entity_id": "lin-mei", "name": "Lin Mei", "side": "hostile", "initiative": 10 }
+            ]
+        }),
+    )
+    .unwrap();
+    let mor = execute_tool(
+        &engine,
+        "manage_encounter",
+        json!({
+            "action": "morale_check",
+            "encounter_id": "gate-skirmish",
+            "side": "hostile",
+            "threshold": 2,
+            "reason": "Leader fell",
+            "seed": 42
+        }),
+    )
+    .unwrap();
+    assert_eq!(mor["morale"]["morale_broken"], true);
+    assert!(mor["morale"]["affected_participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v.as_str() == Some("lin-mei")));
+
+    // 4. Obligations + overdue signal in advance_world + broken signal + organic rumor ripple
+    execute_tool(
+        &engine,
+        "manage_law_and_reputation",
+        json!({
+            "action": "upsert_obligation",
+            "obligation_id": "jade-favor",
+            "creditor_id": "lin-mei",
+            "debtor_id": "hero",
+            "kind": "favor",
+            "weight": 70,
+            "summary": "Deliver rare lotus root before equinox",
+            "due_world_hours": 1
+        }),
+    )
+    .unwrap();
+    // Move hero to pavilion so hero & lin-mei are co-located for the rumor ripple
+    execute_tool(
+        &engine,
+        "move_character",
+        json!({ "character_id": "hero", "to_place_id": "pavilion", "travel_notes": "Visit pavilion" }),
+    )
+    .unwrap();
+    execute_tool(
+        &engine,
+        "record_knowledge",
+        json!({
+            "claim_id": "pavilion-gossip",
+            "subject": "Elder inspects pavilion",
+            "claim": "An elder secretly inspected the eastern terrace.",
+            "visibility": "public",
+            "known_by": ["lin-mei"],
+            "stance": "observed"
+        }),
+    )
+    .unwrap();
+    let adv = execute_tool(
+        &engine,
+        "advance_world",
+        json!({
+            "duration_hours": 24,
+            "place_ids": ["pavilion"],
+            "character_ids": ["hero", "lin-mei"],
+            "seed": 2
+        }),
+    )
+    .unwrap();
+    assert!(adv["overdue_obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v.as_str() == Some("jade-favor")));
+    assert!(
+        adv["rumor_ripples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["claim_id"] == "pavilion-gossip" && r["to"] == "hero"),
+        "Expected co-located rumor ripple to hero, got: {adv}"
+    );
+
+    let broken = execute_tool(
+        &engine,
+        "manage_law_and_reputation",
+        json!({
+            "action": "resolve_obligation",
+            "obligation_id": "jade-favor",
+            "status": "broken",
+            "notes": "Hero missed the handoff"
+        }),
+    )
+    .unwrap();
+    assert_eq!(broken["obligation"]["status"], "broken");
 }

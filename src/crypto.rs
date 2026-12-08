@@ -63,7 +63,10 @@ pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
 /// Constant-time verification of a lowercase hex HMAC-SHA256 tag.
 pub fn verify_hmac_sha256_hex(key: &[u8], data: &[u8], expected_hex: &str) -> bool {
     let computed = hmac_sha256_hex(key, data);
-    constant_time_eq(computed.as_bytes(), expected_hex.trim().to_ascii_lowercase().as_bytes())
+    constant_time_eq(
+        computed.as_bytes(),
+        expected_hex.trim().to_ascii_lowercase().as_bytes(),
+    )
 }
 
 /// Returns true if the stored string is an `enc:v1:` ciphertext envelope.
@@ -177,9 +180,9 @@ pub fn hex_decode(hex: &str) -> Result<Vec<u8>> {
     }
     let bytes = h.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
+    for &[hi_b, lo_b] in bytes.as_chunks::<2>().0 {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
         out.push((hi << 4) | lo);
     }
     Ok(out)
@@ -227,7 +230,10 @@ mod tests {
         assert!(!enc.contains("Caiyun"));
         assert_eq!(decrypt_secret(key, &enc).unwrap(), pt);
         // Plaintext passthrough for legacy rows
-        assert_eq!(decrypt_secret(key, "legacy plaintext").unwrap(), "legacy plaintext");
+        assert_eq!(
+            decrypt_secret(key, "legacy plaintext").unwrap(),
+            "legacy plaintext"
+        );
         // Wrong key rejected
         assert!(decrypt_secret(b"wrong-key", &enc).is_err());
         // Tampered ciphertext rejected

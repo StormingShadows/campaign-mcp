@@ -441,7 +441,7 @@ impl CampaignEngine {
         delta: i64,
         notes: &str,
     ) -> Result<(ReputationStanding, WorldEvent)> {
-        let eid = resolve_character_id(&self.db, entity_id).unwrap_or_else(|_| slugify(entity_id));
+        let (eid, _) = resolve_social_entity_id(&self.db, entity_id);
         let tid = slugify(target_group_id);
         let existing = self
             .db
@@ -480,6 +480,41 @@ impl CampaignEngine {
         )?;
         self.maybe_compile()?;
         Ok((rep, ev))
+    }
+
+    pub fn remove_reputation(
+        &self,
+        entity_id: &str,
+        target_group_id: &str,
+        notes: &str,
+    ) -> Result<(bool, WorldEvent)> {
+        let (eid, _) = resolve_social_entity_id(&self.db, entity_id);
+        let tid = slugify(target_group_id);
+        let deleted = self.db.delete_reputation(&eid, &tid)?;
+        let ev = self.db.append_event(
+            None,
+            vec![eid.clone(), tid.clone()],
+            format!(
+                "Reputation removed for {eid} with {tid}{}",
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {notes}")
+                }
+            ),
+            EventPayload::LawOrReputationUpdated {
+                kind: "reputation_removed".to_string(),
+                subject_id: eid,
+                target_id: tid,
+                summary: if deleted {
+                    "removed".to_string()
+                } else {
+                    "not_found".to_string()
+                },
+            },
+        )?;
+        self.maybe_compile()?;
+        Ok((deleted, ev))
     }
 
     pub fn apply_injury(&self, mut inj: InjuryRecord) -> Result<(InjuryRecord, WorldEvent)> {

@@ -130,6 +130,7 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
             current: 40,
             max: 40,
             unit: String::new(),
+            recharge: None,
         },
     );
     resources.insert(
@@ -138,6 +139,7 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
             current: 30,
             max: 30,
             unit: "pts".into(),
+            recharge: None,
         },
     );
 
@@ -204,6 +206,7 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
             current: 45,
             max: 45,
             unit: String::new(),
+            recharge: None,
         },
     );
     engine

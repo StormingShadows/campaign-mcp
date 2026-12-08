@@ -3,8 +3,16 @@ use super::*;
 
 impl CampaignEngine {
     pub fn upsert_relation(&self, mut rel: GraphRelation) -> Result<WorldEvent> {
-        rel.source_id = slugify(&rel.source_id);
-        rel.target_id = slugify(&rel.target_id);
+        let (sid, skind) = resolve_social_entity_id(&self.db, &rel.source_id);
+        let (tid, tkind) = resolve_social_entity_id(&self.db, &rel.target_id);
+        rel.source_id = sid;
+        rel.target_id = tid;
+        if skind == "persona" || rel.source_kind.trim().is_empty() || rel.source_kind == "entity" {
+            rel.source_kind = skind.to_string();
+        }
+        if tkind == "persona" || rel.target_kind.trim().is_empty() || rel.target_kind == "entity" {
+            rel.target_kind = tkind.to_string();
+        }
         let meta = self.db.get_campaign_meta()?;
         rel.updated_at_world_time = meta.clock.format_short();
         self.db.upsert_relation(&rel)?;

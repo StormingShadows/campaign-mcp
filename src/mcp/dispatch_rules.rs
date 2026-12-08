@@ -34,6 +34,15 @@ pub(crate) fn tool_upsert_ruleset_profile(
             if let Some(axp) = args.get("auto_skill_xp").and_then(|v| v.as_bool()) {
                 p.auto_skill_xp = axp;
             }
+            if let Some(ct) = opt_str(args, "critical_effect_table") {
+                p.critical_effect_table = Some(ct);
+            }
+            if let Some(ft) = opt_str(args, "fumble_effect_table") {
+                p.fumble_effect_table = Some(ft);
+            }
+            if let Some(ff) = opt_str(args, "fail_forward_table") {
+                p.fail_forward_table = Some(ff);
+            }
             if let Some(extra_skills) = args.get("skill_table").and_then(|v| {
                 serde_json::from_value::<
                     std::collections::BTreeMap<String, crate::mechanics::SkillDefinition>,
@@ -456,6 +465,28 @@ pub(crate) fn tool_manage_encounter(
                     let list = engine.list_encounters(opt_str(args, "status").as_deref())?;
                     Ok(json!({ "count": list.len(), "encounters": list }))
                 }
+                "morale_check" => {
+                    let enc_id = req_str(args, "encounter_id")?;
+                    let side = opt_str(args, "side").unwrap_or_else(|| "hostile".to_string());
+                    let threshold = args.get("threshold").and_then(|v| v.as_i64());
+                    let faction_id = opt_str(args, "faction_id");
+                    let reason = opt_str(args, "reason").unwrap_or_default();
+                    let seed = args.get("seed").and_then(|v| v.as_u64());
+                    let (enc, outcome, ev) = engine.encounter_morale_check(
+                        &enc_id,
+                        &side,
+                        threshold,
+                        faction_id.as_deref(),
+                        &reason,
+                        seed,
+                    )?;
+                    Ok(json!({
+                        "event_seq": ev.seq,
+                        "summary": ev.summary,
+                        "morale": outcome,
+                        "encounter": enc
+                    }))
+                }
                 "end" => {
                     let enc_id = req_str(args, "encounter_id")?;
                     let outcome = opt_str(args, "outcome").unwrap_or_else(|| "Resolved".to_string());
@@ -468,7 +499,7 @@ pub(crate) fn tool_manage_encounter(
                     }))
                 }
                 other => Err(anyhow!(
-                    "Unknown manage_encounter action '{other}'. Expected: start, act, advance_turn, update_participant, get, list, end."
+                    "Unknown manage_encounter action '{other}'. Expected: start, act, advance_turn, update_participant, morale_check, get, list, end."
                 )),
             }
     }

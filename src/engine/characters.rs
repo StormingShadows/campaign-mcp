@@ -361,6 +361,7 @@ impl CampaignEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn modify_resource(
         &self,
         character_id: &str,
@@ -369,6 +370,30 @@ impl CampaignEngine {
         set_current: Option<i64>,
         set_max: Option<i64>,
         unit: Option<String>,
+        reason: &str,
+    ) -> Result<(CharacterProjection, WorldEvent)> {
+        self.modify_resource_with_recharge(
+            character_id,
+            resource,
+            delta,
+            set_current,
+            set_max,
+            unit,
+            None,
+            reason,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn modify_resource_with_recharge(
+        &self,
+        character_id: &str,
+        resource: &str,
+        delta: Option<i64>,
+        set_current: Option<i64>,
+        set_max: Option<i64>,
+        unit: Option<String>,
+        recharge: Option<String>,
         reason: &str,
     ) -> Result<(CharacterProjection, WorldEvent)> {
         let cid = resolve_character_id(&self.db, character_id)?;
@@ -380,6 +405,8 @@ impl CampaignEngine {
             format!("{d:+}")
         } else if let Some(m) = set_max {
             format!("max set to {m}")
+        } else if let Some(ref rc) = recharge {
+            format!("recharge={rc}")
         } else {
             "updated".to_string()
         };
@@ -410,6 +437,7 @@ impl CampaignEngine {
                 set_current,
                 set_max,
                 unit,
+                recharge,
                 remove: false,
                 reason: reason.to_string(),
             },
@@ -447,6 +475,7 @@ impl CampaignEngine {
                 set_current: None,
                 set_max: None,
                 unit: None,
+                recharge: None,
                 remove: true,
                 reason: reason.to_string(),
             },
@@ -792,6 +821,9 @@ impl CampaignEngine {
             prof.emotional_state.cool_rate_per_day = rate.clamp(2, 50);
         }
 
+        let prev_anger_p = prof.emotional_state.anger;
+        let prev_anxiety_p = prof.emotional_state.anxiety;
+        let prev_embarrassment_p = prof.emotional_state.embarrassment;
         let mut changes = serde_json::Map::new();
         // Optional single-emotion shorthand: emotion + delta
         if let (Some(em), Some(d)) = (
@@ -889,6 +921,48 @@ impl CampaignEngine {
         )?;
         self.maybe_compile()?;
 
+        // Emit EMOTION_SPIKE signals when acute personal emotions cross high thresholds (70+)
+        for (axis_name, prev_v, new_v) in [
+            ("anger", prev_anger_p, prof.emotional_state.anger),
+            ("anxiety", prev_anxiety_p, prof.emotional_state.anxiety),
+            (
+                "embarrassment",
+                prev_embarrassment_p,
+                prof.emotional_state.embarrassment,
+            ),
+        ] {
+            if new_v >= 70 && prev_v < 70 {
+                let _ = self.emit_signal(EngineSignal {
+                    id: format!("emotion-personal-{axis_name}-{cid}-{}", ev.seq),
+                    dedup_key: format!("emotion_spike:personal:{axis_name}:{cid}"),
+                    category: "narrative".to_string(),
+                    severity: "warning".to_string(),
+                    code: "EMOTION_SPIKE".to_string(),
+                    title: format!(
+                        "Personal {axis_name} spike: {} ({new_v}/100)",
+                        proj.baseline.name
+                    ),
+                    summary: format!(
+                        "{}'s personal {axis_name} surged from {prev_v} to {new_v}/100 ({mood}).{}",
+                        proj.baseline.name,
+                        if reason.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" Trigger: {reason}")
+                        }
+                    ),
+                    entity_ids: vec![cid.clone()],
+                    location_id: proj.current.current_location.clone(),
+                    source_event_seq: Some(ev.seq),
+                    created_at_world_time: now_str.clone(),
+                    updated_at_world_time: now_str.clone(),
+                    status: "active".to_string(),
+                    visibility: "gm_secret".to_string(),
+                    suggested_actions: vec![],
+                });
+            }
+        }
+
         Ok(serde_json::json!({
             "character_id": cid,
             "name": proj.baseline.name,
@@ -914,8 +988,8 @@ impl CampaignEngine {
             .get("target_id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("adjust_bond requires 'target_id'"))?;
-        let src_id = resolve_character_id(&self.db, raw_src).unwrap_or_else(|_| slugify(raw_src));
-        let tgt_id = resolve_character_id(&self.db, raw_tgt).unwrap_or_else(|_| slugify(raw_tgt));
+        let (src_id, src_kind_resolved) = resolve_social_entity_id(&self.db, raw_src);
+        let (tgt_id, tgt_kind_resolved) = resolve_social_entity_id(&self.db, raw_tgt);
         let req_rel_type = args
             .get("relation_type")
             .and_then(|v| v.as_str())
@@ -936,14 +1010,14 @@ impl CampaignEngine {
                 source_kind: args
                     .get("source_kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("character")
+                    .unwrap_or(src_kind_resolved)
                     .to_string(),
                 relation_type: req_rel_type.unwrap_or("acquaintance").to_string(),
                 target_id: tgt_id.clone(),
                 target_kind: args
                     .get("target_kind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("character")
+                    .unwrap_or(tgt_kind_resolved)
                     .to_string(),
                 strength: None,
                 notes: String::new(),
@@ -963,6 +1037,9 @@ impl CampaignEngine {
                 obligations: vec![],
             });
 
+        if let Some(st_val) = args.get("strength").and_then(|v| v.as_i64()) {
+            rel.strength = Some(st_val.clamp(-100, 100));
+        }
         if let Some(vis) = args.get("visibility").and_then(|v| v.as_str()) {
             if !vis.trim().is_empty() {
                 rel.visibility = vis.trim().to_string();
@@ -999,6 +1076,9 @@ impl CampaignEngine {
             .trim()
             .to_string();
 
+        let prev_resentment = rel.dimensions.resentment.unwrap_or(0);
+        let prev_jealousy = rel.dimensions.jealousy.unwrap_or(0);
+        let prev_suspicion = rel.dimensions.suspicion.unwrap_or(0);
         let mut applied_deltas: std::collections::BTreeMap<String, i64> =
             std::collections::BTreeMap::new();
         let mut axis_report = serde_json::Map::new();
@@ -1198,6 +1278,59 @@ impl CampaignEngine {
             });
             cascades.push(format!("Emitted EMOTION_SPIKE signal (anger: {new_anger})"));
         }
+        // Social friction threshold signals (no bond decay — only event-driven friction alerts)
+        for (ax_label, prev_v, new_v, thresh) in [
+            (
+                "resentment",
+                prev_resentment,
+                rel.dimensions.resentment.unwrap_or(0),
+                60,
+            ),
+            (
+                "jealousy",
+                prev_jealousy,
+                rel.dimensions.jealousy.unwrap_or(0),
+                60,
+            ),
+            (
+                "suspicion",
+                prev_suspicion,
+                rel.dimensions.suspicion.unwrap_or(0),
+                65,
+            ),
+        ] {
+            if new_v >= thresh && prev_v < thresh {
+                let _ = self.emit_signal(EngineSignal {
+                    id: format!("social-friction-{ax_label}-{src_id}-{tgt_id}-{}", ev.seq),
+                    dedup_key: format!("social_friction:{ax_label}:{src_id}:{tgt_id}"),
+                    category: "narrative".to_string(),
+                    severity: "warning".to_string(),
+                    code: "SOCIAL_FRICTION_SPIKE".to_string(),
+                    title: format!(
+                        "Social Friction ({ax_label}): {src_id} → {tgt_id} ({new_v}/100)"
+                    ),
+                    summary: format!(
+                        "{src_id}'s {ax_label} toward {tgt_id} crossed {thresh}/100 (now {new_v}/100).{}",
+                        if reason.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" Trigger: {reason}")
+                        }
+                    ),
+                    entity_ids: vec![src_id.clone(), tgt_id.clone()],
+                    location_id: None,
+                    source_event_seq: Some(ev.seq),
+                    created_at_world_time: now_str.clone(),
+                    updated_at_world_time: now_str.clone(),
+                    status: "active".to_string(),
+                    visibility: "gm_secret".to_string(),
+                    suggested_actions: vec![],
+                });
+                cascades.push(format!(
+                    "Emitted SOCIAL_FRICTION_SPIKE signal ({ax_label}: {new_v})"
+                ));
+            }
+        }
 
         Ok(serde_json::json!({
             "source_id": src_id,
@@ -1252,12 +1385,33 @@ impl CampaignEngine {
             let cid = resolve_character_id(&self.db, raw_cid)?;
             let proj = load_character_projection(&self.db, &cid, None)?;
 
+            let is_short = rest_type.eq_ignore_ascii_case("short")
+                || rest_type.eq_ignore_ascii_case("short_rest");
+            let any_recharge_tagged = proj
+                .current
+                .resources
+                .values()
+                .any(|p| p.recharge.is_some());
+
             for (res_name, pool) in &proj.current.resources {
-                if !resources_filter.is_empty()
-                    && !resources_filter
+                if !resources_filter.is_empty() {
+                    if !resources_filter
                         .iter()
                         .any(|rf| rf.eq_ignore_ascii_case(res_name))
-                {
+                    {
+                        continue;
+                    }
+                } else if let Some(ref rc) = pool.recharge {
+                    let rc_l = rc.trim().to_ascii_lowercase();
+                    if rc_l == "manual" {
+                        continue;
+                    }
+                    if is_short && rc_l != "short_rest" && rc_l != "short" {
+                        continue;
+                    }
+                } else if is_short && any_recharge_tagged {
+                    // When a character explicitly tags pools with recharge cadences, untagged pools
+                    // wait for a long rest rather than refilling on a short rest.
                     continue;
                 }
                 if pool.current < pool.max {
@@ -1763,10 +1917,62 @@ impl CampaignEngine {
             )
             .unwrap_or_default();
 
+        let personas = self.db.list_personas(Some(&cid)).unwrap_or_default();
+        let all_personas = self.db.list_personas(None).unwrap_or_default();
+        let active_persona = personas.iter().find(|p| p.active).cloned();
+        let mut merged_rels = rels;
+        for p in &personas {
+            if let Ok(prels) = self.db.list_relations_for_entity(&p.id) {
+                for r in prels {
+                    if !merged_rels.iter().any(|x| {
+                        x.source_id == r.source_id
+                            && x.relation_type == r.relation_type
+                            && x.target_id == r.target_id
+                    }) {
+                        merged_rels.push(r);
+                    }
+                }
+            }
+        }
+        let bond_stages: Vec<String> = merged_rels
+            .iter()
+            .map(|r| r.dimensions.compute_bond_stage())
+            .collect();
+        let mut reputations = self
+            .db
+            .list_reputations(Some(&cid), None)
+            .unwrap_or_default();
+        let mut obligations = self
+            .db
+            .list_obligations(Some(&cid), None, None, None, true)
+            .unwrap_or_default();
+        for p in &personas {
+            if let Ok(preps) = self.db.list_reputations(Some(&p.id), None) {
+                reputations.extend(preps);
+            }
+            if let Ok(pobs) = self
+                .db
+                .list_obligations(Some(&p.id), None, None, None, true)
+            {
+                for ob in pobs {
+                    if !obligations.iter().any(|x| x.id == ob.id) {
+                        obligations.push(ob);
+                    }
+                }
+            }
+        }
+
         Ok(serde_json::json!({
             "character_id": cid,
             "character": proj,
             "profile": profile,
+            "personas": personas,
+            "all_personas": all_personas,
+            "active_persona": active_persona,
+            "reputations": reputations,
+            "obligations": obligations,
+            "bond_stages": bond_stages,
+            "derived_mood": profile.emotional_state.derived_mood(),
             "equipment_fit": equipment_fit,
             "apparel_summary": apparel_summary,
             "visual_prompt": visual_prompt,
@@ -1779,7 +1985,7 @@ impl CampaignEngine {
             "catalog_items": catalog_items,
             "currency_balances": currency_balances,
             "injuries": injuries,
-            "relations": rels,
+            "relations": merged_rels,
             "all_pcs": all_pcs,
             "all_characters": all_characters
         }))
@@ -1794,6 +2000,14 @@ impl CampaignEngine {
         let act = action.trim().to_lowercase();
         if act == "get_sheet" || act == "get" {
             return self.get_player_character_sheet(character_id);
+        }
+        match act.as_str() {
+            "upsert_persona" => return self.upsert_persona_action(character_id, args),
+            "set_active_persona" => return self.set_active_persona_action(character_id, args),
+            "reveal_persona" => return self.reveal_persona_action(args),
+            "list_personas" => return self.list_personas_action(character_id, args),
+            "remove_persona" => return self.remove_persona_action(args),
+            _ => {}
         }
 
         let cid = self.resolve_primary_pc_id(character_id)?;
@@ -3167,7 +3381,7 @@ impl CampaignEngine {
             }
 
             other => bail!(
-                "Unknown manage_player_character action '{other}'. Expected: get_sheet, update_avatar, upsert_marker, remove_marker, upsert_outfit, set_active_outfit, remove_outfit, upsert_title, toggle_title, remove_title, adjust_stat_xp, upsert_job, adjust_job_xp, remove_job, upsert_proficiency, adjust_proficiency_xp, remove_proficiency, upsert_trait, remove_trait."
+                "Unknown manage_player_character action '{other}'. Expected: get_sheet, update_avatar, upsert_marker, remove_marker, upsert_outfit, set_active_outfit, remove_outfit, upsert_title, toggle_title, remove_title, adjust_stat_xp, upsert_job, adjust_job_xp, remove_job, upsert_proficiency, adjust_proficiency_xp, remove_proficiency, upsert_trait, remove_trait, upsert_persona, set_active_persona, reveal_persona, list_personas, remove_persona."
             ),
         };
 
@@ -3366,5 +3580,493 @@ impl CampaignEngine {
             self.db.upsert_character_profile(&prof)?;
         }
         Ok((stat_xp_out, job_xp_out))
+    }
+
+    pub fn upsert_persona_action(
+        &self,
+        character_id: Option<&str>,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let owner_id = self.resolve_primary_pc_id(character_id)?;
+        let proj = load_character_projection(&self.db, &owner_id, None)?;
+        let now = self.db.get_campaign_meta()?.clock.format_short();
+
+        let raw_pid = args
+            .get("persona_id")
+            .or_else(|| args.get("id"))
+            .or_else(|| args.get("display_name"))
+            .or_else(|| args.get("name"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("upsert_persona requires 'persona_id' (or 'display_name')"))?;
+        let pid = slugify(raw_pid);
+        if pid == owner_id {
+            bail!("persona_id '{pid}' cannot equal owner character_id '{owner_id}'");
+        }
+        if self.db.get_character_baseline(&pid)?.is_some() {
+            bail!("persona_id '{pid}' collides with an existing physical character ID");
+        }
+
+        let mut persona = self
+            .db
+            .get_persona(&pid)?
+            .unwrap_or_else(|| CharacterPersona {
+                id: pid.clone(),
+                owner_character_id: owner_id.clone(),
+                display_name: args
+                    .get("display_name")
+                    .or_else(|| args.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(raw_pid)
+                    .trim()
+                    .to_string(),
+                cover_role: String::new(),
+                active: false,
+                status: "active".to_string(),
+                known_linked_by: Vec::new(),
+                outfit_id: None,
+                cover_clock_id: None,
+                public_summary: String::new(),
+                gm_notes: String::new(),
+                visibility: "gm_secret".to_string(),
+                updated_at_world_time: now.clone(),
+            });
+        persona.owner_character_id = owner_id.clone();
+
+        if let Some(s) = args
+            .get("display_name")
+            .or_else(|| args.get("name"))
+            .and_then(|v| v.as_str())
+        {
+            if !s.trim().is_empty() {
+                persona.display_name = s.trim().to_string();
+            }
+        }
+        if let Some(s) = args
+            .get("cover_role")
+            .or_else(|| args.get("role"))
+            .and_then(|v| v.as_str())
+        {
+            persona.cover_role = s.trim().to_string();
+        }
+        if let Some(s) = args.get("status").and_then(|v| v.as_str()) {
+            if !s.trim().is_empty() {
+                persona.status = s.trim().to_lowercase();
+            }
+        }
+        if let Some(s) = args
+            .get("public_summary")
+            .or_else(|| args.get("description"))
+            .and_then(|v| v.as_str())
+        {
+            persona.public_summary = s.trim().to_string();
+        }
+        if let Some(s) = args.get("gm_notes").and_then(|v| v.as_str()) {
+            persona.gm_notes = s.trim().to_string();
+        }
+        if let Some(s) = args.get("visibility").and_then(|v| v.as_str()) {
+            if !s.trim().is_empty() {
+                persona.visibility = s.trim().to_lowercase();
+            }
+        }
+        if let Some(v) = args.get("outfit_id") {
+            persona.outfit_id = v
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if let Some(v) = args.get("cover_clock_id") {
+            persona.cover_clock_id = v.as_str().map(slugify).filter(|s| !s.is_empty());
+        }
+        if let Some(arr) = args.get("known_linked_by").and_then(|v| v.as_array()) {
+            let mut linked = Vec::new();
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let obs = resolve_character_id(&self.db, s).unwrap_or_else(|_| slugify(s));
+                    if !linked.contains(&obs) {
+                        linked.push(obs);
+                    }
+                }
+            }
+            persona.known_linked_by = linked;
+        }
+        let want_active = args
+            .get("active")
+            .or_else(|| args.get("set_active"))
+            .and_then(|v| v.as_bool());
+        if let Some(a) = want_active {
+            persona.active = a;
+        }
+        persona.updated_at_world_time = now.clone();
+        self.db.upsert_persona(&persona)?;
+        if want_active == Some(true) {
+            self.db
+                .set_active_persona(&owner_id, Some(&persona.id), &now)?;
+            persona.active = true;
+        }
+
+        let summary = format!(
+            "Upserted persona '{}' ({}) for {} [active={}, known_linked_by={}]",
+            persona.display_name,
+            persona.id,
+            proj.baseline.name,
+            persona.active,
+            persona.known_linked_by.len()
+        );
+        let ev = self.db.append_event_causal(
+            proj.current.current_location.clone(),
+            vec![owner_id.clone(), persona.id.clone()],
+            summary.clone(),
+            EventPayload::CharacterProfileUpdated {
+                character_id: owner_id.clone(),
+                fields_updated: vec!["personas".to_string()],
+            },
+            EventCausalMeta {
+                actor_id: Some(owner_id.clone()),
+                causal_event_ids: vec![],
+                visibility: persona.visibility.clone(),
+            },
+        )?;
+        self.maybe_compile()?;
+        Ok(serde_json::json!({
+            "event_seq": ev.seq,
+            "summary": summary,
+            "character_id": owner_id,
+            "persona": persona
+        }))
+    }
+
+    pub fn set_active_persona_action(
+        &self,
+        character_id: Option<&str>,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let owner_id = self.resolve_primary_pc_id(character_id)?;
+        let proj = load_character_projection(&self.db, &owner_id, None)?;
+        let now = self.db.get_campaign_meta()?.clock.format_short();
+        let raw_pid = args
+            .get("persona_id")
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && !s.eq_ignore_ascii_case("none")
+                    && !s.eq_ignore_ascii_case("true_identity")
+            });
+        let chosen_pid = if let Some(raw) = raw_pid {
+            let pid = slugify(raw);
+            let p = self
+                .db
+                .get_persona(&pid)?
+                .ok_or_else(|| anyhow!("Persona '{pid}' not found for '{owner_id}'"))?;
+            if p.owner_character_id != owner_id {
+                bail!(
+                    "Persona '{pid}' belongs to '{}', not '{owner_id}'",
+                    p.owner_character_id
+                );
+            }
+            Some(pid)
+        } else {
+            None
+        };
+
+        let active = self
+            .db
+            .set_active_persona(&owner_id, chosen_pid.as_deref(), &now)?;
+        let mut cascades = Vec::new();
+        if args
+            .get("switch_outfit")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            if let Some(ref p) = active {
+                if let Some(ref oid) = p.outfit_id {
+                    if self
+                        .manage_player_character_action(
+                            Some(&owner_id),
+                            "set_active_outfit",
+                            &serde_json::json!({ "id": oid }),
+                        )
+                        .is_ok()
+                    {
+                        cascades.push(format!("Switched active outfit to '{oid}'"));
+                    }
+                }
+            }
+        }
+        let summary = match &active {
+            Some(p) => format!(
+                "{} is now presenting under persona '{}' ({})",
+                proj.baseline.name, p.display_name, p.id
+            ),
+            None => format!(
+                "{} returned to presenting as their true identity",
+                proj.baseline.name
+            ),
+        };
+        let ev = self.db.append_event_causal(
+            proj.current.current_location.clone(),
+            vec![owner_id.clone()],
+            summary.clone(),
+            EventPayload::CharacterProfileUpdated {
+                character_id: owner_id.clone(),
+                fields_updated: vec!["active_persona".to_string()],
+            },
+            EventCausalMeta {
+                actor_id: Some(owner_id.clone()),
+                causal_event_ids: vec![],
+                visibility: "gm_secret".to_string(),
+            },
+        )?;
+        self.maybe_compile()?;
+        Ok(serde_json::json!({
+            "event_seq": ev.seq,
+            "summary": summary,
+            "character_id": owner_id,
+            "active_persona": active,
+            "_cascades": cascades
+        }))
+    }
+
+    pub fn reveal_persona_action(&self, args: &serde_json::Value) -> Result<serde_json::Value> {
+        let raw_pid = args
+            .get("persona_id")
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("reveal_persona requires 'persona_id'"))?;
+        let raw_obs = args
+            .get("observer_id")
+            .or_else(|| args.get("target_id"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("reveal_persona requires 'observer_id'"))?;
+        let pid = slugify(raw_pid);
+        let mut persona = self
+            .db
+            .get_persona(&pid)?
+            .ok_or_else(|| anyhow!("Persona '{pid}' not found"))?;
+        let owner_id = persona.owner_character_id.clone();
+        let obs_id = resolve_character_id(&self.db, raw_obs)?;
+        let owner_proj = load_character_projection(&self.db, &owner_id, None)?;
+        let obs_proj = load_character_projection(&self.db, &obs_id, None)?;
+        let now = self.db.get_campaign_meta()?.clock.format_short();
+        let reason = args
+            .get("reason")
+            .or_else(|| args.get("notes"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let newly_revealed = !persona.known_linked_by.contains(&obs_id);
+        if newly_revealed {
+            persona.known_linked_by.push(obs_id.clone());
+        }
+        if args
+            .get("mark_compromised")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            persona.status = "compromised".to_string();
+        }
+        persona.updated_at_world_time = now.clone();
+        self.db.upsert_persona(&persona)?;
+
+        // Gather both sets of directed bonds from observer so GM sees the exact dual-identity collision!
+        let obs_rels = self.db.list_relations_for_entity(&obs_id)?;
+        let persona_bonds: Vec<serde_json::Value> = obs_rels
+            .iter()
+            .filter(|r| r.source_id == obs_id && r.target_id == persona.id)
+            .map(|r| {
+                serde_json::json!({
+                    "relation_type": r.relation_type,
+                    "strength": r.strength,
+                    "bond_stage": if r.dimensions.is_empty() { String::new() } else { r.dimensions.compute_bond_stage() },
+                    "dimensions": r.dimensions.format_compact(),
+                    "notes": r.notes
+                })
+            })
+            .collect();
+        let true_id_bonds: Vec<serde_json::Value> = obs_rels
+            .iter()
+            .filter(|r| r.source_id == obs_id && r.target_id == owner_id)
+            .map(|r| {
+                serde_json::json!({
+                    "relation_type": r.relation_type,
+                    "strength": r.strength,
+                    "bond_stage": if r.dimensions.is_empty() { String::new() } else { r.dimensions.compute_bond_stage() },
+                    "dimensions": r.dimensions.format_compact(),
+                    "notes": r.notes
+                })
+            })
+            .collect();
+        let dual_collision = !persona_bonds.is_empty() && !true_id_bonds.is_empty();
+
+        // Sync epistemic knowledge claim
+        let claim_id = format!("persona-link-{}-to-{}", persona.id, owner_id);
+        let stance = args
+            .get("stance")
+            .and_then(|v| v.as_str())
+            .unwrap_or("observed")
+            .to_string();
+        let claim = crate::autonomy::KnowledgeClaim {
+            id: claim_id.clone(),
+            subject: owner_id.clone(),
+            claim: format!(
+                "'{}' ({}) is a cover persona of {} ({}).",
+                persona.display_name, persona.id, owner_proj.baseline.name, owner_id
+            ),
+            truth_status: "true".to_string(),
+            visibility: "gm_secret".to_string(),
+            origin_source: if reason.is_empty() {
+                "direct_revelation".to_string()
+            } else {
+                reason.clone()
+            },
+            source_event_id: None,
+            superseded_by_id: None,
+            tags: vec!["persona".to_string(), "identity_reveal".to_string()],
+            related_ids: vec![owner_id.clone(), persona.id.clone(), obs_id.clone()],
+            created_at_world_time: now.clone(),
+            updated_at_world_time: now.clone(),
+        };
+        let belief = crate::autonomy::ActorBelief {
+            claim_id: claim_id.clone(),
+            actor_id: obs_id.clone(),
+            stance,
+            confidence: args
+                .get("confidence")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(95)
+                .min(100) as u8,
+            perceived_claim: String::new(),
+            source: if reason.is_empty() {
+                "direct_revelation".to_string()
+            } else {
+                reason.clone()
+            },
+            source_trustworthy: Some(true),
+            concealing: false,
+            outdated: false,
+            learned_at_world_time: now.clone(),
+            notes: reason.clone(),
+        };
+        let _ = self.record_knowledge(claim, vec![belief], None, vec![]);
+
+        let summary = format!(
+            "Persona revealed: {} learned that '{}' ({}) is {} ({}){}{}",
+            obs_proj.baseline.name,
+            persona.display_name,
+            persona.id,
+            owner_proj.baseline.name,
+            owner_id,
+            if dual_collision {
+                " [DUAL-ATTACHMENT COLLISION]"
+            } else {
+                ""
+            },
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(" — {reason}")
+            }
+        );
+        let ev = self.db.append_event_causal(
+            obs_proj.current.current_location.clone(),
+            vec![owner_id.clone(), persona.id.clone(), obs_id.clone()],
+            summary.clone(),
+            EventPayload::NarrativeEvent {
+                title: format!("Persona Exposed to {}", obs_proj.baseline.name),
+                details: summary.clone(),
+                tags: vec!["persona_exposed".to_string(), persona.id.clone()],
+            },
+            EventCausalMeta {
+                actor_id: Some(obs_id.clone()),
+                causal_event_ids: vec![],
+                visibility: "gm_secret".to_string(),
+            },
+        )?;
+
+        if newly_revealed {
+            let _ = self.emit_signal(crate::signals::EngineSignal {
+                id: format!("persona-exposed-{}-{}-{}", persona.id, obs_id, ev.seq),
+                dedup_key: format!("persona_exposed:{}:{}", persona.id, obs_id),
+                category: "narrative".to_string(),
+                severity: "warning".to_string(),
+                code: "PERSONA_EXPOSED".to_string(),
+                title: format!(
+                    "Persona Revealed: {} knows '{}' == {}",
+                    obs_proj.baseline.name, persona.display_name, owner_proj.baseline.name
+                ),
+                summary: format!(
+                    "{} now knows '{}' ({}) and {} ({}) are the same person. {} Persona bonds: {} | True-identity bonds: {}. Reconcile emotional shock via adjust_bond / adjust_character_emotion.",
+                    obs_proj.baseline.name,
+                    persona.display_name,
+                    persona.id,
+                    owner_proj.baseline.name,
+                    owner_id,
+                    if dual_collision {
+                        "DUAL-ATTACHMENT COLLISION — they held separate feelings for BOTH identities!"
+                    } else {
+                        "Single-side revelation."
+                    },
+                    persona_bonds.len(),
+                    true_id_bonds.len()
+                ),
+                entity_ids: vec![owner_id.clone(), obs_id.clone(), persona.id.clone()],
+                location_id: obs_proj.current.current_location.clone(),
+                source_event_seq: Some(ev.seq),
+                created_at_world_time: now.clone(),
+                updated_at_world_time: now,
+                status: "active".to_string(),
+                visibility: "gm_secret".to_string(),
+                suggested_actions: vec![],
+            });
+        }
+        self.maybe_compile()?;
+        Ok(serde_json::json!({
+            "event_seq": ev.seq,
+            "summary": summary,
+            "newly_revealed": newly_revealed,
+            "dual_attachment_collision": dual_collision,
+            "persona": persona,
+            "observer_id": obs_id,
+            "observer_persona_bonds": persona_bonds,
+            "observer_true_identity_bonds": true_id_bonds,
+            "knowledge_claim_id": claim_id
+        }))
+    }
+
+    pub fn list_personas_action(
+        &self,
+        character_id: Option<&str>,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let list_all = args.get("all").and_then(|v| v.as_bool()).unwrap_or(false);
+        let owner_opt = if list_all {
+            None
+        } else {
+            Some(self.resolve_primary_pc_id(character_id)?)
+        };
+        let personas = self.db.list_personas(owner_opt.as_deref())?;
+        Ok(serde_json::json!({
+            "count": personas.len(),
+            "owner_character_id": owner_opt,
+            "personas": personas
+        }))
+    }
+
+    pub fn remove_persona_action(&self, args: &serde_json::Value) -> Result<serde_json::Value> {
+        let raw_pid = args
+            .get("persona_id")
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("remove_persona requires 'persona_id'"))?;
+        let pid = slugify(raw_pid);
+        let deleted = self.db.delete_persona(&pid)?;
+        self.maybe_compile()?;
+        Ok(serde_json::json!({
+            "persona_id": pid,
+            "deleted": deleted
+        }))
     }
 }

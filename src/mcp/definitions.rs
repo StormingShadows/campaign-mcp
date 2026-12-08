@@ -146,6 +146,7 @@ pub(crate) fn legacy_base_tool_definitions() -> Vec<Value> {
                     "set_current": { "type": "integer" },
                     "set_max": { "type": "integer" },
                     "unit": { "type": "string" },
+                    "recharge": { "type": "string", "enum": ["short_rest", "long_rest", "daily", "manual"], "description": "Optional rest recharge cadence honored by rest_characters." },
                     "remove": { "type": "boolean", "default": false, "description": "If true, removes an obsolete resource pool from the character sheet." },
                     "reason": { "type": "string" }
                 },
@@ -1271,7 +1272,10 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                     "dc_rubric": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "Grounded difficulty ladder (trivial=5, easy=10, moderate=15, hard=20, very_hard=25, nearly_impossible=30)." },
                     "dc_factors": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "Named situational DC adjustments (rushed=+2, proper_tools=-2, darkness=+3, etc.)." },
                     "auto_skill_xp": { "type": "boolean", "default": true },
-                    "auto_hydrate": { "type": "boolean", "default": true }
+                    "auto_hydrate": { "type": "boolean", "default": true },
+                    "critical_effect_table": { "type": "string", "description": "Optional random table ID auto-drawn on critical_success." },
+                    "fumble_effect_table": { "type": "string", "description": "Optional random table ID auto-drawn on critical_failure." },
+                    "fail_forward_table": { "type": "string", "description": "Optional random table ID auto-drawn on ordinary failure for fail-forward complications." }
                 }
             }
         }"#));
@@ -1439,8 +1443,12 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["start", "act", "advance_turn", "update_participant", "get", "list", "end"] },
+                    "action": { "type": "string", "enum": ["start", "act", "advance_turn", "update_participant", "morale_check", "get", "list", "end"] },
                     "encounter_id": { "type": "string" },
+                    "side": { "type": "string", "description": "Participant side for action='morale_check' (e.g. 'hostile')." },
+                    "threshold": { "type": "integer", "description": "2d6 morale threshold (2-12; rolls above this break morale)." },
+                    "faction_id": { "type": "string", "description": "Optional faction ID whose morale (0-100) derives the 2d6 morale threshold." },
+                    "reason": { "type": "string", "description": "Trigger reason for morale_check (e.g. 'Leader defeated')." },
                     "title": { "type": "string" },
                     "encounter_type": { "type": "string", "default": "combat", "description": "combat | negotiation | pursuit | survival | cultivation_contest | stealth" },
                     "location_id": { "type": "string" },
@@ -1518,6 +1526,10 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                     "ambitions": { "type": "array", "items": { "type": "string" } },
                     "commitments": { "type": "array", "items": { "type": "string" } },
                     "secrets": { "type": "array", "items": { "type": "string" } },
+                    "habits": { "type": "array", "items": { "type": "string" } },
+                    "quirks": { "type": "array", "items": { "type": "string" }, "description": "Observable quirks, tells, or speech/body mannerisms." },
+                    "likes": { "type": "array", "items": { "type": "string" }, "description": "Personal tastes, favorite foods/teas/crafts, or pleasures." },
+                    "dislikes": { "type": "array", "items": { "type": "string" }, "description": "Pet peeves, aversions, or sensory/social irritants." },
                     "risk_tolerance": { "type": "string", "enum": ["cautious", "measured", "bold", "reckless"] },
                     "stress": { "type": "integer" },
                     "morale": { "type": "integer" },
@@ -1790,12 +1802,22 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
         }"#));
     v.push(parse(r#"{
             "name": "manage_law_and_reputation",
-            "description": "Track jurisdictions, laws, crimes, warrants, bounties, and faction/regional reputation standings. Actions: upsert_jurisdiction | check_jurisdiction | record_crime | update_warrant | modify_reputation | get_reputation.",
+            "description": "Track jurisdictions, laws, crimes, warrants, bounties, faction/regional reputation standings, AND structured social obligations (favors, debts, oaths, leverage/blackmail with overdue signals). Actions: upsert_jurisdiction | check_jurisdiction | record_crime | update_warrant | modify_reputation | get_reputation | upsert_obligation | resolve_obligation | list_obligations.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["upsert_jurisdiction", "check_jurisdiction", "record_crime", "update_warrant", "modify_reputation", "get_reputation"] },
+                    "action": { "type": "string", "enum": ["upsert_jurisdiction", "check_jurisdiction", "record_crime", "update_warrant", "modify_reputation", "remove_reputation", "get_reputation", "upsert_obligation", "resolve_obligation", "list_obligations"] },
                     "id": { "type": "string" },
+                    "obligation_id": { "type": "string" },
+                    "creditor_id": { "type": "string", "description": "Entity holding the favor, debt, oath, or leverage." },
+                    "debtor_id": { "type": "string", "description": "Entity owing the favor, debt, oath, or under leverage." },
+                    "kind": { "type": "string", "enum": ["favor", "debt", "oath", "leverage", "blackmail", "sect_duty"] },
+                    "weight": { "type": "integer", "description": "Obligation importance/weight (1-100)." },
+                    "summary": { "type": "string" },
+                    "visibility": { "type": "string", "enum": ["public", "gm_secret"] },
+                    "status": { "type": "string", "enum": ["open", "fulfilled", "broken", "forgiven"] },
+                    "due_world_hours": { "type": "integer", "description": "Optional world-clock total-hours deadline (triggers OBLIGATION_OVERDUE signal)." },
+                    "include_gm_secrets": { "type": "boolean" },
                     "name": { "type": "string" },
                     "controlling_faction_id": { "type": "string" },
                     "place_id": { "type": "string" },
@@ -1996,7 +2018,12 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                             "adjust_proficiency_xp",
                             "remove_proficiency",
                             "upsert_trait",
-                            "remove_trait"
+                            "remove_trait",
+                            "upsert_persona",
+                            "set_active_persona",
+                            "reveal_persona",
+                            "list_personas",
+                            "remove_persona"
                         ]
                     },
                     "character_id": { "type": "string", "description": "Optional character ID/slug (defaults to primary PC when omitted)." },
@@ -2091,6 +2118,21 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                     "rank_or_grade": { "type": "string" },
                     "bonus": { "type": "string" },
                     "effect": { "type": "string" },
+                    "persona_id": { "type": "string", "description": "Stable persona slug (e.g. 'shen-qinglan') for upsert_persona/set_active_persona/reveal_persona/remove_persona." },
+                    "display_name": { "type": "string", "description": "In-world display name of the cover persona." },
+                    "cover_role": { "type": "string", "description": "Public role/rank of this persona." },
+                    "known_linked_by": { "type": "array", "items": { "type": "string" }, "description": "Character IDs who know persona_id == owner character_id." },
+                    "outfit_id": { "type": "string" },
+                    "cover_clock_id": { "type": "string" },
+                    "public_summary": { "type": "string" },
+                    "gm_notes": { "type": "string" },
+                    "observer_id": { "type": "string", "description": "NPC ID discovering the persona link in reveal_persona." },
+                    "switch_outfit": { "type": "boolean" },
+                    "mark_compromised": { "type": "boolean" },
+                    "stance": { "type": "string" },
+                    "confidence": { "type": "integer" },
+                    "status": { "type": "string" },
+                    "all": { "type": "boolean" },
                     "notes": { "type": "string" },
                     "reason": { "type": "string" }
                 },
@@ -2258,10 +2300,10 @@ pub(crate) fn unified_domain_only_definitions() -> Vec<Value> {
                         "enum": [
                             "get", "create", "sync_state", "move", "resource", "stat", "status", "condition",
                             "equipment", "transfer_item", "skill", "technique", "goal", "rest", "profile",
-                            "pc_sheet", "health", "routine", "help"
+                            "pc_sheet", "persona", "health", "routine", "help"
                         ]
                     },
-                    "sub_action": { "type": "string", "description": "condition(add|remove), equipment(acquire|tailor|remove|equip|unequip|tag|auto_tag), pc_sheet(get_sheet|update_avatar|upsert_marker|upsert_outfit|set_active_outfit|adjust_stat_xp|upsert_job|adjust_job_xp|upsert_proficiency|upsert_title|upsert_trait), health(apply_injury|treat_injury|advance_recovery|resolve_downtime|begin_crafting|resolve_crafting), routine(list|upsert|delete)." },
+                    "sub_action": { "type": "string", "description": "condition(add|remove), equipment(acquire|tailor|remove|equip|unequip|tag|auto_tag), pc_sheet(get_sheet|update_avatar|upsert_marker|upsert_outfit|set_active_outfit|adjust_stat_xp|upsert_job|adjust_job_xp|upsert_proficiency|upsert_title|upsert_trait), persona(upsert_persona|set_active_persona|reveal_persona|list_personas|remove_persona), health(apply_injury|treat_injury|advance_recovery|resolve_downtime|begin_crafting|resolve_crafting), routine(list|upsert|delete)." },
                     "target_op": { "type": "string", "description": "For op='help': inspect exact accepted keys of one op." },
                     "character_id": { "type": "string" },
                     "name": { "type": "string" },

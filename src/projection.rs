@@ -84,6 +84,7 @@ fn apply_character_payload(current: &mut CharacterCurrent, payload: &EventPayloa
             set_current,
             set_max,
             unit,
+            recharge,
             remove,
             ..
         } if character_id == &current.id => {
@@ -97,10 +98,18 @@ fn apply_character_payload(current: &mut CharacterCurrent, payload: &EventPayloa
                         current: 0,
                         max: 100,
                         unit: unit.clone().unwrap_or_default(),
+                        recharge: recharge.clone(),
                     });
                 if let Some(u) = unit {
                     if !u.is_empty() {
                         entry.unit = u.clone();
+                    }
+                }
+                if let Some(rc) = recharge {
+                    if rc.trim().is_empty() {
+                        entry.recharge = None;
+                    } else {
+                        entry.recharge = Some(rc.trim().to_ascii_lowercase());
                     }
                 }
                 if let Some(new_max) = set_max {

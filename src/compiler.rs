@@ -368,35 +368,79 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
             (f.name.clone(), format!("factions/{}.md", f.id)),
         );
     }
+    let all_personas = db.list_personas(None).unwrap_or_default();
+    for p in &all_personas {
+        name_map.entry(p.id.clone()).or_insert_with(|| {
+            (
+                format!("{} [Persona]", p.display_name),
+                format!("characters/{}.md", p.owner_character_id),
+            )
+        });
+    }
 
     // 1. Compile Characters (public tree + GM mirrors for redacted content)
     let mut gm_index: Vec<GmIndexEntry> = Vec::new();
     let gm_chars_dir = docs_dir.join("gm").join("characters");
     for (id, cp) in &characters {
-        let relations = db.list_relations_for_entity(id)?;
+        let mut relations = db.list_relations_for_entity(id)?;
+        let char_personas: Vec<crate::models::CharacterPersona> = all_personas
+            .iter()
+            .filter(|p| p.owner_character_id == *id)
+            .cloned()
+            .collect();
+        for p in &char_personas {
+            if let Ok(prels) = db.list_relations_for_entity(&p.id) {
+                for r in prels {
+                    if !relations.iter().any(|x| {
+                        x.source_id == r.source_id
+                            && x.relation_type == r.relation_type
+                            && x.target_id == r.target_id
+                    }) {
+                        relations.push(r);
+                    }
+                }
+            }
+        }
         let histories = db.list_histories_for_entity(id)?;
         let progressions = db.list_character_progressions(id)?;
         let profile = db.get_character_profile(id)?;
         let pub_proj = public_char_projection(cp);
         let pub_profile = public_char_profile(profile.as_ref());
-        let md = render_character_markdown(
+        let pub_personas: Vec<crate::models::CharacterPersona> = char_personas
+            .iter()
+            .filter(|p| cp.baseline.kind.eq_ignore_ascii_case("pc") || !is_gm_secret(&p.visibility))
+            .map(|p| {
+                let mut x = p.clone();
+                x.gm_notes.clear();
+                x
+            })
+            .collect();
+        let md = render_character_markdown_with_personas(
             &pub_proj,
             &relations,
             &public_histories(&histories),
             &progressions,
             pub_profile.as_ref(),
+            &pub_personas,
             &name_map,
         );
         let path = chars_dir.join(format!("{id}.md"));
         write_if_changed(&path, &md)
             .with_context(|| format!("Failed writing {}", path.display()))?;
-        if char_projection_has_gm(cp, profile.as_ref()) || histories_have_gm(&histories) {
-            let full = render_character_markdown(
+        let has_gm_persona = char_personas
+            .iter()
+            .any(|p| is_gm_secret(&p.visibility) || !p.gm_notes.is_empty());
+        if char_projection_has_gm(cp, profile.as_ref())
+            || histories_have_gm(&histories)
+            || has_gm_persona
+        {
+            let full = render_character_markdown_with_personas(
                 cp,
                 &relations,
                 &histories,
                 &progressions,
                 profile.as_ref(),
+                &char_personas,
                 &name_map,
             );
             let gm_md = format!("{}{}", gm_banner(1), retarget_links_for_gm(&full));
@@ -733,6 +777,26 @@ pub fn render_character_markdown(
     profile: Option<&crate::autonomy::CharacterProfileExt>,
     name_map: &BTreeMap<String, (String, String)>,
 ) -> String {
+    render_character_markdown_with_personas(
+        proj,
+        relations,
+        histories,
+        progressions,
+        profile,
+        &[],
+        name_map,
+    )
+}
+
+pub fn render_character_markdown_with_personas(
+    proj: &CharacterProjection,
+    relations: &[GraphRelation],
+    histories: &[EntityHistoryEntry],
+    progressions: &[crate::world_sim::CharacterProgressionTrack],
+    profile: Option<&crate::autonomy::CharacterProfileExt>,
+    personas: &[crate::models::CharacterPersona],
+    name_map: &BTreeMap<String, (String, String)>,
+) -> String {
     let b = &proj.baseline;
     let c = &proj.current;
     let mut out = String::new();
@@ -918,8 +982,8 @@ pub fn render_character_markdown(
 
     if !c.resources.is_empty() {
         let _ = writeln!(out, "### Vitals & Resources\n");
-        let _ = writeln!(out, "| Resource | Current / Max | Bar |");
-        let _ = writeln!(out, "| :--- | :--- | :--- |");
+        let _ = writeln!(out, "| Resource | Current / Max | Recharge | Bar |");
+        let _ = writeln!(out, "| :--- | :--- | :--- | :--- |");
         for (k, r) in &c.resources {
             let bar = render_bar(r);
             let u = if r.unit.is_empty() {
@@ -927,9 +991,10 @@ pub fn render_character_markdown(
             } else {
                 format!(" {}", r.unit)
             };
+            let rc = r.recharge.as_deref().unwrap_or("—");
             let _ = writeln!(
                 out,
-                "| **{k}** | `{}/{}`{} | `{bar}` |",
+                "| **{k}** | `{}/{}`{} | `{rc}` | `{bar}` |",
                 r.current, r.max, u
             );
         }
@@ -1155,6 +1220,51 @@ pub fn render_character_markdown(
                     }
                 );
             }
+        }
+
+        let has_psych = !prof.temperament.trim().is_empty()
+            || !prof.quirks.is_empty()
+            || !prof.habits.is_empty()
+            || !prof.likes.is_empty()
+            || !prof.dislikes.is_empty()
+            || !prof.values_and_principles.is_empty()
+            || !prof.fears.is_empty()
+            || !prof.emotional_state.is_default();
+        if has_psych {
+            let _ = writeln!(out, "### Temperament, Quirks & Personal Tastes\n");
+            if !prof.temperament.trim().is_empty() {
+                let _ = writeln!(out, "- **Temperament:** {}", prof.temperament.trim());
+            }
+            if !prof.emotional_state.is_default() {
+                let _ = writeln!(
+                    out,
+                    "- **Live Mood:** {}",
+                    prof.emotional_state.format_compact()
+                );
+            }
+            if !prof.quirks.is_empty() {
+                let _ = writeln!(out, "- **Quirks & Tells:** {}", prof.quirks.join(" · "));
+            }
+            if !prof.habits.is_empty() {
+                let _ = writeln!(out, "- **Habits:** {}", prof.habits.join(" · "));
+            }
+            if !prof.likes.is_empty() {
+                let _ = writeln!(out, "- **Likes:** {}", prof.likes.join(" · "));
+            }
+            if !prof.dislikes.is_empty() {
+                let _ = writeln!(out, "- **Dislikes:** {}", prof.dislikes.join(" · "));
+            }
+            if !prof.values_and_principles.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "- **Values & Principles:** {}",
+                    prof.values_and_principles.join(" · ")
+                );
+            }
+            if !prof.fears.is_empty() {
+                let _ = writeln!(out, "- **Fears:** {}", prof.fears.join(" · "));
+            }
+            let _ = writeln!(out);
         }
 
         if !prof.titles.is_empty() {
@@ -1649,15 +1759,81 @@ pub fn render_character_markdown(
         let _ = writeln!(out);
     }
 
-    if !relations.is_empty() {
-        let _ = writeln!(out, "### Relationships & Knowledge Graph Links\n");
-        let _ = writeln!(out, "| Relation | Target | Strength | Notes |");
-        let _ = writeln!(out, "| :--- | :--- | ---: | :--- |");
-        for r in relations {
-            let (dir, other_id) = if r.source_id == b.id {
-                (r.relation_type.clone(), r.target_id.clone())
+    if !personas.is_empty() {
+        let _ = writeln!(out, "### Personas & Cover Identities\n");
+        let _ = writeln!(
+            out,
+            "| Persona ID | Display Name | Role / Cover | Active | Status | Known Linked By |"
+        );
+        let _ = writeln!(out, "| :--- | :--- | :--- | :---: | :--- | :--- |");
+        for p in personas {
+            let known = if p.known_linked_by.is_empty() {
+                "—".to_string()
             } else {
-                (format!("← {}", r.relation_type), r.source_id.clone())
+                p.known_linked_by
+                    .iter()
+                    .map(|k| link_from_subdir(k, "..", name_map))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(
+                out,
+                "| `{}` | **{}** | {} | {} | `{}` | {} |",
+                p.id,
+                escape_pipe(&p.display_name),
+                escape_pipe(non_empty(&p.cover_role)),
+                if p.active { "**YES**" } else { "no" },
+                p.status,
+                known
+            );
+            if !p.public_summary.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "\n> **{} (`{}`):** {}",
+                    p.display_name, p.id, p.public_summary
+                );
+            }
+            if !p.gm_notes.is_empty() {
+                let _ = writeln!(out, "> **GM Cover Notes (`{}`):** {}", p.id, p.gm_notes);
+            }
+        }
+        let _ = writeln!(out);
+    }
+
+    if !relations.is_empty() {
+        let persona_id_set: std::collections::BTreeSet<&str> =
+            personas.iter().map(|p| p.id.as_str()).collect();
+        let _ = writeln!(out, "### Relationships & Knowledge Graph Links\n");
+        let _ = writeln!(
+            out,
+            "| Relation | Target | Persona Scope | Strength | Notes |"
+        );
+        let _ = writeln!(out, "| :--- | :--- | :--- | ---: | :--- |");
+        for r in relations {
+            let (dir, other_id, scope) = if r.source_id == b.id {
+                (
+                    r.relation_type.clone(),
+                    r.target_id.clone(),
+                    "true_identity".to_string(),
+                )
+            } else if persona_id_set.contains(r.source_id.as_str()) {
+                (
+                    r.relation_type.clone(),
+                    r.target_id.clone(),
+                    format!("persona:`{}`", r.source_id),
+                )
+            } else if persona_id_set.contains(r.target_id.as_str()) {
+                (
+                    format!("← {}", r.relation_type),
+                    r.source_id.clone(),
+                    format!("persona:`{}`", r.target_id),
+                )
+            } else {
+                (
+                    format!("← {}", r.relation_type),
+                    r.source_id.clone(),
+                    "true_identity".to_string(),
+                )
             };
             let strength = r
                 .strength
@@ -1665,9 +1841,10 @@ pub fn render_character_markdown(
                 .unwrap_or_else(|| "—".to_string());
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} | {} |",
+                "| `{}` | {} | {} | {} | {} |",
                 dir,
                 link_from_subdir(&other_id, "..", name_map),
+                scope,
                 strength,
                 escape_pipe(&r.notes)
             );

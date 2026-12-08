@@ -113,7 +113,17 @@ pub(crate) fn tool_modify_character_resource(
             let set_current = args.get("set_current").and_then(|v| v.as_i64());
             let set_max = args.get("set_max").and_then(|v| v.as_i64());
             let unit = opt_str(args, "unit");
-            engine.modify_resource(&cid, &resource, delta, set_current, set_max, unit, &reason)?
+            let recharge = opt_str(args, "recharge");
+            engine.modify_resource_with_recharge(
+                &cid,
+                &resource,
+                delta,
+                set_current,
+                set_max,
+                unit,
+                recharge,
+                &reason,
+            )?
         };
         Ok(json!({
             "event_seq": ev.seq,

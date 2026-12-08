@@ -79,7 +79,9 @@ pub fn is_supported_protocol_version(v: &str) -> bool {
             t[5..7].parse::<u32>(),
             t[8..10].parse::<u32>(),
         ) {
-            return (2025..=2029).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day);
+            return (2025..=2029).contains(&year)
+                && (1..=12).contains(&month)
+                && (1..=31).contains(&day);
         }
     }
     false
@@ -87,7 +89,9 @@ pub fn is_supported_protocol_version(v: &str) -> bool {
 
 /// Per-client/per-model permission scope (P3).
 /// Ordered from least privileged (`ReadPublic`) to full control (`Admin`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolScope {
     /// Player-safe read-only: read/query tools only, forces `include_gm_secrets: false` & `perspective: "player"`.
@@ -146,7 +150,9 @@ impl ScopedToken {
             .next()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow!("Invalid scoped token '{raw}': expected <label>:<scope>:<secret>"))?;
+            .ok_or_else(|| {
+                anyhow!("Invalid scoped token '{raw}': expected <label>:<scope>:<secret>")
+            })?;
         let scope_str = parts
             .next()
             .ok_or_else(|| anyhow!("Invalid scoped token '{raw}': missing <scope>"))?;
@@ -183,29 +189,11 @@ pub fn tool_required_scope(tool_name: &str, args: &Value) -> ToolScope {
     }
 
     match tool_name {
-        "campaign_status"
-        | "get_scene_context"
-        | "get_character"
-        | "get_place"
-        | "get_lore"
-        | "get_text"
-        | "get_item"
-        | "get_attachment"
-        | "read_campaign_file"
-        | "search_characters"
-        | "search_places"
-        | "search_lore"
-        | "search_texts"
-        | "search_items"
-        | "search_attachments"
-        | "search_relations"
-        | "search_history"
-        | "search_histories"
-        | "search_knowledge"
-        | "search_all"
-        | "search"
-        | "fetch"
-        | "query"
+        "campaign_status" | "get_scene_context" | "get_character" | "get_place" | "get_lore"
+        | "get_text" | "get_item" | "get_attachment" | "read_campaign_file"
+        | "search_characters" | "search_places" | "search_lore" | "search_texts"
+        | "search_items" | "search_attachments" | "search_relations" | "search_history"
+        | "search_histories" | "search_knowledge" | "search_all" | "search" | "fetch" | "query"
         | "roll_dice" => ToolScope::ReadPublic,
 
         "diagnose_campaign" => ToolScope::Read,
