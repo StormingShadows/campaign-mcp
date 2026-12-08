@@ -234,6 +234,7 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "confidence",
             "status",
             "all",
+            "include_stage_rules",
             // Markers
             "id",
             "kind",

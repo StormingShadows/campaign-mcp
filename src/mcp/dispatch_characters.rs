@@ -782,8 +782,36 @@ pub(crate) fn tool_search_characters(
             .unwrap_or(false);
         let filter: CharacterSearchFilter = serde_json::from_value(args.clone())?;
         let matches = engine.search_characters_by(&filter)?;
+        let total = matches.len();
         if include_full {
-            Ok(json!({ "count": matches.len(), "characters": matches }))
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).clamp(1, 50))
+                .unwrap_or(20);
+            let ev_cap = args
+                .get("recent_events_limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).min(25))
+                .unwrap_or(5);
+            let slim: Vec<_> = matches
+                .into_iter()
+                .take(limit)
+                .map(|mut cp| {
+                    if cp.event_log.len() > ev_cap {
+                        let start = cp.event_log.len() - ev_cap;
+                        cp.event_log.drain(0..start);
+                    }
+                    cp
+                })
+                .collect();
+            Ok(json!({
+                "count": slim.len(),
+                "total_matches": total,
+                "truncated": total > slim.len(),
+                "recent_events_per_character": ev_cap,
+                "characters": slim
+            }))
         } else {
             let hits: Vec<_> = matches.into_iter().map(character_to_hit).collect();
             Ok(json!({ "count": hits.len(), "characters": hits }))

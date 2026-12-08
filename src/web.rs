@@ -1622,7 +1622,7 @@ fn route_request_with_engine(
     }
 
     if req.method == "GET" && path == "/api/status" {
-        let data = execute_tool(engine, "campaign_status", json!({}))?;
+        let data = execute_tool(engine, "scene", json!({ "op": "status" }))?;
         return json_bytes(&data);
     }
 
@@ -1681,7 +1681,7 @@ fn route_request_with_engine(
         return json_bytes(&json!({
             "version": env!("CARGO_PKG_VERSION"),
             "tool_profile": crate::mcp::active_tool_profile().to_string(),
-            "total_tools": all_tool_definitions().as_array().map(|a| a.len()).unwrap_or(0),
+            "total_tools": crate::mcp::tool_definitions_for_profile(crate::mcp::active_tool_profile()).as_array().map(|a| a.len()).unwrap_or(0),
             "caller": { "label": caller.label, "scope": caller.scope.as_str() },
             "audit_signing": {
                 "enabled": db.has_audit_key(),

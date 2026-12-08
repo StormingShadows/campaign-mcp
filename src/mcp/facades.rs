@@ -510,8 +510,18 @@ pub(crate) fn execute_domain_scene(
             }
             execute_manage_signals(engine, a)
         }
+        "delete_signal" | "delete_directive" => {
+            let mut a = args;
+            if let Some(o) = a.as_object_mut() {
+                o.insert("op".to_string(), json!("delete"));
+            }
+            execute_manage_signals(engine, a)
+        }
         "start_session" | "start_new_session" => {
             execute_tool_dispatch(engine, "start_new_session", args, allow_local_file_import)
+        }
+        "gm_start_session" | "resume" | "bootstrap" => {
+            execute_tool_dispatch(engine, "gm_start_session", args, allow_local_file_import)
         }
         other => Err(anyhow!(
             "Unknown scene action '{other}'. Expected context, status, signals, direct, list_directives, pause_directive, resume_directive, ack_signal, resolve_signal, emit_signal, or start_session."

@@ -678,6 +678,14 @@ fn run_cli() -> Result<()> {
                 chronicle::mcp::set_active_tool_profile(Some(
                     chronicle::mcp::ToolProfile::parse_opt(Some(tp)),
                 ));
+            } else if std::env::var("CHRONICLE_TOOL_PROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .is_none()
+            {
+                chronicle::mcp::set_active_tool_profile(Some(
+                    chronicle::mcp::ToolProfile::CompactFull,
+                ));
             }
             let token = bearer_token
                 .or_else(|| std::env::var("CHRONICLE_MCP_TOKEN").ok())
@@ -734,6 +742,14 @@ fn run_cli() -> Result<()> {
             if let Some(ref tp) = tool_profile {
                 chronicle::mcp::set_active_tool_profile(Some(
                     chronicle::mcp::ToolProfile::parse_opt(Some(tp)),
+                ));
+            } else if std::env::var("CHRONICLE_TOOL_PROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .is_none()
+            {
+                chronicle::mcp::set_active_tool_profile(Some(
+                    chronicle::mcp::ToolProfile::CompactFull,
                 ));
             }
             let cors_origin = resolve_cors_origins(cors_origin);
@@ -863,6 +879,14 @@ fn run_cli() -> Result<()> {
             if let Some(ref tp) = tool_profile {
                 chronicle::mcp::set_active_tool_profile(Some(
                     chronicle::mcp::ToolProfile::parse_opt(Some(tp)),
+                ));
+            } else if std::env::var("CHRONICLE_TOOL_PROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .is_none()
+            {
+                chronicle::mcp::set_active_tool_profile(Some(
+                    chronicle::mcp::ToolProfile::CompactFull,
                 ));
             }
             let val = if format.eq_ignore_ascii_case("openapi") {

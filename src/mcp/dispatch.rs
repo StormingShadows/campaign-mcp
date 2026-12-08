@@ -24,7 +24,10 @@ pub fn execute_tool_with_policy(
     // Set CHRONICLE_ALLOW_ALL_TOOLS=1 to bypass (power users / debugging).
     let profile = active_tool_profile();
     if profile != ToolProfile::Legacy
-        && !matches!(name, "commit_turn" | "search" | "fetch")
+        && !matches!(
+            name,
+            "commit_turn" | "gm_start_session" | "search" | "fetch"
+        )
         && std::env::var_os("CHRONICLE_ALLOW_ALL_TOOLS").is_none()
         && !profile_advertises_tool(profile, name)
     {
@@ -294,6 +297,9 @@ pub(crate) fn execute_tool_with_policy_inner(
         }
         "commit_turn" => {
             dispatch_ledger::tool_commit_turn(engine, name, &args, allow_local_file_import)
+        }
+        "gm_start_session" => {
+            dispatch_ledger::tool_gm_start_session(engine, name, &args, allow_local_file_import)
         }
         "upsert_relation" => {
             dispatch_ledger::tool_upsert_relation(engine, name, &args, allow_local_file_import)

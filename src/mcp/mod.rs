@@ -290,6 +290,22 @@ pub fn tool_required_scope(tool_name: &str, args: &Value) -> ToolScope {
             ToolScope::ReadPublic
         }
 
+        "gm_start_session" => {
+            let writes = args
+                .get("start_new_session")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+            if writes {
+                ToolScope::Write
+            } else {
+                ToolScope::Read
+            }
+        }
         "commit_turn" => {
             let mut max_s = ToolScope::Write;
             if let Some(actions) = args.get("actions").and_then(|v| v.as_array()) {

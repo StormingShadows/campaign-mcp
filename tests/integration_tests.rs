@@ -847,7 +847,13 @@ fn test_web_gui_rest_and_mcp_stdio() {
         .collect();
     assert_eq!(lines.len(), 3);
     let r2: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
-    assert!(r2["result"]["tools"].as_array().unwrap().len() >= 34);
+    let default_tools = r2["result"]["tools"].as_array().unwrap();
+    assert_eq!(default_tools.len(), 14);
+    assert!(default_tools.iter().any(|t| t["name"] == "scene"));
+    assert!(default_tools.iter().any(|t| t["name"] == "admin"));
+    assert!(default_tools
+        .iter()
+        .any(|t| t["name"] == "gm_start_session"));
     let r3: serde_json::Value = serde_json::from_str(&lines[2]).unwrap();
     assert!(r3["result"]["contents"][0]["text"]
         .as_str()
@@ -6269,8 +6275,12 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     let play_arr = play_tools.as_array().unwrap();
     assert_eq!(
         play_arr.len(),
-        12,
-        "Play profile must expose 12 unified tools"
+        13,
+        "Play profile must expose 13 unified tools (including gm_start_session)"
+    );
+    assert!(
+        play_arr.iter().any(|t| t["name"] == "gm_start_session"),
+        "Play profile must expose gm_start_session"
     );
     let play_json = serde_json::to_string(&play_tools).unwrap();
     let legacy_json = serde_json::to_string(&chronicle::mcp::all_tool_definitions()).unwrap();
@@ -6289,7 +6299,7 @@ fn test_active_signal_bus_stage_rules_routines_auto_clocks_hydration_currency_an
     assert!(world_props.contains_key("fog_status"));
     assert_eq!(world_tool["inputSchema"]["additionalProperties"], true);
     let compact_full = tool_definitions_for_profile(ToolProfile::CompactFull);
-    assert_eq!(compact_full.as_array().unwrap().len(), 13);
+    assert_eq!(compact_full.as_array().unwrap().len(), 14);
     let admin_tool = compact_full
         .as_array()
         .unwrap()

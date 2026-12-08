@@ -597,7 +597,9 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                     "stat_min": { "type": "integer" },
                     "resource_name": { "type": "string" },
                     "resource_below_pct": { "type": "integer", "description": "Find characters whose resource is <= this percentage (0-100)." },
-                    "include_full": { "type": "boolean", "default": false }
+                    "include_full": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "description": "Max full records when include_full=true (default 20, max 50)." },
+                    "recent_events_limit": { "type": "integer", "description": "Max recent events per character when include_full=true (default 5, max 25)." }
                 }
             }
         }"#));
@@ -622,7 +624,9 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                     "has_character": { "type": "string" },
                     "connected_to": { "type": "string" },
                     "tag": { "type": "string" },
-                    "include_full": { "type": "boolean", "default": false }
+                    "include_full": { "type": "boolean", "default": false },
+                    "limit": { "type": "integer", "description": "Max full records when include_full=true (default 20, max 50)." },
+                    "recent_events_limit": { "type": "integer", "description": "Max recent events per place when include_full=true (default 5, max 25)." }
                 }
             }
         }"#));
@@ -727,6 +731,23 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                         "default": true,
                         "description": "Defaults to true: returns concise per-step summaries and key roll/check results instead of bulky nested projections."
                     }
+                }
+            }
+        }"#));
+    v.push(parse(r#"{
+            "name": "gm_start_session",
+            "description": "One-call compact session startup/resume bootstrap (strictly <= 32 KB). Optionally logs a new session marker (start_new_session=true or title given) and returns campaign clock/status, active cover persona, active progress clocks, active Director directives count, recent ledger events, and a compact Markdown scene context brief.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "start_new_session": { "type": "boolean", "default": false, "description": "Set true (or supply title) to advance session_number and log a new session marker." },
+                    "title": { "type": "string", "description": "Optional title for starting a new session." },
+                    "summary": { "type": "string", "description": "Optional summary for the new session marker." },
+                    "place_id": { "type": "string", "description": "Optional active place override (defaults to primary PC's current location)." },
+                    "scene_text": { "type": "string", "description": "Optional latest prompt/recap text for Lorebook triggering." },
+                    "perspective": { "type": "string", "default": "gm", "description": "'gm' (default), 'player', or '<character_id>'." },
+                    "recent_events_limit": { "type": "integer", "default": 15, "description": "Recent ledger events to include (max 40)." },
+                    "max_chars": { "type": "integer", "default": 20000, "description": "Scene Markdown budget cap (hard-capped at 26000 so total response stays <= 32 KB)." }
                 }
             }
         }"#));
@@ -2133,6 +2154,7 @@ pub(crate) fn extra_rpg_ai_tools() -> Vec<Value> {
                     "confidence": { "type": "integer" },
                     "status": { "type": "string" },
                     "all": { "type": "boolean" },
+                    "include_stage_rules": { "type": "boolean", "default": false, "description": "For get_sheet: include full progression stage_rules maps (omitted by default to keep payloads compact)." },
                     "notes": { "type": "string" },
                     "reason": { "type": "string" }
                 },
@@ -2619,10 +2641,13 @@ pub(crate) fn unified_domain_tool_definitions(include_admin: bool) -> Vec<Value>
         }
         out.push(t);
     }
-    // Include `commit_turn`, `search`, and `fetch` in every sanitized profile!
+    // Include `commit_turn`, `gm_start_session`, `search`, and `fetch` in every sanitized profile!
     for extra in extra_rpg_ai_tools() {
         let name = extra.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        if matches!(name, "commit_turn" | "search" | "fetch") {
+        if matches!(
+            name,
+            "commit_turn" | "gm_start_session" | "search" | "fetch"
+        ) {
             out.push(extra);
         }
     }

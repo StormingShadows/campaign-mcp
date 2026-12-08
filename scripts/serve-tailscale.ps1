@@ -180,13 +180,32 @@ if (-not $BearerToken) {
     }
 }
 
-if ($envDirty -or -not (Test-Path $EnvFile) -or ($PSBoundParameters.ContainsKey("CampaignDir") -and $saved["CHRONICLE_CAMPAIGN_DIR"] -ne $CampaignDir)) {
-    Save-EnvFile $EnvFile @{
+if (-not $ToolProfile) {
+    if ($env:CHRONICLE_TOOL_PROFILE) {
+        $ToolProfile = $env:CHRONICLE_TOOL_PROFILE
+    } elseif ($saved.ContainsKey("CHRONICLE_TOOL_PROFILE") -and $saved["CHRONICLE_TOOL_PROFILE"]) {
+        $ToolProfile = $saved["CHRONICLE_TOOL_PROFILE"]
+    }
+}
+
+$campaignChanged = $PSBoundParameters.ContainsKey("CampaignDir") -and $saved["CHRONICLE_CAMPAIGN_DIR"] -ne $CampaignDir -and (Test-Path (Join-Path $CampaignDir "campaign.db"))
+$profileChanged = $PSBoundParameters.ContainsKey("ToolProfile") -and $saved["CHRONICLE_TOOL_PROFILE"] -ne $ToolProfile
+if ($envDirty -or -not (Test-Path $EnvFile) -or $campaignChanged -or $profileChanged) {
+    $toSave = @{
         CHRONICLE_CAMPAIGN_DIR = $CampaignDir
         CHRONICLE_OAUTH_SECRET = $OAuthSecret
         CHRONICLE_PORT         = $Port
         CHRONICLE_MCP_TOKEN    = $BearerToken
     }
+    foreach ($optKey in @('CHRONICLE_TOOL_PROFILE', 'CHRONICLE_AUDIT_KEY', 'CHRONICLE_SECRET_KEY', 'CHRONICLE_SCOPED_TOKENS')) {
+        if ($saved.ContainsKey($optKey) -and $saved[$optKey]) {
+            $toSave[$optKey] = $saved[$optKey]
+        }
+    }
+    if ($ToolProfile) {
+        $toSave['CHRONICLE_TOOL_PROFILE'] = $ToolProfile
+    }
+    Save-EnvFile $EnvFile $toSave
     Write-Host "[chronicle-serve] Saved local config to $EnvFile (gitignored)." -ForegroundColor DarkGray
 }
 

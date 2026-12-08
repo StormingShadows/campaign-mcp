@@ -948,7 +948,7 @@
         </div>
       </h2>
       <div class="muted" style="font-size:12px; margin-bottom:8px;">
-        Direct manual execution across Chronicle's entire tool surface (all granular + unified domain tools). Select any tool to inspect its schema, pre-fill a parameter skeleton, and execute directly via <code>POST /api/tool/&lt;name&gt;</code>.
+        Direct manual execution across Chronicle's active unified domain tools. Select any tool to inspect its schema, pre-fill a parameter skeleton, and execute directly via <code>POST /api/tool/&lt;name&gt;</code>.
       </div>
       <div class="grid-2">
         <div>
@@ -1809,11 +1809,131 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function toFacadeArgs(op, payload = {}) {
+  const copy = Object.assign({}, payload);
+  const sub = copy.sub_action || copy.action || copy.mode || copy.op;
+  delete copy.action;
+  delete copy.mode;
+  delete copy.op;
+  copy.op = op;
+  if (sub) copy.sub_action = sub;
+  return copy;
+}
+
+function toProgressionArgs(payload = {}) {
+  const copy = Object.assign({}, payload);
+  const op = copy.op || copy.action || "get_character_progression";
+  delete copy.action;
+  copy.op = op;
+  return copy;
+}
+
+const COMPACT_FACADE_NAMES = new Set([
+  "scene", "query", "resolve", "character", "progression",
+  "world", "society", "codex", "economy", "admin",
+  "commit_turn", "gm_start_session", "search", "fetch"
+]);
+
+function normalizeToCompactTool(name, args = {}) {
+  if (COMPACT_FACADE_NAMES.has(name)) return [name, args];
+  const a = Object.assign({}, args);
+  const direct = {
+    campaign_status: ["scene", "status"],
+    get_scene_context: ["scene", "context"],
+    start_new_session: ["scene", "start_session"],
+    roll_dice: ["resolve", "roll_dice"],
+    resolve_check: ["resolve", "check"],
+    resolve_contest: ["resolve", "contest"],
+    create_character: ["character", "create"],
+    get_character: ["character", "get"],
+    move_character: ["character", "move"],
+    modify_character_stat: ["character", "stat"],
+    modify_character_resource: ["character", "resource"],
+    set_character_status: ["character", "status"],
+    upsert_character_skill: ["character", "skill"],
+    upsert_character_technique: ["character", "technique"],
+    update_character_goal: ["character", "goal"],
+    update_character_profile: ["character", "profile"],
+    rest_characters: ["character", "rest"],
+    transfer_item: ["character", "transfer_item"],
+    advance_time: ["world", "advance_time"],
+    advance_world: ["world", "advance_world"],
+    create_place: ["world", "create_place"],
+    get_place: ["world", "get_place"],
+    upsert_relation: ["society", "relation"],
+    remove_relation: ["society", "remove_relation"],
+    upsert_lore: ["codex", "upsert_lore"],
+    upsert_text: ["codex", "upsert_text"],
+    record_text_reading: ["codex", "record_text_reading"],
+    add_entity_history: ["codex", "add_history"],
+    import_attachment: ["codex", "import_attachment"],
+    create_reference_doc: ["codex", "create_reference_doc"],
+    log_event: ["codex", "log_event"],
+    upsert_item: ["economy", "upsert_item"],
+    tag_catalog_item: ["economy", "tag_item"],
+    transfer_catalog_item: ["economy", "transfer_catalog_item"],
+    claim_discovery: ["economy", "claim_discovery"],
+    diagnose_campaign: ["admin", "diagnose"],
+    cleanup_campaign: ["admin", "cleanup"],
+    backup_campaign: ["admin", "backup"],
+    restore_backup: ["admin", "restore"],
+    rollback_to_event: ["admin", "rollback"],
+    compile_docs: ["admin", "compile"],
+    update_campaign_meta: ["admin", "update_meta"],
+    reclassify_entity: ["admin", "reclassify"],
+    rename_or_merge_entity: ["admin", "rename_or_merge"],
+    delete_entity: ["admin", "delete"],
+    update_character_baseline: ["admin", "update_character_baseline"],
+    update_place_baseline: ["admin", "update_place_baseline"],
+    update_entity_history: ["admin", "update_entity_history"],
+    update_attachment: ["admin", "update_attachment"],
+  };
+  if (direct[name]) {
+    const [tool, op] = direct[name];
+    return [tool, Object.assign({ op }, a)];
+  }
+  const subMapped = {
+    manage_clock: ["world", "clock"],
+    update_place: ["world", "update_place"],
+    manage_weather: ["world", "weather"],
+    manage_travel_and_exploration: ["world", "travel"],
+    update_character_condition: ["character", "condition"],
+    update_character_equipment: ["character", "equipment"],
+    manage_player_character: ["character", "pc_sheet"],
+    manage_health_and_downtime: ["character", "health"],
+    manage_routines: ["character", "routine"],
+    simulate_autonomy: ["society", "autonomy"],
+    manage_faction: ["society", "faction"],
+    manage_law_and_reputation: ["society", "law"],
+    manage_encounter: ["resolve", "encounter"],
+  };
+  if (subMapped[name]) {
+    const [tool, op] = subMapped[name];
+    return [tool, toFacadeArgs(op, a)];
+  }
+  if (name === "manage_progression") {
+    return ["progression", toProgressionArgs(a)];
+  }
+  if (name === "manage_signals") {
+    const sigOpMap = {
+      list: "signals", acknowledge: "ack_signal", ack: "ack_signal",
+      resolve: "resolve_signal", dismiss: "resolve_signal",
+      direct: "direct", pause: "pause_directive", resume: "resume_directive",
+      delete: "delete_signal", emit: "emit_signal", list_directives: "list_directives"
+    };
+    const mappedOp = sigOpMap[a.op || "list"] || "signals";
+    delete a.op;
+    return ["scene", Object.assign({ op: mappedOp }, a)];
+  }
+  return [name, a];
+}
+
 async function callTool(name, args = {}) {
-  return api(`/api/tool/${encodeURIComponent(name)}`, {
+  const [tool, payload] = normalizeToCompactTool(name, args);
+  return api(`/api/tool/${encodeURIComponent(tool)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(args)
+    body: JSON.stringify(payload)
   });
 }
 
@@ -1938,7 +2058,8 @@ function renderDashboardSignals(signals) {
 async function signalActionUi(sigKey, op) {
   try {
     if (op === "delete" && !confirm(`Permanently delete signal/directive '${sigKey}'?`)) return;
-    await callTool("manage_signals", { op, signal_id: sigKey });
+    const sigOpMap = { acknowledge: "ack_signal", resolve: "resolve_signal", pause: "pause_directive", resume: "resume_directive", delete: "delete_signal" };
+    await callTool("scene", { op: sigOpMap[op] || op, signal_id: sigKey });
     toast(`Signal ${op} completed.`);
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -2011,7 +2132,7 @@ async function submitEditClock() {
       description: document.getElementById("ecl_desc").value.trim(),
       reason: "Edited in GM Studio"
     };
-    await callTool("manage_clock", payload);
+    await callTool("world", toFacadeArgs("clock", payload));
     closeModals();
     toast("Clock updated.");
     refreshAll();
@@ -2020,7 +2141,7 @@ async function submitEditClock() {
 
 async function resetClockUi(id) {
   try {
-    await callTool("manage_clock", { action: "update", clock_id: id, filled: 0, status: "active", reason: "Reset to 0 in GM Studio" });
+    await callTool("world", { op: "clock", sub_action: "update", clock_id: id, filled: 0, status: "active", reason: "Reset to 0 in GM Studio" });
     toast("Clock reset to 0.");
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -2028,7 +2149,7 @@ async function resetClockUi(id) {
 
 async function setClockStatusUi(id, status) {
   try {
-    await callTool("manage_clock", { action: "update", clock_id: id, status, reason: `Set status=${status} in GM Studio` });
+    await callTool("world", { op: "clock", sub_action: "update", clock_id: id, status, reason: `Set status=${status} in GM Studio` });
     toast(`Clock marked ${status}.`);
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -2037,7 +2158,7 @@ async function setClockStatusUi(id, status) {
 async function deleteClockUi(id, name) {
   if (!confirm(`Permanently delete clock '${name || id}' (${id})?`)) return;
   try {
-    await callTool("manage_clock", { action: "delete", clock_id: id, reason: "Deleted via GM Studio" });
+    await callTool("world", { op: "clock", sub_action: "delete", clock_id: id, reason: "Deleted via GM Studio" });
     toast(`Deleted clock '${name || id}'.`);
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -2049,7 +2170,7 @@ async function deleteClockFromModal() {
   if (!id) return;
   if (!confirm(`Permanently delete clock '${name || id}' (${id})?`)) return;
   try {
-    await callTool("manage_clock", { action: "delete", clock_id: id, reason: "Deleted via GM Studio modal" });
+    await callTool("world", { op: "clock", sub_action: "delete", clock_id: id, reason: "Deleted via GM Studio modal" });
     closeModals();
     toast(`Deleted clock '${name || id}'.`);
     refreshAll();
@@ -2154,7 +2275,7 @@ async function supRebuildProjections() {
 }
 
 async function supRecompileDocs() {
-  const res = await fetch("/api/tool/compile_docs", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const res = await fetch("/api/tool/admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "compile" }) });
   const data = await res.json();
   if (!res.ok) { toast(data.error || "Recompile failed"); return; }
   toast("Recompiled docs/ and docs/gm/");
@@ -2382,7 +2503,7 @@ async function submitDirectorDirective() {
     const location_id = document.getElementById("dir_place").value.trim() || undefined;
     const checklist = document.getElementById("dir_checklist").value
       .split("\n").map(s => s.trim()).filter(Boolean);
-    const res = await callTool("manage_signals", {
+    const res = await callTool("scene", {
       op: "direct",
       id,
       title,
@@ -2406,8 +2527,8 @@ async function previewDirectorContext() {
     document.getElementById("dirPreviewGm").textContent = "Loading GM scene context...";
     document.getElementById("dirPreviewPlayer").textContent = "Loading Player scene context...";
     const [gmRes, plRes] = await Promise.all([
-      callTool("get_scene_context", { perspective: "gm", format: "markdown", max_chars: 2500 }),
-      callTool("get_scene_context", { perspective: "player", format: "markdown", max_chars: 2500 })
+      callTool("scene", { op: "context",  perspective: "gm", format: "markdown", max_chars: 2500 }),
+      callTool("scene", { op: "context",  perspective: "player", format: "markdown", max_chars: 2500 })
     ]);
     document.getElementById("dirPreviewGm").textContent = typeof gmRes === "string" ? gmRes : (gmRes.markdown || JSON.stringify(gmRes, null, 2));
     document.getElementById("dirPreviewPlayer").textContent = typeof plRes === "string" ? plRes : (plRes.markdown || JSON.stringify(plRes, null, 2));
@@ -2416,7 +2537,7 @@ async function previewDirectorContext() {
 
 async function loadAdminClocks() {
   try {
-    const res = await callTool("manage_clock", { action: "list" });
+    const res = await callTool("world", { op: "clock", sub_action: "list" });
     const clocks = res.clocks || [];
     clocks.forEach(cl => { CLOCK_CACHE[cl.id] = cl; });
     const cnt = document.getElementById("adminClocksCount");
@@ -2480,7 +2601,7 @@ async function toggleRoutineUi(id) {
   if (!r) return;
   try {
     const updated = Object.assign({}, r, { enabled: !r.enabled });
-    await callTool("manage_routines", { op: "upsert", character_id: r.character_id, routine: updated });
+    await callTool("character", { op: "routine", sub_action: "upsert", character_id: r.character_id, routine: updated });
     toast(`Routine '${r.name}' ${updated.enabled ? "resumed" : "paused"}.`);
     loadAdminRoutines();
   } catch (e) { toast(e.message); }
@@ -2489,7 +2610,7 @@ async function toggleRoutineUi(id) {
 async function deleteRoutineUi(id, name) {
   if (!confirm(`Delete routine '${name || id}'?`)) return;
   try {
-    await callTool("manage_routines", { op: "delete", routine_id: id });
+    await callTool("character", { op: "routine", sub_action: "delete", routine_id: id });
     toast(`Deleted routine '${name || id}'.`);
     loadAdminRoutines();
   } catch (e) { toast(e.message); }
@@ -2523,7 +2644,7 @@ async function loadAdminBackups() {
 async function createAdminBackup() {
   try {
     const label = document.getElementById("bak_label").value.trim() || "gui-snapshot";
-    const res = await callTool("backup_campaign", { label });
+    const res = await callTool("admin", { op: "backup",  label });
     document.getElementById("bak_label").value = "";
     toast(`Backup created: ${res.backup_path || label}`);
     loadAdminBackups();
@@ -2533,7 +2654,7 @@ async function createAdminBackup() {
 async function restoreAdminBackup(filename) {
   if (!confirm(`RESTORE campaign database from '${filename}'? Current unsaved state will be backed up automatically before restoring.`)) return;
   try {
-    await callTool("restore_backup", { backup_filename: filename });
+    await callTool("admin", { op: "restore",  backup_filename: filename });
     toast(`Restored from ${filename}.`);
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -2566,7 +2687,7 @@ async function quickMoveChar() {
     const to_place_id = document.getElementById("qcs_place").value;
     const travel_notes = document.getElementById("qcs_move_reason").value.trim() || "Moved via Director & Admin GUI";
     if (!character_id || !to_place_id) return;
-    await callTool("move_character", { character_id, to_place_id, travel_notes });
+    await callTool("character", { op: "move",  character_id, to_place_id, travel_notes });
     toast(`Moved ${character_id} to ${to_place_id}.`);
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -2581,9 +2702,9 @@ async function quickAdjustStatOrResource() {
     const reason = document.getElementById("qcs_stat_reason").value.trim() || "Adjusted via Director & Admin GUI";
     if (!character_id || !key) { toast("Select a character and enter a stat/resource key."); return; }
     if (kind === "stat") {
-      await callTool("modify_character_stat", { character_id, stat: key, delta, reason });
+      await callTool("character", { op: "stat",  character_id, stat: key, delta, reason });
     } else {
-      await callTool("modify_character_resource", { character_id, resource: key, delta, reason });
+      await callTool("character", { op: "resource",  character_id, resource: key, delta, reason });
     }
     toast(`Updated ${character_id} ${kind} '${key}' (${delta >= 0 ? "+" : ""}${delta}).`);
     refreshAll();
@@ -2597,8 +2718,9 @@ async function quickUpdateCondition(action) {
     const severity = document.getElementById("qcs_cond_sev").value;
     const notes = document.getElementById("qcs_cond_notes").value.trim();
     if (!character_id || !name) { toast("Select a character and enter a condition name."); return; }
-    await callTool("update_character_condition", {
-      action,
+    await callTool("character", {
+      op: "condition",
+      sub_action: action,
       character_id,
       name,
       severity,
@@ -2625,7 +2747,7 @@ function renderDashboardSummary(st) {
 async function advanceTime(minutes) {
   try {
     const weather = document.getElementById("dashWeatherInput").value.trim() || undefined;
-    const res = await callTool("advance_time", { minutes, global_weather: weather, reason: "Updated from GM Studio" });
+    const res = await callTool("world", { op: "advance_time",  minutes, global_weather: weather, reason: "Updated from GM Studio" });
     document.getElementById("dashWeatherInput").value = "";
     toast(res.summary);
     refreshAll();
@@ -2634,7 +2756,7 @@ async function advanceTime(minutes) {
 
 async function tickClock(id, delta) {
   try {
-    const res = await callTool("manage_clock", { action: "tick", clock_id: id, delta, reason: "Adjusted in GM Studio" });
+    const res = await callTool("world", { op: "clock", sub_action: "tick", clock_id: id, delta, reason: "Adjusted in GM Studio" });
     toast(res.summary);
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -2644,7 +2766,7 @@ async function rollDiceUi() {
   try {
     const expression = document.getElementById("diceExpr").value.trim();
     const purpose = document.getElementById("dicePurpose").value.trim();
-    const res = await callTool("roll_dice", { expression, purpose, log_to_ledger: true });
+    const res = await callTool("resolve", { op: "roll_dice",  expression, purpose, log_to_ledger: true });
     const r = res.roll;
     const crit = r.is_natural_max ? " [NAT MAX!]" : (r.is_natural_one ? " [NAT 1!]" : "");
     document.getElementById("diceOutput").innerHTML =
@@ -2659,7 +2781,7 @@ async function quickLogEvent() {
     const title = document.getElementById("quickEvTitle").value.trim();
     const details = document.getElementById("quickEvDetails").value.trim();
     if (!title) return toast("Enter an event title first.");
-    const res = await callTool("log_event", { title, details });
+    const res = await callTool("codex", { op: "log_event",  title, details });
     document.getElementById("quickEvTitle").value = "";
     document.getElementById("quickEvDetails").value = "";
     toast(`Logged event #${res.event_seq}`);
@@ -2669,7 +2791,7 @@ async function quickLogEvent() {
 
 async function forceCompile() {
   try {
-    const r = await callTool("compile_docs", {});
+    const r = await callTool("admin", { op: "compile" });
     toast(`Compiled ${r.character_files} chars, ${r.place_files} places, ${r.item_files || 0} items, ${r.text_files || 0} texts, ${r.lore_files} lore docs.`);
   } catch (e) { toast(e.message); }
 }
@@ -3505,23 +3627,23 @@ async function createNewBondShift(sourceId, pfx, ctxMode) {
 }
 
 async function quickRes(cid, res, delta) {
-  await callTool("modify_character_resource", { character_id: cid, resource: res, delta, reason: "GM Studio quick adjust" });
+  await callTool("character", { op: "resource",  character_id: cid, resource: res, delta, reason: "GM Studio quick adjust" });
   refreshAll(); selectChar(cid);
 }
 async function quickMoveChar(cid) {
   const loc = document.getElementById("qm_place").value.trim();
   if (!loc) return;
-  await callTool("move_character", { character_id: cid, to_place_id: loc });
+  await callTool("character", { op: "move",  character_id: cid, to_place_id: loc });
   toast("Moved character."); refreshAll(); selectChar(cid);
 }
 async function quickAddCond(cid) {
   const name = document.getElementById("qm_cond").value.trim();
   if (!name) return;
-  await callTool("update_character_condition", { character_id: cid, action: "add", name, kind: "condition" });
+  await callTool("character", { op: "condition", character_id: cid, sub_action: "add", name, kind: "condition" });
   refreshAll(); selectChar(cid);
 }
 async function quickRemoveCond(cid, name) {
-  await callTool("update_character_condition", { character_id: cid, action: "remove", name });
+  await callTool("character", { op: "condition", character_id: cid, sub_action: "remove", name });
   refreshAll(); selectChar(cid);
 }
 async function quickAddItem(cid) {
@@ -3529,7 +3651,7 @@ async function quickAddItem(cid) {
   if (!name) return;
   const tagsEl = document.getElementById("qm_item_tags");
   const tags = tagsEl ? tagsEl.value.split(",").map(s => s.trim()).filter(Boolean) : [];
-  await callTool("update_character_equipment", { character_id: cid, action: "acquire", name, quantity: 1, tags });
+  await callTool("character", { op: "equipment", character_id: cid, sub_action: "acquire", name, quantity: 1, tags });
   refreshAll(); selectChar(cid);
 }
 function renderApparelBanner(appSummary) {
@@ -3643,9 +3765,8 @@ function resetInvFilters(cid) {
 
 async function autoTagInventoryUi(cid) {
   try {
-    const res = await callTool("update_character_equipment", {
-      character_id: cid,
-      action: "auto_tag",
+    const res = await callTool("character", { op: "equipment", character_id: cid,
+      sub_action: "auto_tag",
       reason: "Auto-tagged inventory items in GM Studio"
     });
     toast(`Auto-tagged ${res.updated_count || 0} item(s) across ${res.total_items || 0} total.`);
@@ -3834,9 +3955,8 @@ async function submitItemTags() {
     const cid = document.getElementById("itg_cid").value;
     const target = document.getElementById("itg_target").value;
     if (mode === "inventory") {
-      await callTool("update_character_equipment", {
-        character_id: cid,
-        action: "tag",
+      await callTool("character", { op: "equipment", character_id: cid,
+        sub_action: "tag",
         name: target,
         set_tags: DRAFT_ITEM_TAGS,
         reason: "Updated tags in GM Studio"
@@ -3847,7 +3967,7 @@ async function submitItemTags() {
       if (STATE.selectedChar === cid) selectChar(cid);
       if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
     } else {
-      await callTool("tag_catalog_item", {
+      await callTool("economy", { op: "tag_item", 
         item_id: target,
         set_tags: DRAFT_ITEM_TAGS,
         reason: "Updated catalog item tags in GM Studio"
@@ -3944,9 +4064,8 @@ async function submitTailorItem() {
       const v = document.getElementById(id).value.trim();
       if (v) garment_measurements[k] = v;
     }
-    const res = await callTool("update_character_equipment", {
-      character_id: cid,
-      action: "tailor",
+    const res = await callTool("character", { op: "equipment", character_id: cid,
+      sub_action: "tailor",
       name,
       garment_cut: document.getElementById("tl_cut").value,
       garment_taper: document.getElementById("tl_taper").value,
@@ -3964,7 +4083,7 @@ async function submitTailorItem() {
 
 async function toggleEquip(cid, name, equipped) {
   try {
-    const res = await callTool("update_character_equipment", { character_id: cid, action: equipped ? "equip" : "unequip", name });
+    const res = await callTool("character", { op: "equipment", character_id: cid, sub_action: equipped ? "equip" : "unequip", name });
     const fitMsg = res.fit_report ? ` (${res.fit_report.fit_status})` : "";
     toast(`${equipped ? "Equipped" : "Unequipped"} ${name}${fitMsg}`);
     refreshAll();
@@ -4070,13 +4189,13 @@ async function selectPlace(id) {
 async function quickPlaceWeather(pid) {
   const weather = document.getElementById("qp_weather").value.trim();
   if (!weather) return;
-  await callTool("update_place", { place_id: pid, action: "weather", weather });
+  await callTool("world", { op: "update_place", place_id: pid, sub_action: "weather", weather });
   refreshAll(); selectPlace(pid);
 }
 async function quickPlaceCond(pid, add) {
   const condition = document.getElementById("qp_cond").value.trim();
   if (!condition) return;
-  await callTool("update_place", { place_id: pid, action: add ? "add_condition" : "remove_condition", condition });
+  await callTool("world", { op: "update_place", place_id: pid, sub_action: add ? "add_condition" : "remove_condition", condition });
   refreshAll(); selectPlace(pid);
 }
 
@@ -4213,7 +4332,7 @@ async function transferItemUi(itemId) {
     const to_holder_id = document.getElementById("qi_holder").value.trim() || undefined;
     const condition_or_durability = document.getElementById("qi_cond").value.trim() || undefined;
     const notes = document.getElementById("qi_reason").value.trim() || "Transferred in GM Studio";
-    const res = await callTool("transfer_catalog_item", { item_id: itemId, to_holder_id, condition_or_durability, notes });
+    const res = await callTool("economy", { op: "transfer_catalog_item",  item_id: itemId, to_holder_id, condition_or_durability, notes });
     toast(res.summary);
     refreshAll(); selectItem(itemId);
   } catch (e) { toast(e.message); }
@@ -4233,7 +4352,7 @@ async function submitNewItem() {
       const v = document.getElementById(id).value.trim();
       if (v) garment_measurements[k] = v;
     }
-    const res = await callTool("upsert_item", {
+    const res = await callTool("economy", { op: "upsert_item", 
       name: document.getElementById("ni_name").value.trim(),
       item_type: document.getElementById("ni_type").value,
       rarity_or_tier: document.getElementById("ni_rarity").value.trim(),
@@ -4293,7 +4412,7 @@ async function loadHistories() {
 async function submitNewHistory() {
   try {
     const related_ids = document.getElementById("nh_rel").value.split(",").map(s=>s.trim()).filter(Boolean);
-    const res = await callTool("add_entity_history", {
+    const res = await callTool("codex", { op: "add_history", 
       entity_id: document.getElementById("nh_entity").value.trim(),
       entity_kind: document.getElementById("nh_kind").value,
       era_or_date: document.getElementById("nh_era").value.trim(),
@@ -4457,7 +4576,7 @@ async function recordReadingUi(textId) {
     const reader_id = document.getElementById("qt_reader").value.trim() || undefined;
     const read_status = document.getElementById("qt_status").value || undefined;
     const holder_or_location_id = document.getElementById("qt_holder").value.trim() || undefined;
-    const res = await callTool("record_text_reading", { text_id: textId, reader_id, read_status, holder_or_location_id, notes: "Updated in GM Studio" });
+    const res = await callTool("codex", { op: "record_text_reading",  text_id: textId, reader_id, read_status, holder_or_location_id, notes: "Updated in GM Studio" });
     toast(res.summary);
     refreshAll(); selectText(textId);
   } catch (e) { toast(e.message); }
@@ -4468,7 +4587,7 @@ async function submitNewText() {
     const unlocks = document.getElementById("nt_unlocks").value.split("\n").map(s=>s.trim()).filter(Boolean);
     const keywords = document.getElementById("nt_kw").value.split(",").map(s=>s.trim()).filter(Boolean);
     const related_ids = document.getElementById("nt_rel").value.split(",").map(s=>s.trim()).filter(Boolean);
-    const res = await callTool("upsert_text", {
+    const res = await callTool("codex", { op: "upsert_text", 
       title: document.getElementById("nt_title").value.trim(),
       medium: document.getElementById("nt_medium").value,
       subject: document.getElementById("nt_subject").value.trim(),
@@ -4573,7 +4692,7 @@ async function submitNewAttachment() {
     const appendMode = document.getElementById("na_append").checked;
 
     if (textContent && textContent.trim().length > 0 && !(fileInput.files && fileInput.files.length > 0) && !srcPath) {
-      const res = await callTool("create_reference_doc", {
+      const res = await callTool("codex", { op: "create_reference_doc", 
         title, category, visibility, summary, extracted_notes, keywords, related_ids,
         content: textContent,
         filename: customFilename,
@@ -4605,7 +4724,7 @@ async function submitNewAttachment() {
       return toast("Choose a file to upload, specify a local source path, or paste reference content.");
     }
 
-    const res = await callTool("import_attachment", payload);
+    const res = await callTool("codex", Object.assign({ op: "import_attachment" }, payload));
     closeModals(); toast("Copied & attached: " + res.relative_path);
     STATE.selectedAttachment = res.id;
     fileInput.value = "";
@@ -4693,7 +4812,7 @@ async function loadTimeline() {
 async function rollbackUi(seq) {
   if (!confirm(`Safely rewind the entire campaign to Event #${seq}? (A timestamped backup of campaign.db will be created automatically first.)`)) return;
   try {
-    const r = await callTool("rollback_to_event", { to_seq: seq });
+    const r = await callTool("admin", { op: "rollback",  to_seq: seq });
     toast(`Rewound to #${seq}. Backup saved.`);
     refreshAll();
   } catch (e) { toast(e.message); }
@@ -4754,7 +4873,7 @@ async function applyDiagFix(idx) {
 
 async function runCleanupUi(dryRun) {
   try {
-    const r = await callTool("cleanup_campaign", { dry_run: dryRun });
+    const r = await callTool("admin", { op: "cleanup",  dry_run: dryRun });
     const box = document.getElementById("diagCleanupOut");
     box.style.display = "block";
     box.textContent = (dryRun ? "[DRY RUN PREVIEW]\n" : "[CLEANUP APPLIED]\n") +
@@ -4773,7 +4892,7 @@ async function submitReclassify() {
     const reason = document.getElementById("rc_reason").value.trim();
     if (!entity_id) return toast("Enter an entity ID to move.");
     const overrides = histTarget ? { target_entity_id: histTarget } : {};
-    const res = await callTool("reclassify_entity", { from_register, entity_id, to_register, new_id, overrides, reason });
+    const res = await callTool("admin", { op: "reclassify",  from_register, entity_id, to_register, new_id, overrides, reason });
     toast(res.summary);
     document.getElementById("rc_id").value = "";
     refreshAll(); loadDiagnostics();
@@ -4788,7 +4907,7 @@ async function submitRenameOrMerge() {
     const allow_merge = document.getElementById("rm_merge").checked;
     const reason = document.getElementById("rm_reason").value.trim();
     if (!old_id || !new_id) return toast("Enter both Old Slug and New Slug.");
-    const res = await callTool("rename_or_merge_entity", { register, old_id, new_id, allow_merge, reason });
+    const res = await callTool("admin", { op: "rename_or_merge",  register, old_id, new_id, allow_merge, reason });
     toast(res.summary);
     document.getElementById("rm_old").value = "";
     refreshAll(); loadDiagnostics();
@@ -4802,7 +4921,7 @@ async function submitDeleteEntity() {
   if (!entity_id) return toast("Enter an entity ID to delete.");
   if (!confirm(`Delete ${register} '${entity_id}'? (Its stale .md doc will be pruned and an audit event logged.)`)) return;
   try {
-    const res = await callTool("delete_entity", { register, entity_id, reason });
+    const res = await callTool("admin", { op: "delete",  register, entity_id, reason });
     toast(res.summary);
     document.getElementById("del_id").value = "";
     refreshAll(); loadDiagnostics();
@@ -4851,7 +4970,7 @@ async function submitNewChar() {
   try {
     const hp = Number(document.getElementById("nc_hp").value) || 30;
     const tags = document.getElementById("nc_tags").value.split(",").map(s=>s.trim()).filter(Boolean);
-    const res = await callTool("create_character", {
+    const res = await callTool("character", { op: "create", 
       name: document.getElementById("nc_name").value.trim(),
       title: document.getElementById("nc_title").value.trim(),
       kind: document.getElementById("nc_kind").value,
@@ -4877,7 +4996,7 @@ async function submitNewPlace() {
       const v = document.getElementById("np_s_" + s.toLowerCase()).value.trim();
       if (v) seasonal_profiles[s] = v;
     });
-    const res = await callTool("create_place", {
+    const res = await callTool("world", { op: "create_place", 
       name: document.getElementById("np_name").value.trim(),
       place_type: document.getElementById("np_type").value.trim(),
       terrain: document.getElementById("np_terrain").value.trim(),
@@ -4899,7 +5018,7 @@ async function submitNewLore() {
   try {
     const keywords = document.getElementById("nl_kw").value.split(",").map(s=>s.trim()).filter(Boolean);
     const related_ids = document.getElementById("nl_rel").value.split(",").map(s=>s.trim()).filter(Boolean);
-    const res = await callTool("upsert_lore", {
+    const res = await callTool("codex", { op: "upsert_lore", 
       title: document.getElementById("nl_title").value.trim(),
       category: document.getElementById("nl_cat").value.trim(),
       visibility: document.getElementById("nl_vis").value,
@@ -4917,8 +5036,7 @@ async function submitNewLore() {
 async function submitNewClock() {
   try {
     const cadRaw = Number(document.getElementById("ncl_cadence").value) || 0;
-    const res = await callTool("manage_clock", {
-      action: "create",
+    const res = await callTool("world", { op: "clock", sub_action: "create",
       name: document.getElementById("ncl_name").value.trim(),
       kind: document.getElementById("ncl_kind").value,
       segments: Number(document.getElementById("ncl_seg").value) || 6,
@@ -4935,7 +5053,7 @@ async function submitNewClock() {
 async function submitNewRelation() {
   try {
     const strVal = document.getElementById("nr_str").value.trim();
-    const res = await callTool("upsert_relation", {
+    const res = await callTool("society", { op: "relation", 
       source_id: document.getElementById("nr_src").value.trim(),
       relation_type: document.getElementById("nr_type").value.trim(),
       target_id: document.getElementById("nr_tgt").value.trim(),
@@ -4948,7 +5066,7 @@ async function submitNewRelation() {
 
 async function submitNewSession() {
   try {
-    const res = await callTool("start_new_session", {
+    const res = await callTool("scene", { op: "start_session", 
       title: document.getElementById("ns_title").value.trim(),
       summary: document.getElementById("ns_summary").value.trim()
     });
@@ -4962,7 +5080,7 @@ async function submitRest() {
     const clear_conditions = document.getElementById("rest_conds").value.split(",").map(s=>s.trim()).filter(Boolean);
     const rest_type = document.getElementById("rest_type").value;
     const notes = document.getElementById("rest_notes").value.trim();
-    const res = await callTool("rest_characters", { character_ids, rest_type, clear_conditions, notes });
+    const res = await callTool("character", { op: "rest",  character_ids, rest_type, clear_conditions, notes });
     closeModals(); toast(`Applied ${rest_type} rest (${res.applied_changes.length} updates).`); refreshAll();
   } catch (e) { toast(e.message); }
 }
@@ -5148,7 +5266,7 @@ function renderProgressionView() {
 
 async function definePresetLadder(preset) {
   try {
-    const res = await callTool("manage_progression", { action: "define_ladder", preset });
+    const res = await callTool("progression", { op: "define_ladder", preset });
     toast(`Loaded preset ladder: ${res.ladder?.name || preset}`);
     await loadProgression();
     if (STATE.selectedChar) selectChar(STATE.selectedChar, null, true);
@@ -5205,7 +5323,7 @@ async function submitCustomLadder() {
     if (idVal) payload.id = idVal;
     const srcText = document.getElementById("pl_source_text").value.trim();
     if (srcText) payload.source_text_id = srcText;
-    const res = await callTool("manage_progression", payload);
+    const res = await callTool("progression", toProgressionArgs(payload));
     closeModals();
     toast(`Saved ladder: ${res.ladder?.name || name}`);
     await loadProgression();
@@ -5255,7 +5373,7 @@ async function submitEnrollModal() {
     const majName = document.getElementById("pe_major_name").value.trim();
     if (majName) payload.major_stage_name = majName;
 
-    const res = await callTool("manage_progression", payload);
+    const res = await callTool("progression", toProgressionArgs(payload));
     closeModals();
     toast(res.summary || "Track enrolled.");
     await refreshAll();
@@ -5279,7 +5397,7 @@ async function enrollCharTrack(cid) {
     if (name) payload.name = name;
     if (source_text_id) payload.source_text_id = source_text_id;
     if (manual_notes) payload.manual_notes = manual_notes;
-    const res = await callTool("manage_progression", payload);
+    const res = await callTool("progression", toProgressionArgs(payload));
     toast(res.summary || "Track enrolled.");
     await refreshAll();
     selectChar(cid, null, true);
@@ -5291,8 +5409,8 @@ async function advanceTrackXp(cid, tid, inputId) {
     const el = document.getElementById(inputId);
     const xp = Number(el ? el.value : 50);
     if (!xp || xp <= 0) { toast("Enter a positive XP amount."); return; }
-    const res = await callTool("manage_progression", {
-      action: "advance_xp",
+    const res = await callTool("progression", {
+      op: "advance_xp",
       character_id: cid,
       track_id: tid,
       xp,
@@ -5311,8 +5429,8 @@ async function adjustTrackXp(cid, tid, inputId, sign = -1) {
     const mag = Math.abs(Number(el ? el.value : 50));
     if (!mag || mag <= 0) { toast("Enter a positive XP amount."); return; }
     const delta = sign * mag;
-    const res = await callTool("manage_progression", {
-      action: "adjust_xp",
+    const res = await callTool("progression", {
+      op: "adjust_xp",
       character_id: cid,
       track_id: tid,
       delta_xp: delta,
@@ -5351,8 +5469,8 @@ async function submitEditTrack() {
   try {
     const cid = document.getElementById("et_char").value;
     const tid = document.getElementById("et_track").value;
-    const res = await callTool("manage_progression", {
-      action: "update_track",
+    const res = await callTool("progression", {
+      op: "update_track",
       character_id: cid,
       track_id: tid,
       major_stage_index: Number(document.getElementById("et_major_idx").value) || 0,
@@ -5414,7 +5532,7 @@ async function submitTechniqueModal() {
     const cid = document.getElementById("tm_char").value;
     const name = document.getElementById("tm_name").value.trim();
     if (!name) { toast("Technique name is required."); return; }
-    const res = await callTool("upsert_character_technique", {
+    const res = await callTool("character", { op: "technique", 
       character_id: cid,
       name,
       tier: document.getElementById("tm_tier").value.trim(),
@@ -5441,8 +5559,8 @@ async function resetTrackXp(fullTrack) {
     const tid = document.getElementById("et_track").value;
     if (fullTrack && !confirm(`Reset track '${tid}' on '${cid}' all the way back to Stage 0, Sub-stage 1, 0 XP?`)) return;
     const reason = document.getElementById("et_reason").value.trim() || (fullTrack ? "Full track reset via GM Studio" : "Stage XP reset to 0 via GM Studio");
-    const res = await callTool("manage_progression", {
-      action: "reset_xp",
+    const res = await callTool("progression", {
+      op: "reset_xp",
       character_id: cid,
       track_id: tid,
       reset_stage_xp: !fullTrack,
@@ -5462,8 +5580,8 @@ async function removeTrackFromModal() {
     const tid = document.getElementById("et_track").value;
     if (!confirm(`Remove progression track '${tid}' from '${cid}'? (Logged in audit ledger)`)) return;
     const reason = document.getElementById("et_reason").value.trim() || "Removed track via GM Studio";
-    const res = await callTool("manage_progression", {
-      action: "remove_track",
+    const res = await callTool("progression", {
+      op: "remove_track",
       character_id: cid,
       track_id: tid,
       reason
@@ -5477,8 +5595,8 @@ async function removeTrackFromModal() {
 
 async function attemptTrackBreakthrough(cid, tid) {
   try {
-    const res = await callTool("manage_progression", {
-      action: "attempt_breakthrough",
+    const res = await callTool("progression", {
+      op: "attempt_breakthrough",
       character_id: cid,
       track_id: tid,
       stakes: "Breakthrough to the next major realm/stage"
@@ -5494,8 +5612,8 @@ async function toggleTrackHalt(cid, tid, currentStatus) {
   try {
     const nextStatus = currentStatus === "halted" ? "active" : "halted";
     const reason = nextStatus === "halted" ? "Halted via GM Studio" : "Resumed via GM Studio";
-    const res = await callTool("manage_progression", {
-      action: "update_track",
+    const res = await callTool("progression", {
+      op: "update_track",
       character_id: cid,
       track_id: tid,
       status: nextStatus,
@@ -5509,7 +5627,7 @@ async function toggleTrackHalt(cid, tid, currentStatus) {
 
 async function quickSkillXp(cid, skillName, addXp) {
   try {
-    const res = await callTool("upsert_character_skill", {
+    const res = await callTool("character", { op: "skill", 
       character_id: cid,
       name: skillName,
       add_xp: addXp,
@@ -5527,7 +5645,7 @@ async function setSkillXpPrompt(cid, skillName, currentXp) {
   const val = Number(raw.trim());
   if (!Number.isFinite(val) || val < 0) { toast("Enter a non-negative integer."); return; }
   try {
-    const res = await callTool("upsert_character_skill", {
+    const res = await callTool("character", { op: "skill", 
       character_id: cid,
       name: skillName,
       set_xp: Math.floor(val),
@@ -5543,7 +5661,7 @@ async function setSkillXpPrompt(cid, skillName, currentXp) {
 async function resetSkillXp(cid, skillName) {
   if (!confirm(`Reset '${skillName}' XP to 0 and recalculate rank/modifier?`)) return;
   try {
-    const res = await callTool("upsert_character_skill", {
+    const res = await callTool("character", { op: "skill", 
       character_id: cid,
       name: skillName,
       reset_xp: true,
@@ -5613,8 +5731,9 @@ async function pcSaveRoutine(cid) {
       const [k, v] = cuRaw.split(":");
       if (k.trim() && Number(v) !== 0) currency_deltas[k.trim()] = Number(v);
     }
-    const res = await callTool("manage_routines", {
-      op: "upsert",
+    const res = await callTool("character", {
+      op: "routine",
+      sub_action: "upsert",
       routine: {
         character_id: cid,
         name,
@@ -5634,7 +5753,7 @@ async function pcSaveRoutine(cid) {
 
 async function pcDeleteRoutine(rid) {
   try {
-    await callTool("manage_routines", { op: "delete", routine_id: rid });
+    await callTool("character", { op: "routine", sub_action: "delete", routine_id: rid });
     toast("Deleted routine.");
     loadPlayerCharacter(STATE.selectedPc);
   } catch (e) { toast(e.message); }
@@ -6314,7 +6433,7 @@ function renderPlayerCharacter() {
 }
 
 async function pcCall(cid, action, extra = {}) {
-  const res = await callTool("manage_player_character", Object.assign({ character_id: cid, action }, extra));
+  const res = await callTool("character", Object.assign({ op: "pc_sheet", sub_action: action, character_id: cid }, extra));
   if (res.summary) toast(res.summary);
   await loadPlayerCharacter(cid);
   return res;
@@ -6460,7 +6579,7 @@ async function pcAdjustFreeStatPts(cid, delta) {
 
 async function pcQuickLiveStat(cid, stat, delta) {
   try {
-    await callTool("modify_character_stat", { character_id: cid, stat, delta, reason: "PC Studio quick stat adjust" });
+    await callTool("character", { op: "stat",  character_id: cid, stat, delta, reason: "PC Studio quick stat adjust" });
     toast(`${stat} ${delta > 0 ? "+" : ""}${delta}`);
     await loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
@@ -6484,7 +6603,7 @@ async function pcAddStatTraining(cid) {
   const note = document.getElementById("pc_st_note").value.trim();
   try {
     if (valRaw !== "") {
-      await callTool("modify_character_stat", { character_id: cid, stat, set_value: Number(valRaw), reason: "Set attribute in PC Studio" });
+      await callTool("character", { op: "stat",  character_id: cid, stat, set_value: Number(valRaw), reason: "Set attribute in PC Studio" });
     }
     const payload = { stat, training_notes: note };
     if (xpRaw !== "" && Number(xpRaw) !== 0) payload.delta_xp = Number(xpRaw);
@@ -6546,12 +6665,12 @@ async function pcAddSkill(cid) {
   const xp = Number(document.getElementById("pc_sk_xp").value || 0);
   try {
     if (stat) {
-      await callTool("upsert_character_skill", { character_id: cid, name, governing_stat: stat });
+      await callTool("character", { op: "skill",  character_id: cid, name, governing_stat: stat });
     }
     if (xp !== 0) {
-      await callTool("upsert_character_skill", { character_id: cid, name, add_xp: xp, reason: "Trained skill in PC Studio" });
+      await callTool("character", { op: "skill",  character_id: cid, name, add_xp: xp, reason: "Trained skill in PC Studio" });
     } else if (!stat) {
-      await callTool("upsert_character_skill", { character_id: cid, name });
+      await callTool("character", { op: "skill",  character_id: cid, name });
     }
     toast(`Updated skill '${name}'`);
     await loadPlayerCharacter(cid);
@@ -6671,8 +6790,9 @@ async function loadWorldMovements() {
 
 async function tickWorldMovements(hours) {
   try {
-    const res = await callTool("simulate_autonomy", {
-      mode: "tick_movements",
+    const res = await callTool("society", {
+      op: "autonomy",
+      sub_action: "tick_movements",
       duration_hours: hours,
       advance_world_clock: true,
       auto_include_prominent: true
@@ -6735,8 +6855,9 @@ async function submitNpcMobility() {
       offroad_capable: document.getElementById("nm_conv_offroad").value === "true",
       signature: document.getElementById("nm_conv_sig").value
     } : null;
-    const res = await callTool("simulate_autonomy", {
-      mode: "configure_mobility",
+    const res = await callTool("society", {
+      op: "autonomy",
+      sub_action: "configure_mobility",
       character_id: cid,
       prominent: document.getElementById("nm_prom").value === "true",
       mobility_mode: document.getElementById("nm_mode").value,
@@ -6781,8 +6902,9 @@ function openDispatchModal(cid) {
 
 async function submitDispatchTrip() {
   try {
-    const res = await callTool("simulate_autonomy", {
-      mode: "dispatch_trip",
+    const res = await callTool("society", {
+      op: "autonomy",
+      sub_action: "dispatch_trip",
       character_id: document.getElementById("dt_char").value,
       destination_place_id: document.getElementById("dt_dest").value,
       purpose: document.getElementById("dt_purpose").value,
@@ -6897,7 +7019,7 @@ async function submitNewGrid() {
     if (idVal) payload.grid_id = idVal;
     const parentVal = document.getElementById("ng_parent").value.trim();
     if (parentVal) payload.parent_place_id = parentVal;
-    const res = await callTool("manage_travel_and_exploration", payload);
+    const res = await callTool("world", toFacadeArgs("travel", payload));
     closeModals();
     toast(res.summary || "Map grid saved.");
     STATE.selectedGrid = res.grid?.id || null;
@@ -6956,8 +7078,7 @@ async function autoLayoutAtlasGrid() {
     return;
   }
   try {
-    const res = await callTool("manage_travel_and_exploration", {
-      action: "auto_layout_grid",
+    const res = await callTool("world", { op: "travel", sub_action: "auto_layout_grid",
       grid_id: STATE.selectedGrid
     });
     toast(res.summary || "Auto-placed places on grid.");
@@ -7768,7 +7889,7 @@ async function onAtlasCellClick(x, y) {
       gm_notes: existing.gm_notes
     } : {});
     try {
-      await callTool("manage_travel_and_exploration", payload);
+      await callTool("world", toFacadeArgs("travel", payload));
       STATE.selectedCell = { gridId: g.id, x, y };
       await selectAtlasGrid(g.id);
     } catch (e) { toast(e.message); }
@@ -7949,8 +8070,7 @@ async function saveAtlasCell(x, y) {
   const gid = STATE.selectedGrid;
   if (!gid) return;
   try {
-    const res = await callTool("manage_travel_and_exploration", {
-      action: "set_cell",
+    const res = await callTool("world", { op: "travel", sub_action: "set_cell",
       grid_id: gid,
       x, y,
       terrain: document.getElementById("ac_terrain").value,
@@ -7978,8 +8098,7 @@ async function clearAtlasCell(x, y) {
   const gid = STATE.selectedGrid;
   if (!gid) return;
   try {
-    const res = await callTool("manage_travel_and_exploration", {
-      action: "clear_cell",
+    const res = await callTool("world", { op: "travel", sub_action: "clear_cell",
       grid_id: gid,
       x, y
     });

@@ -1817,7 +1817,12 @@ impl CampaignEngine {
         character_id: Option<&str>,
     ) -> Result<serde_json::Value> {
         let cid = self.resolve_primary_pc_id(character_id)?;
-        let proj = load_character_projection(&self.db, &cid, None)?;
+        let mut proj = load_character_projection(&self.db, &cid, None)?;
+        let event_log_total_count = proj.event_log.len();
+        if proj.event_log.len() > 20 {
+            let keep_from = proj.event_log.len() - 20;
+            proj.event_log.drain(0..keep_from);
+        }
         let profile = self.get_character_profile(&cid)?;
         let visual_prompt = profile
             .avatar
@@ -1965,6 +1970,7 @@ impl CampaignEngine {
         Ok(serde_json::json!({
             "character_id": cid,
             "character": proj,
+            "event_log_total_count": event_log_total_count,
             "profile": profile,
             "personas": personas,
             "all_personas": all_personas,
@@ -1999,7 +2005,27 @@ impl CampaignEngine {
     ) -> Result<serde_json::Value> {
         let act = action.trim().to_lowercase();
         if act == "get_sheet" || act == "get" {
-            return self.get_player_character_sheet(character_id);
+            let mut sheet = self.get_player_character_sheet(character_id)?;
+            let include_stage_rules = args
+                .get("include_stage_rules")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !include_stage_rules {
+                if let Some(tracks) = sheet
+                    .get_mut("progression_tracks")
+                    .and_then(|v| v.as_array_mut())
+                {
+                    for tr in tracks {
+                        if let Some(obj) = tr.as_object_mut() {
+                            if let Some(sr) = obj.remove("stage_rules") {
+                                let cnt = sr.as_object().map(|m| m.len()).unwrap_or(0);
+                                obj.insert("stage_rules_count".to_string(), serde_json::json!(cnt));
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(sheet);
         }
         match act.as_str() {
             "upsert_persona" => return self.upsert_persona_action(character_id, args),

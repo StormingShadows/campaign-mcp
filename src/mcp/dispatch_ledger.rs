@@ -697,3 +697,138 @@ pub(crate) fn tool_compile_docs(
     // Signal Bus, Standing Routines & Sanitized Unified Domain Facades
     // =====================================================================
 }
+
+/// Compact one-call session startup / resume bootstrap (`<= 32 KB` hard cap).
+#[allow(unused_variables)]
+pub(crate) fn tool_gm_start_session(
+    engine: &CampaignEngine,
+    name: &str,
+    args: &Value,
+    allow_local_file_import: bool,
+) -> Result<Value> {
+    let title_opt = opt_str(args, "title");
+    let want_new = args
+        .get("start_new_session")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || title_opt.is_some();
+
+    let mut session_started_event: Option<i64> = None;
+    if want_new {
+        let meta_now = engine.db().get_campaign_meta()?;
+        let next_num = meta_now.current_session + 1;
+        let title = title_opt.unwrap_or_else(|| format!("Session {next_num}"));
+        let summary = opt_str(args, "summary").unwrap_or_default();
+        let (_, ev) = engine.start_new_session(&title, &summary)?;
+        session_started_event = Some(ev.seq);
+    }
+
+    let meta = engine.db().get_campaign_meta()?;
+    let primary_pc_id = engine.resolve_primary_pc_id(None).ok();
+    let (pc_location, active_persona) = if let Some(ref pc_id) = primary_pc_id {
+        let loc = engine
+            .get_character(pc_id, None)
+            .ok()
+            .and_then(|p| p.current.current_location);
+        let ap = engine.db().get_active_persona(pc_id).ok().flatten();
+        (loc, ap)
+    } else {
+        (None, None)
+    };
+
+    let place_id = opt_str(args, "place_id").or(pc_location);
+    let perspective = opt_str(args, "perspective").unwrap_or_else(|| "gm".to_string());
+    let include_gm = perspective.eq_ignore_ascii_case("gm");
+    let recent_limit = args
+        .get("recent_events_limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).clamp(1, 40))
+        .unwrap_or(15);
+    let max_chars = args
+        .get("max_chars")
+        .and_then(|v| v.as_u64())
+        .map(|n| (n as usize).clamp(2000, 24000))
+        .unwrap_or(18000);
+
+    let active_clocks: Vec<Value> = engine
+        .db()
+        .list_clocks()?
+        .into_iter()
+        .filter(|c| c.status.eq_ignore_ascii_case("active"))
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "name": c.name,
+                "kind": c.kind,
+                "progress": format!("{}/{}", c.filled, c.segments)
+            })
+        })
+        .collect();
+
+    let signals = engine
+        .list_active_signals(Some(&perspective), place_id.as_deref(), &[], include_gm)
+        .unwrap_or_default();
+    let directives_count = signals
+        .iter()
+        .filter(|s| s.code == "DIRECTOR_DIRECTIVE")
+        .count();
+
+    let recent_events: Vec<Value> = engine
+        .search_events_by(&EventSearchFilter {
+            limit: Some(recent_limit),
+            include_gm_secrets: include_gm,
+            ..Default::default()
+        })?
+        .into_iter()
+        .map(|ev| {
+            let mut summ = ev.summary;
+            if summ.len() > 180 {
+                let mut end = 180;
+                while end > 0 && !summ.is_char_boundary(end) {
+                    end -= 1;
+                }
+                summ.truncate(end);
+                summ.push('…');
+            }
+            json!({
+                "seq": ev.seq,
+                "world_time": ev.world_time,
+                "location_id": ev.location_id,
+                "summary": summ
+            })
+        })
+        .collect();
+
+    let ctx_req = SceneContextRequest {
+        place_id: place_id.clone(),
+        character_ids: primary_pc_id.clone().into_iter().collect(),
+        scene_text: opt_str(args, "scene_text").unwrap_or_default(),
+        recent_events_limit: 8,
+        include_gm_secrets: include_gm,
+        perspective: Some(perspective.clone()),
+    };
+    let packet = engine.get_scene_context(&ctx_req)?;
+    let scene_markdown = render_scene_context_markdown(&packet, Some(max_chars));
+
+    Ok(json!({
+        "campaign": meta.name,
+        "session_number": meta.current_session,
+        "session_started_event_seq": session_started_event,
+        "world_time": meta.clock.format_short(),
+        "season": meta.clock.season,
+        "global_weather": meta.clock.global_weather,
+        "primary_pc_id": primary_pc_id,
+        "active_persona": active_persona.map(|p| json!({
+            "id": p.id,
+            "display_name": p.display_name,
+            "cover_role": p.cover_role,
+            "known_linked_by": p.known_linked_by
+        })),
+        "location_id": place_id,
+        "active_clocks": active_clocks,
+        "active_signals_count": signals.len(),
+        "active_directives_count": directives_count,
+        "recent_events": recent_events,
+        "scene_markdown": scene_markdown
+    }))
+}

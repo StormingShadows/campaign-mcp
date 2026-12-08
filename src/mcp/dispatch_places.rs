@@ -227,8 +227,36 @@ pub(crate) fn tool_search_places(
             .unwrap_or(false);
         let filter: PlaceSearchFilter = serde_json::from_value(args.clone())?;
         let matches = engine.search_places_by(&filter)?;
+        let total = matches.len();
         if include_full {
-            Ok(json!({ "count": matches.len(), "places": matches }))
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).clamp(1, 50))
+                .unwrap_or(20);
+            let ev_cap = args
+                .get("recent_events_limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).min(25))
+                .unwrap_or(5);
+            let slim: Vec<_> = matches
+                .into_iter()
+                .take(limit)
+                .map(|mut pp| {
+                    if pp.event_log.len() > ev_cap {
+                        let start = pp.event_log.len() - ev_cap;
+                        pp.event_log.drain(0..start);
+                    }
+                    pp
+                })
+                .collect();
+            Ok(json!({
+                "count": slim.len(),
+                "total_matches": total,
+                "truncated": total > slim.len(),
+                "recent_events_per_place": ev_cap,
+                "places": slim
+            }))
         } else {
             let hits: Vec<_> = matches.into_iter().map(place_to_hit).collect();
             Ok(json!({ "count": hits.len(), "places": hits }))
