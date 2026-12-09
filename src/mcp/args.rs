@@ -25,6 +25,26 @@ pub(crate) fn opt_str_vec(args: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub(crate) const MAX_SAFE_NUMERIC_DELTA: i64 = 1_000_000_000;
+
+pub(crate) fn opt_bounded_i64(args: &Value, key: &str, min: i64, max: i64) -> Result<Option<i64>> {
+    let Some(v) = args.get(key) else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let n = v
+        .as_i64()
+        .ok_or_else(|| anyhow!("Parameter '{key}' must be an integer."))?;
+    if n < min || n > max {
+        return Err(anyhow!(
+            "Parameter '{key}' ({n}) is outside allowed bounds [{min}..={max}]."
+        ));
+    }
+    Ok(Some(n))
+}
+
 pub(crate) fn opt_i64_vec(args: &Value, key: &str) -> Vec<i64> {
     args.get(key)
         .and_then(|v| v.as_array())

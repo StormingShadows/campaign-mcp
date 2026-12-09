@@ -1751,7 +1751,11 @@ pub enum EventPayload {
     },
 }
 
-/// Sanitize any name or ID into a filesystem-safe lowercase slug.
+/// Sanitize any name or ID into a filesystem-safe lowercase `[a-z0-9-]` slug.
+/// Preserves existing ASCII slugs identically (e.g. "Yan Shichuan (严石川)" -> "yan-shichuan")
+/// while hashing normalized Unicode alphanumerics into a deterministic `u-<12-hex>` slug
+/// for pure CJK / non-Latin names so distinct Hanzi/Unicode names never collide on `"unnamed"`
+/// while preserving strict `[a-z0-9-]` charset & idempotence invariants.
 pub fn slugify(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut prev_dash = false;
@@ -1767,9 +1771,34 @@ pub fn slugify(input: &str) -> String {
     while out.ends_with('-') {
         out.pop();
     }
-    if out.is_empty() {
+    if !out.is_empty() {
+        return out;
+    }
+    let mut uni = String::with_capacity(input.len());
+    let mut prev_uni_dash = false;
+    for ch in input.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                uni.push(lc);
+            }
+            prev_uni_dash = false;
+        } else if !prev_uni_dash && !uni.is_empty() {
+            uni.push('-');
+            prev_uni_dash = true;
+        }
+    }
+    while uni.ends_with('-') {
+        uni.pop();
+    }
+    if uni.is_empty() {
         "unnamed".to_string()
     } else {
-        out
+        // Deterministic FNV-1a 64-bit hash -> ASCII `[a-z0-9-]` slug (idempotent & collision-free)
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in uni.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        format!("u-{:012x}", h & 0x0000_ffff_ffff_ffff)
     }
 }

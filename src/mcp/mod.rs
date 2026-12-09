@@ -193,8 +193,16 @@ pub fn tool_required_scope(tool_name: &str, args: &Value) -> ToolScope {
         | "get_text" | "get_item" | "get_attachment" | "read_campaign_file"
         | "search_characters" | "search_places" | "search_lore" | "search_texts"
         | "search_items" | "search_attachments" | "search_relations" | "search_history"
-        | "search_histories" | "search_knowledge" | "search_all" | "search" | "fetch" | "query"
-        | "roll_dice" => ToolScope::ReadPublic,
+        | "search_histories" | "search_knowledge" | "search_all" | "search" | "fetch" | "query" => {
+            ToolScope::ReadPublic
+        }
+        "roll_dice" => {
+            if args.get("log_to_ledger").and_then(|v| v.as_bool()) == Some(false) {
+                ToolScope::ReadPublic
+            } else {
+                ToolScope::Write
+            }
+        }
 
         "diagnose_campaign" => ToolScope::Read,
 
@@ -259,7 +267,13 @@ pub fn tool_required_scope(tool_name: &str, args: &Value) -> ToolScope {
             _ => ToolScope::Write,
         },
         "resolve" => match op.as_str() {
-            "roll" | "roll_dice" => ToolScope::ReadPublic,
+            "roll" | "roll_dice" => {
+                if args.get("log_to_ledger").and_then(|v| v.as_bool()) == Some(false) {
+                    ToolScope::ReadPublic
+                } else {
+                    ToolScope::Write
+                }
+            }
             "check" if args.get("dry_run").and_then(|v| v.as_bool()) == Some(true) => {
                 ToolScope::ReadPublic
             }
@@ -360,7 +374,9 @@ pub fn enforce_tool_scope(
                 if obj.contains_key("include_gm_secrets")
                     || matches!(
                         tool_name,
-                        "get_lore"
+                        "get_character"
+                            | "get_place"
+                            | "get_lore"
                             | "search_lore"
                             | "get_text"
                             | "search_texts"
@@ -368,9 +384,22 @@ pub fn enforce_tool_scope(
                             | "search_items"
                             | "get_attachment"
                             | "search_attachments"
+                            | "search_relations"
                             | "search_history"
+                            | "search_histories"
+                            | "search_knowledge"
+                            | "search_characters"
+                            | "search_places"
                             | "search_all"
+                            | "search"
+                            | "fetch"
                             | "query"
+                            | "world"
+                            | "society"
+                            | "character"
+                            | "progression"
+                            | "manage_faction"
+                            | "manage_travel_and_exploration"
                     )
                 {
                     obj.insert("include_gm_secrets".to_string(), json!(false));
@@ -463,6 +492,30 @@ fn redact_text_for_player(text: &mut StoryText) {
             "[Unread text — read or decipher in play via record_text_reading to reveal contents]"
                 .to_string();
         text.mechanics_or_unlocks.clear();
+    }
+}
+
+pub(crate) fn redact_relations_for_player(rels: &mut Vec<crate::models::GraphRelation>) {
+    rels.retain(|r| !r.visibility.eq_ignore_ascii_case("gm_secret"));
+    for r in rels.iter_mut() {
+        r.dimensions = crate::autonomy::RelationshipDimensions::default();
+        r.obligations.clear();
+    }
+}
+
+pub(crate) fn redact_events_for_player(events: &mut Vec<crate::models::WorldEvent>) {
+    events.retain(|e| !e.visibility.eq_ignore_ascii_case("gm_secret"));
+}
+
+pub(crate) fn redact_histories_for_player(histories: &mut Vec<EntityHistoryEntry>) {
+    histories.retain(|h| !h.visibility.eq_ignore_ascii_case("gm_secret"));
+}
+
+pub(crate) fn redact_knowledge_for_player(records: &mut Vec<crate::autonomy::KnowledgeRecordView>) {
+    records.retain(|r| !r.claim.visibility.eq_ignore_ascii_case("gm_secret"));
+    for rec in records.iter_mut() {
+        rec.claim.truth_status = "unverified".to_string();
+        rec.beliefs.retain(|b| !b.concealing);
     }
 }
 

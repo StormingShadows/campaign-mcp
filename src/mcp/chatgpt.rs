@@ -12,6 +12,7 @@ pub(crate) fn execute_chatgpt_search(
         .map(|s| s.trim_end_matches('/').to_string())
         .unwrap_or_else(|| "http://127.0.0.1:7878".to_string());
 
+    let allow_secrets = allow_gm_secrets(&args);
     let omni = engine.search_omni(&query, 10)?;
     let mut results = Vec::new();
 
@@ -56,6 +57,9 @@ pub(crate) fn execute_chatgpt_search(
         }));
     }
     for l in omni.lore {
+        if !allow_secrets && l.visibility.eq_ignore_ascii_case("gm_secret") {
+            continue;
+        }
         let cat_slug = slugify(&l.category);
         results.push(json!({
             "id": format!("lore:{}", l.id),
@@ -64,6 +68,9 @@ pub(crate) fn execute_chatgpt_search(
         }));
     }
     for a in omni.attachments {
+        if !allow_secrets && a.visibility.eq_ignore_ascii_case("gm_secret") {
+            continue;
+        }
         results.push(json!({
             "id": format!("attachment:{}", a.id),
             "title": format!("Attached Doc [{}]: {} ({})", a.category, a.title, a.original_filename),
@@ -81,13 +88,15 @@ pub(crate) fn execute_chatgpt_search(
     Ok(json!({ "results": results }))
 }
 
-/// Reads a compiled doc page for the GM (an authenticated MCP caller, H4): prefers the
-/// full-fidelity GM mirror under `docs/gm/` when one exists, else the public page.
-fn read_doc_gm(docs: &Path, public_path: &Path) -> Result<String> {
-    if let Ok(rel) = public_path.strip_prefix(docs) {
-        let gm_path = docs.join("gm").join(rel);
-        if gm_path.is_file() {
-            return Ok(std::fs::read_to_string(&gm_path)?);
+/// Reads a compiled doc page: prefers the full-fidelity GM mirror under `docs/gm/`
+/// ONLY when `allow_secrets` is true, otherwise strictly serves the player-safe page.
+fn read_doc_for_scope(docs: &Path, public_path: &Path, allow_secrets: bool) -> Result<String> {
+    if allow_secrets {
+        if let Ok(rel) = public_path.strip_prefix(docs) {
+            let gm_path = docs.join("gm").join(rel);
+            if gm_path.is_file() {
+                return Ok(std::fs::read_to_string(&gm_path)?);
+            }
         }
     }
     Ok(std::fs::read_to_string(public_path)?)
@@ -99,6 +108,7 @@ pub(crate) fn execute_chatgpt_fetch(
     base_url: Option<&str>,
 ) -> Result<Value> {
     let raw_id = req_str(&args, "id")?;
+    let allow_secrets = allow_gm_secrets(&args);
     let origin = base_url
         .map(|s| s.trim_end_matches('/').to_string())
         .unwrap_or_else(|| "http://127.0.0.1:7878".to_string());
@@ -136,7 +146,7 @@ pub(crate) fn execute_chatgpt_fetch(
         let path = docs
             .join("characters")
             .join(format!("{}.md", proj.baseline.id));
-        let text = read_doc_gm(&docs, &path)?;
+        let text = read_doc_for_scope(&docs, &path, allow_secrets)?;
         return Ok(json!({
             "id": format!("character:{}", proj.baseline.id),
             "title": proj.baseline.name,
@@ -153,7 +163,7 @@ pub(crate) fn execute_chatgpt_fetch(
     if let Some(pid) = raw_id.strip_prefix("place:") {
         let proj = engine.get_place(pid, None)?;
         let path = docs.join("places").join(format!("{}.md", proj.baseline.id));
-        let text = read_doc_gm(&docs, &path)?;
+        let text = read_doc_for_scope(&docs, &path, allow_secrets)?;
         return Ok(json!({
             "id": format!("place:{}", proj.baseline.id),
             "title": proj.baseline.name,
@@ -171,7 +181,7 @@ pub(crate) fn execute_chatgpt_fetch(
     if let Some(tid) = raw_id.strip_prefix("text:") {
         let t = engine.get_text(tid)?;
         let path = docs.join("texts").join(format!("{}.md", t.id));
-        let text = read_doc_gm(&docs, &path)?;
+        let text = read_doc_for_scope(&docs, &path, allow_secrets)?;
         return Ok(json!({
             "id": format!("text:{}", t.id),
             "title": t.title,
@@ -189,12 +199,18 @@ pub(crate) fn execute_chatgpt_fetch(
     }
     if let Some(lid) = raw_id.strip_prefix("lore:") {
         let l = engine.get_lore(lid)?;
+        if !allow_secrets && l.visibility.eq_ignore_ascii_case("gm_secret") {
+            return Err(anyhow!(
+                "Lore '{}' is GM-secret and withheld under non-GM perspective.",
+                l.id
+            ));
+        }
         let cat_slug = slugify(&l.category);
         let path = docs
             .join("lore")
             .join(&cat_slug)
             .join(format!("{}.md", l.id));
-        let text = read_doc_gm(&docs, &path)?;
+        let text = read_doc_for_scope(&docs, &path, allow_secrets)?;
         return Ok(json!({
             "id": format!("lore:{}", l.id),
             "title": l.title,
@@ -212,8 +228,14 @@ pub(crate) fn execute_chatgpt_fetch(
         .or_else(|| raw_id.strip_prefix("doc:"))
     {
         let a = engine.get_attachment(aid)?;
+        if !allow_secrets && a.visibility.eq_ignore_ascii_case("gm_secret") {
+            return Err(anyhow!(
+                "Attachment '{}' is GM-secret and withheld under non-GM perspective.",
+                a.id
+            ));
+        }
         let card_path = docs.join("attachments").join(format!("{}.md", a.id));
-        let mut text = read_doc_gm(&docs, &card_path)?;
+        let mut text = read_doc_for_scope(&docs, &card_path, allow_secrets)?;
         // If it's a UTF-8 text/markdown/json file, append the copied file contents directly for convenience
         if a.mime_type.starts_with("text/") || a.mime_type == "application/json" {
             if let Ok(raw_text) = std::fs::read_to_string(engine.attachment_file_path(&a)) {
@@ -240,7 +262,7 @@ pub(crate) fn execute_chatgpt_fetch(
     if let Some(iid) = raw_id.strip_prefix("item:") {
         let it = engine.get_catalog_item(iid)?;
         let path = docs.join("items").join(format!("{}.md", it.id));
-        let text = read_doc_gm(&docs, &path)?;
+        let text = read_doc_for_scope(&docs, &path, allow_secrets)?;
         return Ok(json!({
             "id": format!("item:{}", it.id),
             "title": it.name,
@@ -257,35 +279,28 @@ pub(crate) fn execute_chatgpt_fetch(
     }
 
     // Fallback: auto-detect bare slug across characters, places, texts, lore, items, and attachments
+    let fwd = |prefixed: String| json!({ "id": prefixed, "include_gm_secrets": allow_secrets });
     if let Ok(proj) = engine.get_character(&raw_id, None) {
         return execute_chatgpt_fetch(
             engine,
-            json!({ "id": format!("character:{}", proj.baseline.id) }),
+            fwd(format!("character:{}", proj.baseline.id)),
             base_url,
         );
     }
     if let Ok(proj) = engine.get_place(&raw_id, None) {
-        return execute_chatgpt_fetch(
-            engine,
-            json!({ "id": format!("place:{}", proj.baseline.id) }),
-            base_url,
-        );
+        return execute_chatgpt_fetch(engine, fwd(format!("place:{}", proj.baseline.id)), base_url);
     }
     if let Ok(t) = engine.get_text(&raw_id) {
-        return execute_chatgpt_fetch(engine, json!({ "id": format!("text:{}", t.id) }), base_url);
+        return execute_chatgpt_fetch(engine, fwd(format!("text:{}", t.id)), base_url);
     }
     if let Ok(l) = engine.get_lore(&raw_id) {
-        return execute_chatgpt_fetch(engine, json!({ "id": format!("lore:{}", l.id) }), base_url);
+        return execute_chatgpt_fetch(engine, fwd(format!("lore:{}", l.id)), base_url);
     }
     if let Ok(a) = engine.get_attachment(&raw_id) {
-        return execute_chatgpt_fetch(
-            engine,
-            json!({ "id": format!("attachment:{}", a.id) }),
-            base_url,
-        );
+        return execute_chatgpt_fetch(engine, fwd(format!("attachment:{}", a.id)), base_url);
     }
     if let Ok(it) = engine.get_catalog_item(&raw_id) {
-        return execute_chatgpt_fetch(engine, json!({ "id": format!("item:{}", it.id) }), base_url);
+        return execute_chatgpt_fetch(engine, fwd(format!("item:{}", it.id)), base_url);
     }
 
     Err(anyhow!("Document '{raw_id}' not found. Pass an ID returned by `search` (e.g., character:<slug>, place:<slug>, text:<slug>, lore:<slug>, index:campaign, timeline:campaign)."))

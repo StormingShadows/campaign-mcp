@@ -41,17 +41,33 @@ pub(crate) fn tool_get_character(
             .and_then(|v| v.as_u64())
             .map(|n| n as usize)
             .unwrap_or(10);
+        let allow_secrets = allow_gm_secrets(args);
         let mut proj = engine.get_character(&id, as_of)?;
+        if !allow_secrets {
+            proj.baseline.notes.clear();
+            redact_events_for_player(&mut proj.event_log);
+        }
         let total_event_count = proj.event_log.len();
         if !include_full && event_limit > 0 && proj.event_log.len() > event_limit {
             let start = proj.event_log.len() - event_limit;
             proj.event_log = proj.event_log.split_off(start);
         }
-        let rels = engine.db().list_relations_for_entity(&proj.baseline.id)?;
-        let progressions = engine
+        let mut rels = engine.db().list_relations_for_entity(&proj.baseline.id)?;
+        if !allow_secrets {
+            redact_relations_for_player(&mut rels);
+        }
+        let mut progressions = engine
             .db()
             .list_character_progressions(&proj.baseline.id)
             .unwrap_or_default();
+        if !allow_secrets {
+            for tr in &mut progressions {
+                let cur_major = tr.major_stage_index;
+                let cur_sub = tr.sub_stage;
+                tr.stage_rules
+                    .retain(|k, _| !stage_rule_key_is_future(k, cur_major, cur_sub));
+            }
+        }
         Ok(json!({
             "doc_path": engine.docs_dir().join("characters").join(format!("{}.md", proj.baseline.id)).display().to_string(),
             "total_event_count": total_event_count,
@@ -109,9 +125,19 @@ pub(crate) fn tool_modify_character_resource(
         let (proj, ev) = if remove {
             engine.remove_resource(&cid, &resource, &reason)?
         } else {
-            let delta = args.get("delta").and_then(|v| v.as_i64());
-            let set_current = args.get("set_current").and_then(|v| v.as_i64());
-            let set_max = args.get("set_max").and_then(|v| v.as_i64());
+            let delta = opt_bounded_i64(
+                args,
+                "delta",
+                -MAX_SAFE_NUMERIC_DELTA,
+                MAX_SAFE_NUMERIC_DELTA,
+            )?;
+            let set_current = opt_bounded_i64(
+                args,
+                "set_current",
+                -MAX_SAFE_NUMERIC_DELTA,
+                MAX_SAFE_NUMERIC_DELTA,
+            )?;
+            let set_max = opt_bounded_i64(args, "set_max", 0, MAX_SAFE_NUMERIC_DELTA)?;
             let unit = opt_str(args, "unit");
             let recharge = opt_str(args, "recharge");
             engine.modify_resource_with_recharge(
@@ -145,8 +171,18 @@ pub(crate) fn tool_modify_character_stat(
     {
         let cid = req_str(args, "character_id")?;
         let stat = req_str(args, "stat")?;
-        let delta = args.get("delta").and_then(|v| v.as_i64());
-        let set_value = args.get("set_value").and_then(|v| v.as_i64());
+        let delta = opt_bounded_i64(
+            args,
+            "delta",
+            -MAX_SAFE_NUMERIC_DELTA,
+            MAX_SAFE_NUMERIC_DELTA,
+        )?;
+        let set_value = opt_bounded_i64(
+            args,
+            "set_value",
+            -MAX_SAFE_NUMERIC_DELTA,
+            MAX_SAFE_NUMERIC_DELTA,
+        )?;
         let reason = opt_str(args, "reason").unwrap_or_default();
         let (proj, ev) = engine.modify_stat(&cid, &stat, delta, set_value, &reason)?;
         Ok(json!({

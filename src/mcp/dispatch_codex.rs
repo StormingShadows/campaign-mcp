@@ -657,7 +657,10 @@ pub(crate) fn tool_get_item(
         if !allow_secrets {
             item.gm_notes.clear();
         }
-        let histories = engine.db().list_histories_for_entity(&item.id)?;
+        let mut histories = engine.db().list_histories_for_entity(&item.id)?;
+        if !allow_secrets {
+            redact_histories_for_player(&mut histories);
+        }
         let mut events = if allow_secrets {
             engine.db().list_events_for_entity(&item.id)?
         } else {
@@ -672,7 +675,10 @@ pub(crate) fn tool_get_item(
         if event_limit > 0 && events.len() > event_limit {
             events = events.split_off(events.len() - event_limit);
         }
-        let rels = engine.db().list_relations_for_entity(&item.id)?;
+        let mut rels = engine.db().list_relations_for_entity(&item.id)?;
+        if !allow_secrets {
+            redact_relations_for_player(&mut rels);
+        }
         Ok(json!({
             "doc_path": engine.docs_dir().join("items").join(format!("{}.md", item.id)).display().to_string(),
             "total_event_count": total_event_count,
@@ -845,8 +851,12 @@ pub(crate) fn tool_search_histories(
     allow_local_file_import: bool,
 ) -> Result<Value> {
     {
+        let allow_secrets = allow_gm_secrets(args);
         let filter: HistorySearchFilter = serde_json::from_value(args.clone())?;
-        let histories = engine.search_histories_by(&filter)?;
+        let mut histories = engine.search_histories_by(&filter)?;
+        if !allow_secrets {
+            redact_histories_for_player(&mut histories);
+        }
         Ok(json!({ "count": histories.len(), "histories": histories }))
     }
 }
@@ -874,11 +884,12 @@ pub(crate) fn tool_get_lore(
             ));
         }
         let mut histories = engine.db().list_histories_for_entity(&lore.id)?;
-        let rels = engine.db().list_relations_for_entity(&lore.id)?;
+        let mut rels = engine.db().list_relations_for_entity(&lore.id)?;
         let mut events = engine.db().list_events_for_entity(&lore.id)?;
         if !allow_secrets {
-            histories.retain(|h| !h.visibility.eq_ignore_ascii_case("gm_secret"));
-            events.retain(|e| !e.visibility.eq_ignore_ascii_case("gm_secret"));
+            redact_histories_for_player(&mut histories);
+            redact_relations_for_player(&mut rels);
+            redact_events_for_player(&mut events);
         }
         let mut out = json!({
             "doc_path": engine

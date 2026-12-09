@@ -389,7 +389,7 @@ impl CampaignEngine {
         };
         for it in proj.current.equipment.iter().filter(|i| i.equipped) {
             if let Some(rep) = evaluate_garment_fit(it, &prof.avatar) {
-                if rep.fit_status != "fits_well" {
+                if rep.fit_status != "well_fitted" {
                     cascades.push(format!(
                         "Garment fit cascade: '{}' is now '{}' ({})",
                         it.name, rep.fit_status, rep.summary

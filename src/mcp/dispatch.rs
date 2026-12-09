@@ -8,6 +8,25 @@ pub fn execute_tool(engine: &CampaignEngine, name: &str, args: Value) -> Result<
 
 const TX_EXEMPT_TOOLS: &[&str] = &["backup_campaign", "restore_backup", "rollback_to_event"];
 
+fn is_tx_exempt_tool(name: &str, args: &Value) -> bool {
+    if TX_EXEMPT_TOOLS.contains(&name) {
+        return true;
+    }
+    if name == "admin" {
+        let op = extract_op(args, "diagnose");
+        return matches!(
+            op.as_str(),
+            "backup"
+                | "backup_campaign"
+                | "restore"
+                | "restore_backup"
+                | "rollback"
+                | "rollback_to_event"
+        );
+    }
+    false
+}
+
 /// Unified tool dispatcher with explicit HTTP security policy (`allow_local_file_import`).
 /// Enforces the active tool profile, strict unknown-key rejection, self-correcting schema
 /// errors, structured-field lints, and per-tool SQLite transaction atomicity: a tool that
@@ -61,15 +80,34 @@ pub(crate) fn execute_tool_dispatch(
     let lint_warnings = crate::mcp_schema::detect_unstructured_in_structured(name, &args);
     // H2: every tool runs inside one BEGIN IMMEDIATE transaction (nested calls stack
     // savepoints), so a mid-tool failure can never leave half-written events/tables.
-    let result = if TX_EXEMPT_TOOLS.contains(&name) {
-        execute_tool_with_policy_inner(engine, name, args, allow_local_file_import)
-    } else {
-        engine
-            .db()
-            .transaction(|| {
-                execute_tool_with_policy_inner(engine, name, args, allow_local_file_import)
-            })
-            .map_err(|e| crate::mcp_schema::enrich_tool_error(name, e))
+    // Panic containment ensures an unexpected panic returns an RPC error rather than
+    // terminating the stdio/HTTP server process.
+    let run_inner = || {
+        if is_tx_exempt_tool(name, &args) {
+            execute_tool_with_policy_inner(engine, name, args, allow_local_file_import)
+        } else {
+            engine
+                .db()
+                .transaction(|| {
+                    execute_tool_with_policy_inner(engine, name, args, allow_local_file_import)
+                })
+                .map_err(|e| crate::mcp_schema::enrich_tool_error(name, e))
+        }
+    };
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_inner)) {
+        Ok(res) => res,
+        Err(payload) => {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic payload".to_string()
+            };
+            Err(anyhow!(
+                "Internal engine error (panic caught in tool '{name}'): {msg}"
+            ))
+        }
     };
     match result {
         Ok(mut val) => {

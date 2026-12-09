@@ -4745,11 +4745,30 @@ impl CampaignDb {
         match register {
             "character" => {
                 let b: CharacterBaseline = serde_json::from_str(json)?;
-                self.update_character_baseline(&b)?;
+                let b_json = serde_json::to_string(&b)?;
+                self.conn.execute(
+                    "INSERT INTO character_baselines (id, name, kind, baseline_json, created_seq)
+                     VALUES (?1, ?2, ?3, ?4, 0)
+                     ON CONFLICT(id) DO UPDATE SET
+                       name = excluded.name,
+                       kind = excluded.kind,
+                       baseline_json = excluded.baseline_json",
+                    params![b.id, b.name, b.kind, b_json],
+                )?;
             }
             "place" => {
                 let p: PlaceBaseline = serde_json::from_str(json)?;
-                self.update_place_baseline(&p)?;
+                let p_json = serde_json::to_string(&p)?;
+                self.conn.execute(
+                    "INSERT INTO place_baselines (id, name, place_type, parent_place, baseline_json, created_seq)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0)
+                     ON CONFLICT(id) DO UPDATE SET
+                       name = excluded.name,
+                       place_type = excluded.place_type,
+                       parent_place = excluded.parent_place,
+                       baseline_json = excluded.baseline_json",
+                    params![p.id, p.name, p.place_type, p.parent_place, p_json],
+                )?;
             }
             "lore" => {
                 let l: LoreEntry = serde_json::from_str(json)?;
@@ -4773,7 +4792,55 @@ impl CampaignDb {
             }
             "entity_history" => {
                 let h: EntityHistoryEntry = serde_json::from_str(json)?;
-                self.update_entity_history(&h)?;
+                let rel_json = serde_json::to_string(&h.related_ids)?;
+                self.conn.execute(
+                    "INSERT INTO entity_histories
+                     (id, entity_id, entity_kind, era_or_date, sort_order, title, details, significance,
+                      related_ids_json, visibility, recorded_at_world_time)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT(id) DO UPDATE SET
+                       entity_id = excluded.entity_id,
+                       entity_kind = excluded.entity_kind,
+                       era_or_date = excluded.era_or_date,
+                       sort_order = excluded.sort_order,
+                       title = excluded.title,
+                       details = excluded.details,
+                       significance = excluded.significance,
+                       related_ids_json = excluded.related_ids_json,
+                       visibility = excluded.visibility,
+                       recorded_at_world_time = excluded.recorded_at_world_time",
+                    params![
+                        h.id,
+                        h.entity_id,
+                        h.entity_kind,
+                        h.era_or_date,
+                        h.sort_order,
+                        h.title,
+                        h.details,
+                        h.significance,
+                        rel_json,
+                        h.visibility,
+                        h.recorded_at_world_time,
+                    ],
+                )?;
+                let _ = self.conn.execute(
+                    "DELETE FROM entity_histories_fts WHERE id = ?1",
+                    params![h.id],
+                );
+                let _ = self.conn.execute(
+                    "INSERT INTO entity_histories_fts
+                     (id, entity_id, entity_kind, era_or_date, title, details, significance)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        h.id,
+                        h.entity_id,
+                        h.entity_kind,
+                        h.era_or_date,
+                        h.title,
+                        h.details,
+                        h.significance,
+                    ],
+                );
             }
             "faction" => {
                 let f: crate::autonomy::FactionRecord = serde_json::from_str(json)?;

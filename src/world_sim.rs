@@ -1435,7 +1435,7 @@ pub fn parse_distance_or_hours_km(travel_time: &str, notes: &str) -> Option<(f64
     if let Some(val) = extract_number_before_unit(&combined, &["mile", "miles", "mi"]) {
         return Some(((val * 1.609 * 10.0).round() / 10.0, false));
     }
-    if let Some(val) = extract_number_before_unit(&combined, &[" li", "li "]) {
+    if let Some(val) = extract_number_before_unit(&combined, &["li"]) {
         return Some(((val * 0.5 * 10.0).round() / 10.0, false));
     }
 
@@ -1446,10 +1446,31 @@ pub fn parse_distance_or_hours_km(travel_time: &str, notes: &str) -> Option<(f64
 }
 
 fn extract_number_before_unit(text: &str, units: &[&str]) -> Option<f64> {
+    let bytes = text.as_bytes();
     for unit in units {
-        if let Some(pos) = text.find(unit) {
-            let prefix = text[..pos].trim();
-            if let Some(tok) = prefix.split_whitespace().last() {
+        let ulen = unit.len();
+        if ulen == 0 {
+            continue;
+        }
+        let mut search_from = 0usize;
+        while let Some(rel) = text[search_from..].find(unit) {
+            let pos = search_from + rel;
+            let end = pos + ulen;
+            search_from = pos + 1;
+
+            // Enforce ASCII word boundaries around the unit so e.g. "mi" never matches
+            // "minutes" / "min" / "middle" and "li" never matches "militia" / "split".
+            let prev_is_alpha = pos > 0 && bytes[pos - 1].is_ascii_alphabetic();
+            let next_is_alpha = end < bytes.len() && bytes[end].is_ascii_alphabetic();
+            if prev_is_alpha || next_is_alpha {
+                continue;
+            }
+
+            let prefix = text[..pos].trim_end();
+            if let Some(tok) = prefix
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-')
+                .rfind(|s| !s.is_empty())
+            {
                 if let Some(n) = parse_word_or_number(tok) {
                     return Some(n);
                 }

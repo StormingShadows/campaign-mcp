@@ -19,6 +19,7 @@ impl CampaignEngine {
                 .db
                 .list_attachments()?
                 .into_iter()
+                .filter(|a| gm_override || !a.visibility.eq_ignore_ascii_case("gm_secret"))
                 .map(|a| {
                     serde_json::json!({
                         "target": format!("attachment:{}", a.id),
@@ -34,28 +35,40 @@ impl CampaignEngine {
                 .list_texts()?
                 .into_iter()
                 .map(|tx| {
+                    let unread = matches!(
+                        tx.read_status.trim().to_ascii_lowercase().as_str(),
+                        "undiscovered" | "discovered_unread"
+                    );
                     serde_json::json!({
                         "target": format!("text:{}", tx.id),
                         "title": tx.title,
                         "read_status": tx.read_status,
-                        "chars": tx.content.chars().count()
+                        "chars": if !gm_override && unread { 0 } else { tx.content.chars().count() }
                     })
                 })
                 .collect();
             let mut doc_files = Vec::new();
-            fn collect_docs(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            fn collect_docs(base: &Path, dir: &Path, include_gm: bool, out: &mut Vec<String>) {
                 if let Ok(rd) = std::fs::read_dir(dir) {
                     for entry in rd.flatten() {
                         let p = entry.path();
+                        if !include_gm {
+                            if let Ok(rel) = p.strip_prefix(base) {
+                                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                                if rel_s == "gm" || rel_s.starts_with("gm/") {
+                                    continue;
+                                }
+                            }
+                        }
                         if p.is_dir() {
-                            collect_docs(base, &p, out);
+                            collect_docs(base, &p, include_gm, out);
                         } else if let Ok(rel) = p.strip_prefix(base) {
                             out.push(format!("doc:{}", rel.to_string_lossy().replace('\\', "/")));
                         }
                     }
                 }
             }
-            collect_docs(&docs_root, &docs_root, &mut doc_files);
+            collect_docs(&docs_root, &docs_root, gm_override, &mut doc_files);
             doc_files.sort();
             return Ok(serde_json::json!({
                 "mode": "list",
@@ -146,6 +159,12 @@ impl CampaignEngine {
                     "Invalid doc path '{t}': path traversal or absolute paths are not permitted."
                 );
             }
+            // Block the private `docs/gm/` mirror completely unless `gm_override` is enabled.
+            if !gm_override && (rel_raw == "gm" || rel_raw.starts_with("gm/")) {
+                bail!(
+                    "Access denied: GM mirror 'docs/{rel_raw}' is GM-only. Pass `gm_override: true` for GM-only inspection."
+                );
+            }
             // Compiled lore docs embed the full (possibly GM-secret) body: enforce the
             // same GM-only wall as the `lore:` target for `doc:lore/<cat>/<id>.md` paths.
             if !gm_override {
@@ -159,6 +178,22 @@ impl CampaignEngine {
                                     l.id
                                 );
                             }
+                        }
+                    }
+                }
+                if let Some(rest) = rel_raw.strip_prefix("attachments/") {
+                    let stem = rest
+                        .strip_prefix("files/")
+                        .unwrap_or(rest)
+                        .split('.')
+                        .next()
+                        .unwrap_or(rest);
+                    if let Ok(Some(att)) = self.db.get_attachment(stem) {
+                        if att.visibility.eq_ignore_ascii_case("gm_secret") {
+                            bail!(
+                                "Attachment '{}' is GM-secret. Pass `gm_override: true` for GM-only inspection.",
+                                att.id
+                            );
                         }
                     }
                 }

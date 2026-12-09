@@ -795,25 +795,41 @@ pub fn assemble_scene_context(
 
     let relevant_texts: Vec<TriggeredText> = matched_texts
         .into_values()
-        .map(|(t, reasons)| TriggeredText {
-            id: t.id,
-            title: t.title,
-            medium: t.medium,
-            subject: t.subject,
-            language: t.language,
-            condition: t.condition,
-            read_status: t.read_status,
-            read_by: t.read_by,
-            holder_or_location_id: t.holder_or_location_id,
-            trigger_reason: reasons.join(", "),
-            summary: t.summary,
-            content: t.content,
-            mechanics_or_unlocks: t.mechanics_or_unlocks,
-            gm_notes: if effective_include_secrets {
-                t.gm_notes
-            } else {
-                String::new()
-            },
+        .map(|(t, reasons)| {
+            let unread = matches!(
+                t.read_status.trim().to_ascii_lowercase().as_str(),
+                "undiscovered" | "discovered_unread"
+            );
+            let seal_for_player = !effective_include_secrets && unread;
+            TriggeredText {
+                id: t.id,
+                title: t.title,
+                medium: t.medium,
+                subject: t.subject,
+                language: t.language,
+                condition: t.condition,
+                read_status: t.read_status,
+                read_by: t.read_by,
+                holder_or_location_id: t.holder_or_location_id,
+                trigger_reason: reasons.join(", "),
+                summary: t.summary,
+                content: if seal_for_player {
+                    "[Unread text — read or decipher in play via record_text_reading to reveal contents]"
+                        .to_string()
+                } else {
+                    t.content
+                },
+                mechanics_or_unlocks: if seal_for_player {
+                    Vec::new()
+                } else {
+                    t.mechanics_or_unlocks
+                },
+                gm_notes: if effective_include_secrets {
+                    t.gm_notes
+                } else {
+                    String::new()
+                },
+            }
         })
         .collect();
 
@@ -909,22 +925,37 @@ pub fn assemble_scene_context(
     }
     let relevant_items: Vec<TriggeredItem> = matched_items
         .into_values()
-        .map(|(it, reasons)| TriggeredItem {
-            id: it.id,
-            name: it.name,
-            item_type: it.item_type,
-            condition_or_durability: it.condition_or_durability,
-            current_holder_id: it.current_holder_id,
-            previous_owners: it.previous_owners,
-            significance: it.significance,
-            properties_and_effects: it.properties_and_effects,
-            linked_text_id: it.linked_text_id,
-            gm_notes: if effective_include_secrets {
-                it.gm_notes
-            } else {
-                String::new()
-            },
-            trigger_reason: reasons.join(", "),
+        .map(|(it, reasons)| {
+            let linked_unread = !effective_include_secrets
+                && it.linked_text_id.as_deref().is_some_and(|tid| {
+                    db.get_text(tid).ok().flatten().is_some_and(|tx| {
+                        matches!(
+                            tx.read_status.trim().to_ascii_lowercase().as_str(),
+                            "undiscovered" | "discovered_unread"
+                        )
+                    })
+                });
+            TriggeredItem {
+                id: it.id,
+                name: it.name,
+                item_type: it.item_type,
+                condition_or_durability: it.condition_or_durability,
+                current_holder_id: it.current_holder_id,
+                previous_owners: it.previous_owners,
+                significance: it.significance,
+                properties_and_effects: if linked_unread {
+                    String::new()
+                } else {
+                    it.properties_and_effects
+                },
+                linked_text_id: it.linked_text_id,
+                gm_notes: if effective_include_secrets {
+                    it.gm_notes
+                } else {
+                    String::new()
+                },
+                trigger_reason: reasons.join(", "),
+            }
         })
         .collect();
 
@@ -950,17 +981,20 @@ pub fn assemble_scene_context(
     }
 
     let active_encounters = db.list_encounters(Some("active"))?;
-    let pending_discoveries: Vec<StagedDiscovery> = db
-        .list_staged_discoveries(None)?
-        .into_iter()
-        .filter(|d| {
-            (d.status == "pending" || d.status == "partially_claimed")
-                && (d.location_id.is_none()
-                    || d.location_id
-                        .as_deref()
-                        .is_some_and(|l| focus_entities.contains(l)))
-        })
-        .collect();
+    let pending_discoveries: Vec<StagedDiscovery> = if effective_include_secrets {
+        db.list_staged_discoveries(None)?
+            .into_iter()
+            .filter(|d| {
+                (d.status == "pending" || d.status == "partially_claimed")
+                    && (d.location_id.is_none()
+                        || d.location_id
+                            .as_deref()
+                            .is_some_and(|l| focus_entities.contains(l)))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // Epistemic Knowledge & Blind Spots (POV-enforced!)
     let all_claims = db.list_knowledge_claims()?;

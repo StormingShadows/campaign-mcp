@@ -162,8 +162,12 @@ pub(crate) fn tool_search_relations(
     allow_local_file_import: bool,
 ) -> Result<Value> {
     {
+        let allow_secrets = allow_gm_secrets(args);
         let filter: RelationSearchFilter = serde_json::from_value(args.clone())?;
-        let edges = engine.search_relations_by(&filter)?;
+        let mut edges = engine.search_relations_by(&filter)?;
+        if !allow_secrets {
+            redact_relations_for_player(&mut edges);
+        }
         Ok(json!({ "count": edges.len(), "relations": edges }))
     }
 }
@@ -214,6 +218,7 @@ pub(crate) fn tool_search_all(
             }
             res.events
                 .retain(|e| !e.visibility.eq_ignore_ascii_case("gm_secret"));
+            redact_relations_for_player(&mut res.relations);
         }
         let mut val = serde_json::to_value(res)?;
         if allow_secrets && had_secrets {
@@ -514,8 +519,9 @@ pub(crate) fn tool_manage_clock(
                         id: opt_str(args, "clock_id").unwrap_or_default(),
                         name: req_str(args, "name")?,
                         kind: opt_str(args, "kind").unwrap_or_else(|| "quest".to_string()),
-                        filled: args.get("filled").and_then(|v| v.as_i64()).unwrap_or(0),
-                        segments: args.get("segments").and_then(|v| v.as_i64()).unwrap_or(6),
+                        filled: opt_bounded_i64(args, "filled", -1_000_000, 1_000_000)?
+                            .unwrap_or(0),
+                        segments: opt_bounded_i64(args, "segments", 1, 1_000_000)?.unwrap_or(6),
                         status: opt_str(args, "status").unwrap_or_else(|| "active".to_string()),
                         description: opt_str(args, "description").unwrap_or_default(),
                         related_ids: opt_str_vec(args, "related_ids"),
@@ -538,7 +544,8 @@ pub(crate) fn tool_manage_clock(
                 }
                 "tick" => {
                     let cid = req_str(args, "clock_id")?;
-                    let delta = args.get("delta").and_then(|v| v.as_i64()).unwrap_or(1);
+                    let delta = opt_bounded_i64(args, "delta", -1_000_000, 1_000_000)?
+                        .unwrap_or(1);
                     let set_status = opt_str(args, "status");
                     let reason = opt_str(args, "reason").unwrap_or_default();
                     let (c, ev) = engine.tick_clock(&cid, delta, set_status, &reason)?;

@@ -143,8 +143,12 @@ pub(crate) fn tool_search_knowledge(
     allow_local_file_import: bool,
 ) -> Result<Value> {
     {
+        let allow_secrets = allow_gm_secrets(args);
         let filter: KnowledgeSearchFilter = serde_json::from_value(args.clone())?;
-        let records = engine.search_knowledge(&filter)?;
+        let mut records = engine.search_knowledge(&filter)?;
+        if !allow_secrets {
+            redact_knowledge_for_player(&mut records);
+        }
         Ok(json!({ "count": records.len(), "records": records }))
     }
 }
@@ -172,12 +176,21 @@ pub(crate) fn tool_manage_faction(
                     }))
                 }
                 "get" => {
+                    let allow_secrets = allow_gm_secrets(args);
                     let fid = req_str(args, "faction_id")
                         .or_else(|_| req_str(args, "id"))?;
-                    let fac = engine.get_faction(&fid)?;
-                    let rels = engine.db().list_relations_for_entity(&fac.id)?;
-                    let histories = engine.db().list_histories_for_entity(&fac.id)?;
-                    let events = engine.db().list_events_for_entity(&fac.id)?;
+                    let mut fac = engine.get_faction(&fid)?;
+                    let mut rels = engine.db().list_relations_for_entity(&fac.id)?;
+                    let mut histories = engine.db().list_histories_for_entity(&fac.id)?;
+                    let mut events = engine.db().list_events_for_entity(&fac.id)?;
+                    if !allow_secrets {
+                        fac.notes.clear();
+                        fac.active_schemes.clear();
+                        fac.internal_conflicts.clear();
+                        redact_relations_for_player(&mut rels);
+                        redact_histories_for_player(&mut histories);
+                        redact_events_for_player(&mut events);
+                    }
                     Ok(json!({
                         "doc_path": engine.docs_dir().join("factions").join(format!("{}.md", fac.id)).display().to_string(),
                         "faction": fac,
@@ -187,7 +200,15 @@ pub(crate) fn tool_manage_faction(
                     }))
                 }
                 "list" => {
-                    let list = engine.list_factions()?;
+                    let allow_secrets = allow_gm_secrets(args);
+                    let mut list = engine.list_factions()?;
+                    if !allow_secrets {
+                        for f in &mut list {
+                            f.notes.clear();
+                            f.active_schemes.clear();
+                            f.internal_conflicts.clear();
+                        }
+                    }
                     Ok(json!({ "count": list.len(), "factions": list }))
                 }
                 "add_member" => {

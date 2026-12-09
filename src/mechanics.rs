@@ -1923,7 +1923,10 @@ pub fn resolve_dice_expression(
             "disadvantage" | "dis" | "disadv" => -1,
             _ => 0,
         };
-        let pool_size = (parsed.0 as i64 + total_modifier + adv_delta).max(1) as u32;
+        let pool_size = (parsed.0 as i64)
+            .saturating_add(total_modifier)
+            .saturating_add(adv_delta)
+            .clamp(1, 1000) as u32;
         return Ok(format!("{pool_size}d{}", parsed.1));
     }
 
@@ -1981,7 +1984,9 @@ fn apply_advantage_to_expr(base: &str, adv: &str) -> String {
     }
     if let Ok((count, sides)) = parse_simple_dice(base) {
         let keep_op = if adv.starts_with("adv") { "kh" } else { "kl" };
-        return format!("{}d{}{}{}", count + 1, sides, keep_op, count);
+        let capped = count.min(1000);
+        let rolled = capped.saturating_add(1).min(1000);
+        return format!("{rolled}d{sides}{keep_op}{capped}");
     }
     base.to_string()
 }
@@ -2005,7 +2010,9 @@ pub fn evaluate_check(
     }
     all_mods.extend(req.situational_modifiers.clone());
 
-    let total_modifier: i64 = all_mods.iter().map(|m| m.value).sum();
+    let total_modifier: i64 = all_mods
+        .iter()
+        .fold(0i64, |acc, m| acc.saturating_add(m.value));
     let mode = profile.resolution_mode.trim().to_lowercase();
     let expression = resolve_dice_expression(
         profile,
@@ -2030,7 +2037,7 @@ pub fn evaluate_check(
         None
     };
 
-    let passive_score = 10 + total_modifier;
+    let passive_score = 10i64.saturating_add(total_modifier);
     let routine_auto_pass = passive_score >= req.difficulty;
 
     if req.dry_run {
@@ -2128,9 +2135,9 @@ fn classify_roll(
     match mode.as_str() {
         "roll_under" => {
             // Target = difficulty + modifier (or skill target passed as difficulty + situational modifier)
-            let effective_target = difficulty + total_modifier;
+            let effective_target = difficulty.saturating_add(total_modifier);
             let roll_val = dice.total;
-            let margin = effective_target - roll_val; // positive = succeeded by margin
+            let margin = effective_target.saturating_sub(roll_val); // positive = succeeded by margin
             let nat_crit = profile
                 .crit_success_natural
                 .is_some_and(|c| natural_single == Some(c) || roll_val <= c);
@@ -2179,7 +2186,7 @@ fn classify_roll(
             let threshold = profile.pool_success_threshold.unwrap_or(5);
             let hits = dice.kept.iter().filter(|&&v| v >= threshold).count() as i64;
             let ones = dice.kept.iter().filter(|&&v| v == 1).count() as i64;
-            let margin = hits - difficulty;
+            let margin = hits.saturating_sub(difficulty);
             let (outcome, degree) = if hits == 0 && ones >= (dice.kept.len() as i64 + 1) / 2 {
                 (
                     "critical_failure",
@@ -2211,8 +2218,8 @@ fn classify_roll(
         "step_dice" => {
             // Take highest rolled die + modifier vs difficulty (e.g. Savage Worlds / Cortex)
             let highest = dice.kept.iter().copied().max().unwrap_or(0);
-            let total = highest + total_modifier;
-            let margin = total - difficulty;
+            let total = highest.saturating_add(total_modifier);
+            let margin = total.saturating_sub(difficulty);
             let (outcome, degree) = if highest == 1 && dice.kept.iter().all(|&v| v == 1) {
                 ("critical_failure", "Critical Failure (all 1s)".to_string())
             } else if margin >= 0 {
@@ -2237,39 +2244,41 @@ fn classify_roll(
         _ => {
             // "roll_over" (covers D20, 2d6+mod PbtA, 3d6+mod, etc.)
             let roll_val = dice.total;
-            let total = roll_val + total_modifier;
+            let total = roll_val.saturating_add(total_modifier);
 
             // PbtA fixed band support if configured
             if let (Some(full_at), Some(part_at)) = (
                 profile.pbta_full_success_at,
                 profile.pbta_partial_success_at,
             ) {
-                let margin = total - full_at;
-                let (outcome, degree) =
-                    if profile.crit_margin.is_some_and(|cm| total >= full_at + cm) {
-                        (
-                            "critical_success",
-                            format!("Strong / Critical Hit ({total})"),
-                        )
-                    } else if total >= full_at {
-                        ("success", format!("Full Success ({total} >= {full_at})"))
-                    } else if total >= part_at {
-                        (
-                            "partial_success",
-                            format!(
-                                "Partial Success / Cost ({total}, band {part_at}..{})",
-                                full_at - 1
-                            ),
-                        )
-                    } else if profile.crit_margin.is_some_and(|cm| total <= part_at - cm) {
-                        ("critical_failure", format!("Critical Miss ({total})"))
-                    } else {
-                        ("failure", format!("Miss ({total} < {part_at})"))
-                    };
+                let margin = total.saturating_sub(full_at);
+                let (outcome, degree) = if profile
+                    .crit_margin
+                    .is_some_and(|cm| total >= full_at.saturating_add(cm))
+                {
+                    (
+                        "critical_success",
+                        format!("Strong / Critical Hit ({total})"),
+                    )
+                } else if total >= full_at {
+                    ("success", format!("Full Success ({total} >= {full_at})"))
+                } else if total >= part_at {
+                    (
+                        "partial_success",
+                        format!(
+                            "Partial Success / Cost ({total}, band {part_at}..{})",
+                            full_at - 1
+                        ),
+                    )
+                } else if profile.crit_margin.is_some_and(|cm| total <= part_at - cm) {
+                    ("critical_failure", format!("Critical Miss ({total})"))
+                } else {
+                    ("failure", format!("Miss ({total} < {part_at})"))
+                };
                 return (roll_val, total, margin, outcome.to_string(), degree);
             }
 
-            let margin = total - difficulty;
+            let margin = total.saturating_sub(difficulty);
             let nat_crit = profile
                 .crit_success_natural
                 .is_some_and(|c| natural_single == Some(c));
@@ -2338,7 +2347,7 @@ fn estimate_odds(
     for i in 0..trials {
         if let Ok(d) = roll_dice(expression, Some(0xC4A0_1000 + i)) {
             let (_, total, _, out, _) = classify_roll(profile, &d, total_modifier, difficulty);
-            sum_total += total;
+            sum_total = sum_total.saturating_add(total);
             match out.as_str() {
                 "critical_success" => {
                     succ += 1;

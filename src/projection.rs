@@ -118,7 +118,7 @@ fn apply_character_payload(current: &mut CharacterCurrent, payload: &EventPayloa
                 if let Some(val) = set_current {
                     entry.current = *val;
                 } else if let Some(d) = delta {
-                    entry.current += *d;
+                    entry.current = entry.current.saturating_add(*d);
                 }
                 if entry.max > 0 && entry.current > entry.max {
                     entry.current = entry.max;
@@ -139,7 +139,7 @@ fn apply_character_payload(current: &mut CharacterCurrent, payload: &EventPayloa
             if let Some(val) = set_value {
                 *entry = *val;
             } else if let Some(d) = delta {
-                *entry += *d;
+                *entry = entry.saturating_add(*d);
             }
         }
         EventPayload::CharacterStatusChanged {

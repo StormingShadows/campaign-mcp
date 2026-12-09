@@ -2100,6 +2100,7 @@ pub fn rename_or_merge_entity(
             let old = db
                 .get_text(&old_id)?
                 .ok_or_else(|| anyhow!("StoryText '{old_id}' not found"))?;
+            let old_medium = old.medium.clone();
             if let Some(mut target) = db.get_text(&new_id)? {
                 if !req.allow_merge {
                     bail!("StoryText '{new_id}' already exists (pass allow_merge: true to merge).");
@@ -2121,6 +2122,22 @@ pub fn rename_or_merge_entity(
                 db.upsert_text(&renamed)?;
                 db.delete_text(&old_id)?;
                 merged = false;
+            }
+            // Keep paired carryable CatalogItem synchronized on text rename/merge
+            // so `diagnose`/`cleanup` never spawns a duplicate physical copy.
+            if is_carryable_text_medium(&old_medium) {
+                if let Some(mut old_item) = db.get_catalog_item(&old_id)? {
+                    if let Some(mut target_item) = db.get_catalog_item(&new_id)? {
+                        target_item.linked_text_id = Some(new_id.clone());
+                        db.upsert_catalog_item(&target_item)?;
+                        db.delete_catalog_item(&old_id)?;
+                    } else {
+                        old_item.id = new_id.clone();
+                        old_item.linked_text_id = Some(new_id.clone());
+                        db.upsert_catalog_item(&old_item)?;
+                        db.delete_catalog_item(&old_id)?;
+                    }
+                }
             }
         }
         "item" => {

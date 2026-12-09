@@ -81,13 +81,21 @@ pub(crate) fn tool_get_place(
             .and_then(|v| v.as_u64())
             .map(|n| n as usize)
             .unwrap_or(10);
+        let allow_secrets = allow_gm_secrets(args);
         let mut proj = engine.get_place(&id, as_of)?;
+        if !allow_secrets {
+            proj.baseline.notes.clear();
+            redact_events_for_player(&mut proj.event_log);
+        }
         let total_event_count = proj.event_log.len();
         if !include_full && event_limit > 0 && proj.event_log.len() > event_limit {
             let start = proj.event_log.len() - event_limit;
             proj.event_log = proj.event_log.split_off(start);
         }
-        let rels = engine.db().list_relations_for_entity(&proj.baseline.id)?;
+        let mut rels = engine.db().list_relations_for_entity(&proj.baseline.id)?;
+        if !allow_secrets {
+            redact_relations_for_player(&mut rels);
+        }
         Ok(json!({
             "doc_path": engine.docs_dir().join("places").join(format!("{}.md", proj.baseline.id)).display().to_string(),
             "total_event_count": total_event_count,

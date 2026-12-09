@@ -62,6 +62,14 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "perspective",
             "include_gm_secrets",
         ],
+        "get_place" => &[
+            "place_id",
+            "as_of_seq",
+            "include_full_event_log",
+            "event_log_limit",
+            "perspective",
+            "include_gm_secrets",
+        ],
         "update_character_equipment" => &[
             "action",
             "character_id",
@@ -97,7 +105,18 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
         // Perspective keys for the unified GM-secret read wall (H4).
         "search_history" | "search_events" => &["perspective", "include_gm_secrets"],
         "search_attachments" => &["perspective", "include_gm_secrets"],
-        "get_item" | "search_items" => &["perspective", "include_gm_secrets"],
+        "search_relations" | "search_histories" | "search_knowledge" => {
+            &["perspective", "include_gm_secrets"]
+        }
+        "search_characters" | "search_places" => &["perspective", "include_gm_secrets"],
+        "search" | "fetch" | "read_campaign_file" => &["perspective", "include_gm_secrets"],
+        "get_item" => &[
+            "item_id",
+            "event_log_limit",
+            "perspective",
+            "include_gm_secrets",
+        ],
+        "search_items" => &["perspective", "include_gm_secrets"],
         "update_character_condition" => &[
             "action",
             "character_id",
@@ -130,6 +149,7 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "include_text_content",
             "max_chars",
             "offset_chars",
+            "event_log_limit",
             "perspective",
             "include_gm_secrets",
         ],
@@ -411,6 +431,7 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "filled",
             "delta",
             "cadence_hours",
+            "last_tick_total_hours",
             "auto_reset",
             "description",
             "consequence_on_fill",
@@ -422,6 +443,8 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "action",
             "id",
             "route_id",
+            "perspective",
+            "include_gm_secrets",
             "name",
             "from_place_id",
             "to_place_id",
@@ -658,6 +681,8 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "action",
             "faction_id",
             "id",
+            "perspective",
+            "include_gm_secrets",
             "name",
             "faction_type",
             "origins",
@@ -902,6 +927,7 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
         "get_lore" | "search_lore" | "get_text" | "search_texts" | "search_all" => &[
             "lore_id",
             "text_id",
+            "event_log_limit",
             "query",
             "category",
             "subject",

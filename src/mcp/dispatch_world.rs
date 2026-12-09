@@ -256,10 +256,7 @@ pub(crate) fn tool_manage_travel_and_exploration(
                         _ => None,
                     };
                     let radius = args.get("radius").and_then(|v| v.as_i64()).map(|n| n as i32);
-                    let include_gm = args
-                        .get("include_gm_secrets")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
+                    let include_gm = allow_gm_secrets(args);
                     let compact_if_large = args
                         .get("compact")
                         .and_then(|v| v.as_bool())
