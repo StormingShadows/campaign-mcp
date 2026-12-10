@@ -1561,6 +1561,7 @@
     <label>At Bottleneck?<select id="et_bn"><option value="false">No</option><option value="true">Yes (Bottleneck Active)</option></select></label>
     <label>Audit Reason<input id="et_reason" placeholder="Reverting miscalculated XP / correcting stage..." /></label>
     <label class="full">Linked Cultivation Manual (Books &amp; Scrolls)<select id="et_source_text"><option value="">(None linked)</option></select></label>
+    <label class="full">Active Stage Properties (one per line — replaces stale prior-stage text)<textarea id="et_active_props" rows="3" placeholder="One active stage property per line..."></textarea></label>
     <label class="full">Manual Cultivation Notes (breathing cadence, meridian quirks, comprehension insights)<textarea id="et_manual_notes" rows="2" placeholder="Notes specific to the manual being cultivated..."></textarea></label>
     <label class="full">Public Track Notes<input id="et_notes" /></label>
     <label class="full">GM Notes (hidden from player POV)<input id="et_gm_notes" /></label>
@@ -1594,9 +1595,14 @@
     <label class="full">Description<textarea id="tm_desc" rows="2"></textarea></label>
     <label class="full">Reason<input id="tm_reason" placeholder="Learned from manual / updated mastery..." /></label>
   </div>
-  <div class="row" style="margin-top:14px; justify-content:flex-end;">
-    <button onclick="closeModals()">Cancel</button>
-    <button class="primary" onclick="submitTechniqueModal()">Save Technique</button>
+  <div class="row" style="margin-top:14px; justify-content:space-between;">
+    <div>
+      <button class="sm danger" id="tm_remove_btn" style="display:none;" onclick="removeTechniqueFromModal()" title="Remove this technique from the character (logged in ledger)">Remove Technique</button>
+    </div>
+    <div class="row">
+      <button onclick="closeModals()">Cancel</button>
+      <button class="primary" onclick="submitTechniqueModal()">Save Technique</button>
+    </div>
   </div>
 </div></div>
 
@@ -3025,9 +3031,14 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
       </div>
       <div>
         <h3>Skills &amp; Proficiency XP</h3>
-        <table><tr><th>Skill</th><th>Stat</th><th>Rank</th><th>XP</th><th>Mod</th><th>Adjust / Reset</th></tr>
-        ${c.skills.map(s => `<tr>
-          <td><strong>${esc(s.name)}</strong>${s.proficiency_tier ? ` <span class="pill">${esc(s.proficiency_tier)}</span>` : ''}</td>
+        <table><tr><th>Skill</th><th>Stat</th><th>Rank</th><th>XP</th><th>Mod</th><th>Adjust / Remove</th></tr>
+        ${c.skills.map(s => {
+          const missMeta = (s.xp > 0) && (!s.governing_stat || !String(s.description || "").trim());
+          return `<tr>
+          <td>
+            <strong>${esc(s.name)}</strong>${s.proficiency_tier ? ` <span class="pill">${esc(s.proficiency_tier)}</span>` : ''}${missMeta ? ` <span class="pill warn" title="Missing governing_stat or description">meta</span>` : ''}
+            ${s.description ? `<div class="muted" style="font-size:11px; margin-top:2px;">${esc(s.description)}</div>` : ''}
+          </td>
           <td class="muted">${esc(s.governing_stat || '—')}</td>
           <td>${esc(s.rank)}</td>
           <td class="mono">${s.xp ?? 0}</td>
@@ -3036,9 +3047,12 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
             <button class="sm" onclick="quickSkillXp('${esc(b.id)}','${escJs(s.name)}',-10)" title="Revert 10 XP">-10</button>
             <button class="sm" onclick="quickSkillXp('${esc(b.id)}','${escJs(s.name)}',10)" title="Award 10 XP">+10</button>
             <button class="sm" onclick="setSkillXpPrompt('${esc(b.id)}','${escJs(s.name)}',${s.xp ?? 0})" title="Set exact XP">Set</button>
+            <button class="sm" onclick="editSkillMetaPrompt('${esc(b.id)}','${escJs(s.name)}','${escJs(s.governing_stat||"")}','${escJs(s.description||"")}')" title="Edit stat &amp; description">&#9998;</button>
             <button class="sm danger" onclick="resetSkillXp('${esc(b.id)}','${escJs(s.name)}')" title="Reset skill XP to 0">0</button>
+            <button class="sm danger" onclick="removeSkillUi('${esc(b.id)}','${escJs(s.name)}')" title="Remove skill (logged in ledger)">&times;</button>
           </td>
-        </tr>`).join("") || '<tr><td colspan="6" class="muted">No skills tracked.</td></tr>'}</table>
+        </tr>`;
+        }).join("") || '<tr><td colspan="6" class="muted">No skills tracked.</td></tr>'}</table>
 
         <div class="row" style="justify-content:space-between; margin-top:12px; margin-bottom:6px;">
           <h3 style="margin:0;">Techniques &amp; Cultivation Arts</h3>
@@ -3061,7 +3075,10 @@ async function selectChar(id, asOfSeq = null, quiet = false) {
               ${(mLink || trPill) ? `<div style="margin-top:4px;">${mLink}${trPill}</div>` : ""}
               ${mnHtml}
             </td>
-            <td><button class="sm" onclick="openTechniqueModal('${escJs(b.id)}','${escJs(t.name)}')">Edit / Manual</button></td>
+            <td style="white-space:nowrap;">
+              <button class="sm" onclick="openTechniqueModal('${escJs(b.id)}','${escJs(t.name)}')">Edit</button>
+              <button class="sm danger" onclick="removeTechniqueUi('${escJs(b.id)}','${escJs(t.name)}')" title="Remove technique">&times;</button>
+            </td>
           </tr>`;
         }).join("") || '<tr><td colspan="5" class="muted">No techniques tracked.</td></tr>'}</table>
       </div>
@@ -4085,7 +4102,8 @@ async function toggleEquip(cid, name, equipped) {
   try {
     const res = await callTool("character", { op: "equipment", character_id: cid, sub_action: equipped ? "equip" : "unequip", name });
     const fitMsg = res.fit_report ? ` (${res.fit_report.fit_status})` : "";
-    toast(`${equipped ? "Equipped" : "Unequipped"} ${name}${fitMsg}`);
+    const drift = (res._cascades || []).filter(c => /drift|alert|fit/i.test(c));
+    toast(`${equipped ? "Equipped" : "Unequipped"} ${name}${fitMsg}${drift.length ? " — " + drift.join(" | ") : ""}`);
     refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid);
     if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
@@ -4844,11 +4862,20 @@ async function loadDiagnostics() {
       LAST_DIAG_FINDINGS.map((f, idx) => {
         const sevCls = f.severity === 'error' ? 'debuff' : (f.severity === 'warning' ? 'warn' : 'pc');
         const hasPlaceholder = f.suggested_args && JSON.stringify(f.suggested_args).includes("<");
-        const btn = f.suggested_tool
-          ? (hasPlaceholder
-              ? `<span class="muted mono" style="font-size:11px;">${esc(f.suggested_tool)}</span>`
-              : `<button class="sm primary" onclick="applyDiagFix(${idx})">Fix (${esc(f.suggested_tool)})</button>`)
-          : '<span class="muted">—</span>';
+        const pcInspectTab = {
+          STALE_VISUAL_PROMPT_METRICS: "avatar",
+          STALE_PROFILE_STAGE_REF: "avatar",
+          STALE_LINKED_TECHNIQUE: "skills",
+          SKILL_MISSING_METADATA: "skills"
+        }[f.code];
+        let btn = '<span class="muted">—</span>';
+        if (pcInspectTab) {
+          btn = `<button class="sm primary" onclick="jumpToPcStudio('${escJs(f.entity_id)}','${pcInspectTab}')">Inspect in PC Studio</button>`;
+        } else if (f.suggested_tool) {
+          btn = hasPlaceholder
+            ? `<span class="muted mono" style="font-size:11px;">${esc(f.suggested_tool)}</span>`
+            : `<button class="sm primary" onclick="applyDiagFix(${idx})">Fix (${esc(f.suggested_tool)})</button>`;
+        }
         return `<tr>
           <td><span class="pill ${sevCls}">${esc(f.severity)}</span></td>
           <td class="mono" style="font-size:11.5px;">${esc(f.code)}</td>
@@ -4858,6 +4885,12 @@ async function loadDiagnostics() {
         </tr>`;
       }).join("") + `</table>`;
   } catch (e) { toast(e.message); }
+}
+
+function jumpToPcStudio(cid, subTab = "avatar") {
+  STATE.pcSubTab = subTab;
+  switchTab("pc");
+  loadPlayerCharacter(cid);
 }
 
 async function applyDiagFix(idx) {
@@ -5417,9 +5450,13 @@ async function advanceTrackXp(cid, tid, inputId) {
       reason: "GM Studio progression XP"
     });
     const st = formatTrackStage(res.track);
-    toast(`${res.track?.name || tid}: +${xp} XP -> ${st}${res.hit_bottleneck || res.at_bottleneck ? " (BOTTLENECK!)" : ""}`);
+    const dirtyNote = (res.dirty_fields && res.dirty_fields.length)
+      ? ` — Needs sync: ${res.dirty_fields.join(", ")}`
+      : "";
+    toast(`${res.track?.name || tid}: +${xp} XP -> ${st}${res.hit_bottleneck || res.at_bottleneck ? " (BOTTLENECK!)" : ""}${dirtyNote}`);
     await refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
 }
 
@@ -5458,6 +5495,8 @@ function openEditTrackModal(cid, tid) {
   document.getElementById("et_mod").value = t.check_modifier ?? 0;
   document.getElementById("et_bn").value = t.at_bottleneck ? "true" : "false";
   populateManualSelect("et_source_text", t.source_text_id || "", "(None linked)");
+  const apEl = document.getElementById("et_active_props");
+  if (apEl) apEl.value = (t.active_properties || []).join("\n");
   document.getElementById("et_manual_notes").value = t.manual_notes || "";
   document.getElementById("et_notes").value = t.notes || "";
   document.getElementById("et_gm_notes").value = t.gm_notes || "";
@@ -5469,6 +5508,8 @@ async function submitEditTrack() {
   try {
     const cid = document.getElementById("et_char").value;
     const tid = document.getElementById("et_track").value;
+    const apRaw = document.getElementById("et_active_props")?.value || "";
+    const active_properties = apRaw.split("\n").map(s => s.trim()).filter(Boolean);
     const res = await callTool("progression", {
       op: "update_track",
       character_id: cid,
@@ -5481,6 +5522,7 @@ async function submitEditTrack() {
       check_modifier: Number(document.getElementById("et_mod").value) || 0,
       at_bottleneck: document.getElementById("et_bn").value === "true",
       source_text_id: document.getElementById("et_source_text").value,
+      active_properties,
       manual_notes: document.getElementById("et_manual_notes").value.trim(),
       notes: document.getElementById("et_notes").value.trim(),
       gm_notes: document.getElementById("et_gm_notes").value.trim(),
@@ -5490,6 +5532,7 @@ async function submitEditTrack() {
     toast(res.summary || "Track updated.");
     await refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
 }
 
@@ -5524,7 +5567,34 @@ function openTechniqueModal(cid, techName = "") {
     if (curTr && !found) opts += `<option value="${esc(curTr)}" selected>${esc(curTr)}</option>`;
     trSel.innerHTML = opts;
   }
+  const rmBtn = document.getElementById("tm_remove_btn");
+  if (rmBtn) rmBtn.style.display = existing ? "inline-block" : "none";
   openModal("modalEditTechnique");
+}
+
+async function removeTechniqueFromModal() {
+  const cid = document.getElementById("tm_char").value;
+  const name = document.getElementById("tm_name").value.trim();
+  if (!cid || !name) return;
+  closeModals();
+  await removeTechniqueUi(cid, name);
+}
+
+async function removeTechniqueUi(cid, techName) {
+  if (!confirm(`Remove technique '${techName}' from '${cid}'? (Logged in event ledger)`)) return;
+  try {
+    const res = await callTool("character", {
+      op: "technique",
+      sub_action: "remove",
+      character_id: cid,
+      name: techName,
+      reason: "Removed technique via GM Studio"
+    });
+    toast(res.summary || `Removed technique '${techName}'`);
+    await refreshAll();
+    if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
+  } catch (e) { toast(e.message); }
 }
 
 async function submitTechniqueModal() {
@@ -5550,6 +5620,7 @@ async function submitTechniqueModal() {
     toast(res.summary || "Technique saved.");
     await refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
 }
 
@@ -5602,9 +5673,13 @@ async function attemptTrackBreakthrough(cid, tid) {
       stakes: "Breakthrough to the next major realm/stage"
     });
     const ok = res.succeeded ? "BREAKTHROUGH SUCCEEDED" : "Breakthrough failed";
-    toast(`${ok}! Roll ${res.check?.total ?? "?"} vs DC ${res.check?.difficulty ?? "?"} -> ${formatTrackStage(res.track)}`);
+    const dirtyNote = (res.dirty_fields && res.dirty_fields.length)
+      ? ` — Needs sync: ${res.dirty_fields.join(", ")}`
+      : "";
+    toast(`${ok}! Roll ${res.check?.total ?? "?"} vs DC ${res.check?.difficulty ?? "?"} -> ${formatTrackStage(res.track)}${dirtyNote}`);
     await refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
 }
 
@@ -5633,9 +5708,11 @@ async function quickSkillXp(cid, skillName, addXp) {
       add_xp: addXp,
       reason: addXp < 0 ? `Reverted ${Math.abs(addXp)} XP via GM Studio` : `Awarded +${addXp} XP via GM Studio`
     });
-    toast(res.summary || `${skillName}: ${addXp > 0 ? "+" : ""}${addXp} XP`);
+    const casc = (res._cascades || []).join(" | ");
+    toast(`${res.summary || `${skillName}: ${addXp > 0 ? "+" : ""}${addXp} XP`}${casc ? " — " + casc : ""}`);
     await refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
 }
 
@@ -5655,6 +5732,23 @@ async function setSkillXpPrompt(cid, skillName, currentXp) {
     toast(res.summary || `${skillName} XP -> ${Math.floor(val)}`);
     await refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
+  } catch (e) { toast(e.message); }
+}
+
+async function editSkillMetaPrompt(cid, skillName, currentStat, currentDesc) {
+  const stat = prompt(`Governing stat for '${skillName}' (e.g. Strength, Dexterity, Constitution, Intelligence, Wisdom, Charisma):`, currentStat || "");
+  if (stat === null) return;
+  const desc = prompt(`Concise description for '${skillName}':`, currentDesc || "");
+  if (desc === null) return;
+  try {
+    const payload = { op: "skill", character_id: cid, name: skillName, description: desc.trim(), reason: "Updated skill metadata via GM Studio" };
+    if (stat.trim()) payload.governing_stat = stat.trim();
+    const res = await callTool("character", payload);
+    toast(res.summary || `Updated metadata for '${skillName}'`);
+    await refreshAll();
+    if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
 }
 
@@ -5671,6 +5765,24 @@ async function resetSkillXp(cid, skillName) {
     toast(res.summary || `${skillName} XP reset to 0`);
     await refreshAll();
     if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
+  } catch (e) { toast(e.message); }
+}
+
+async function removeSkillUi(cid, skillName) {
+  if (!confirm(`Remove skill '${skillName}' from '${cid}'? (Logged cleanly via SkillRemoved event)`)) return;
+  try {
+    const res = await callTool("character", {
+      op: "skill",
+      sub_action: "remove",
+      character_id: cid,
+      name: skillName,
+      reason: "Removed obsolete/redundant skill via GM Studio"
+    });
+    toast(res.summary || `Removed skill '${skillName}'`);
+    await refreshAll();
+    if (STATE.selectedChar === cid) selectChar(cid, null, true);
+    if (STATE.pcData && STATE.pcData.character_id === cid) loadPlayerCharacter(cid);
   } catch (e) { toast(e.message); }
 }
 
@@ -5977,6 +6089,23 @@ function renderPlayerCharacter() {
 
       <div class="card">
         <h2><span>Modular Wardrobe &amp; Outfits (${outfits.length})</span><span class="muted" style="font-size:12px;">Active: <strong>${esc(av.active_outfit || "None")}</strong></span></h2>
+        ${(() => {
+          if (!av.active_outfit) return "";
+          const actObj = outfits.find(o => o.id.toLowerCase() === av.active_outfit.toLowerCase() || o.name.toLowerCase() === av.active_outfit.toLowerCase());
+          if (!actObj) {
+            return `<div style="margin-bottom:10px; padding:8px 10px; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.45); border-radius:7px; font-size:12px;">
+              <strong>Outfit Drift (Dangling ID):</strong> Active outfit <code>${esc(av.active_outfit)}</code> does not match any saved outfit below. Click <strong>Wear</strong> on a saved outfit to repair.
+            </div>`;
+          }
+          const slotItems = [actObj.headwear, actObj.outer_layer, actObj.top_layer, actObj.bottoms, actObj.footwear, actObj.accessories]
+            .filter(Boolean).flatMap(s => String(s).split(/[,;+]/).map(x => x.trim()).filter(Boolean));
+          const unequipped = slotItems.filter(sn => (c.equipment || []).some(e => e.name.toLowerCase() === sn.toLowerCase() && !e.equipped));
+          if (!unequipped.length) return "";
+          return `<div class="row" style="justify-content:space-between; margin-bottom:10px; padding:8px 10px; background:rgba(251,191,36,0.12); border:1px solid rgba(251,191,36,0.45); border-radius:7px; font-size:12px;">
+            <span><strong>Outfit Drift:</strong> Active outfit <em>${esc(actObj.name)}</em> lists unequipped inventory item(s): <strong>${esc(unequipped.join(", "))}</strong>.</span>
+            <button class="sm primary" onclick="pcSetActiveOutfit('${escJs(cid)}','${escJs(actObj.id)}')">Sync &amp; Wear</button>
+          </div>`;
+        })()}
         ${outfits.map(o => {
           const isAct = av.active_outfit && (av.active_outfit.toLowerCase() === o.id.toLowerCase() || av.active_outfit.toLowerCase() === o.name.toLowerCase());
           const layers = [
@@ -5996,6 +6125,7 @@ function renderPlayerCharacter() {
                 ${o.color_palette ? `<span class="muted" style="font-size:12px; margin-left:6px;">Palette: ${esc(o.color_palette)}</span>` : ""}
               </div>
               <div class="row">
+                <button class="sm" onclick="pcEditOutfit('${escJs(o.id)}')">Edit</button>
                 ${!isAct ? `<button class="sm primary" onclick="pcSetActiveOutfit('${escJs(cid)}','${escJs(o.id)}')">Wear</button>` : ""}
                 <button class="sm danger" onclick="pcRemoveOutfit('${escJs(cid)}','${escJs(o.id)}')">Remove</button>
               </div>
@@ -6004,16 +6134,21 @@ function renderPlayerCharacter() {
             ${layers ? `<div class="muted" style="font-size:12px; margin-top:4px;">${esc(layers)}</div>` : ""}
           </div>`;
         }).join("") || '<div class="muted" style="font-size:12.5px; margin-bottom:8px;">No wardrobe outfits saved yet.</div>'}
+        <input type="hidden" id="pc_of_id" value="" />
         <div class="form-grid" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
-          <label>Outfit Name *<input id="pc_of_name" placeholder="Travelling Robes / Formal Sect Attire..." /></label>
-          <label>Occasion<input id="pc_of_occ" placeholder="adventuring, sect_robes, formal, disguise..." /></label>
-          <label>Outer Layer<input id="pc_of_outer" placeholder="Waxed travel cloak, brocade coat..." /></label>
-          <label>Top / Core Layer<input id="pc_of_top" placeholder="Cross-collar linen tunic..." /></label>
-          <label>Bottoms &amp; Footwear<input id="pc_of_bot" placeholder="Dark riding trousers, wrapped leather boots..." /></label>
-          <label>Color Palette &amp; Accessories<input id="pc_of_pal" placeholder="Charcoal / slate blue / brass belt..." /></label>
-          <label class="full">Description<input id="pc_of_desc" placeholder="Overall look and practical features..." /></label>
+          <label>Outfit Name *<input id="pc_of_name" placeholder="Travelling Robes / Winter Sect Attire..." /></label>
+          <label>Occasion<input id="pc_of_occ" placeholder="adventuring, winter_sect_robes, formal, disguise..." /></label>
+          <label>Headwear<input id="pc_of_head" placeholder="Jade hairpin, straw hat, silk veil..." /></label>
+          <label>Outer Layer<input id="pc_of_outer" placeholder="Silk-wadded coat, waxed travel cloak..." /></label>
+          <label>Top / Core Layer<input id="pc_of_top" placeholder="Autumn-lined celadon robes, linen tunic..." /></label>
+          <label>Bottoms<input id="pc_of_bot" placeholder="Pleated wrap skirt, dark riding trousers..." /></label>
+          <label>Footwear<input id="pc_of_foot" placeholder="Cloth inner-hall slippers, leather boots..." /></label>
+          <label>Accessories<input id="pc_of_acc" placeholder="Jade inner-disciple token, silver-grey sash..." /></label>
+          <label>Color Palette<input id="pc_of_pal" placeholder="Pale celadon / crisp white / silver-grey..." /></label>
+          <label>Description<input id="pc_of_desc" placeholder="Overall look and practical features..." /></label>
         </div>
         <div class="row" style="margin-top:8px; justify-content:flex-end;">
+          <button class="sm" onclick="pcClearOutfitForm()">Clear</button>
           <button class="sm primary" onclick="pcSaveOutfit('${escJs(cid)}')">+ Save Outfit</button>
         </div>
       </div>
@@ -6208,9 +6343,14 @@ function renderPlayerCharacter() {
       <div class="grid-2">
         <div class="card">
           <h2><span>Active Skills — Segregated Skill XP (${(c.skills || []).length})</span></h2>
-          <table><tr><th>Skill</th><th>Stat</th><th>Rank</th><th>XP</th><th>Mod</th><th>Adjust / Reset</th></tr>
-            ${(c.skills || []).map(s => `<tr>
-              <td><strong>${esc(s.name)}</strong>${s.proficiency_tier ? ` <span class="pill">${esc(s.proficiency_tier)}</span>` : ""}</td>
+          <table><tr><th>Skill</th><th>Stat</th><th>Rank</th><th>XP</th><th>Mod</th><th>Adjust / Remove</th></tr>
+            ${(c.skills || []).map(s => {
+              const missMeta = (s.xp > 0) && (!s.governing_stat || !String(s.description || "").trim());
+              return `<tr>
+              <td>
+                <strong>${esc(s.name)}</strong>${s.proficiency_tier ? ` <span class="pill">${esc(s.proficiency_tier)}</span>` : ""}${missMeta ? ` <span class="pill warn" title="Missing governing_stat or description">meta</span>` : ""}
+                ${s.description ? `<div class="muted" style="font-size:11px; margin-top:2px;">${esc(s.description)}</div>` : ""}
+              </td>
               <td class="muted">${esc(s.governing_stat || "—")}</td>
               <td>${esc(s.rank)}</td>
               <td class="mono">${s.xp ?? 0}</td>
@@ -6219,14 +6359,18 @@ function renderPlayerCharacter() {
                 <button class="sm" onclick="quickSkillXp('${escJs(cid)}','${escJs(s.name)}',-10)">-10</button>
                 <button class="sm" onclick="quickSkillXp('${escJs(cid)}','${escJs(s.name)}',10)">+10</button>
                 <button class="sm" onclick="setSkillXpPrompt('${escJs(cid)}','${escJs(s.name)}',${s.xp ?? 0})">Set</button>
-                <button class="sm danger" onclick="resetSkillXp('${escJs(cid)}','${escJs(s.name)}')">0</button>
+                <button class="sm" onclick="editSkillMetaPrompt('${escJs(cid)}','${escJs(s.name)}','${escJs(s.governing_stat||"")}','${escJs(s.description||"")}')" title="Edit stat &amp; description">&#9998;</button>
+                <button class="sm danger" onclick="resetSkillXp('${escJs(cid)}','${escJs(s.name)}')" title="Reset XP to 0">0</button>
+                <button class="sm danger" onclick="removeSkillUi('${escJs(cid)}','${escJs(s.name)}')" title="Remove skill">&times;</button>
               </td>
-            </tr>`).join("") || '<tr><td colspan="6" class="muted">No skills tracked yet.</td></tr>'}
+            </tr>`;
+            }).join("") || '<tr><td colspan="6" class="muted">No skills tracked yet.</td></tr>'}
           </table>
           <div class="row" style="margin-top:10px;">
-            <input id="pc_sk_name" placeholder="Skill name (e.g. Stealth, Medicine, Qi Sense)..." style="flex:1; min-width:150px;" />
-            <input id="pc_sk_stat" placeholder="Stat (e.g. Dexterity)" style="width:120px;" />
-            <input id="pc_sk_xp" type="number" value="25" style="width:70px;" />
+            <input id="pc_sk_name" placeholder="Skill name (e.g. Stealth, Medicine, Qi Sense)..." style="flex:1; min-width:140px;" />
+            <input id="pc_sk_stat" placeholder="Stat (e.g. Wisdom)" style="width:110px;" />
+            <input id="pc_sk_desc" placeholder="Concise description..." style="flex:1; min-width:150px;" />
+            <input id="pc_sk_xp" type="number" value="25" style="width:65px;" />
             <button class="sm primary" onclick="pcAddSkill('${escJs(cid)}')">+ Train Skill</button>
           </div>
         </div>
@@ -6286,7 +6430,10 @@ function renderPlayerCharacter() {
                 ${(mLink || trPill) ? `<div style="margin-top:4px;">${mLink}${trPill}</div>` : ""}
                 ${mnHtml}
               </td>
-              <td><button class="sm" onclick="openTechniqueModal('${escJs(cid)}','${escJs(t.name)}')">Edit / Manual</button></td>
+              <td style="white-space:nowrap;">
+                <button class="sm" onclick="openTechniqueModal('${escJs(cid)}','${escJs(t.name)}')">Edit</button>
+                <button class="sm danger" onclick="removeTechniqueUi('${escJs(cid)}','${escJs(t.name)}')" title="Remove technique">&times;</button>
+              </td>
             </tr>`;
           }).join("") || '<tr><td colspan="5" class="muted">No techniques or cultivation arts learned yet.</td></tr>'}
         </table>
@@ -6368,6 +6515,44 @@ function renderPlayerCharacter() {
           ${catalogItems.length ? `<h3 style="margin-top:12px;">Cataloged Relics &amp; Manuals Held (${catalogItems.length})</h3><div class="row">` + catalogItems.map(it => `<span class="pill pc" style="cursor:pointer;" onclick="jumpToItem('${escJs(it.id)}')">${esc(it.name)} (${esc(it.item_type)})</span>`).join("") + `</div>` : ""}
         </div>
       </div>
+
+      <div class="card">
+        <h2><span>Goals &amp; Objectives (Structured + Legacy)</span></h2>
+        ${(() => {
+          const sgs = p.structured_goals || [];
+          const actLegacy = c.active_goals || [];
+          const doneLegacy = c.completed_goals || [];
+          if (!sgs.length && !actLegacy.length && !doneLegacy.length) {
+            return '<div class="muted" style="font-size:12.5px;">No active or completed goals recorded.</div>';
+          }
+          const seen = new Set();
+          let html = "";
+          if (sgs.length) {
+            const sorted = [...sgs].sort((a, b) => (b.priority || 0) - (a.priority || 0));
+            html += `<table><tr><th>Status</th><th>Priority</th><th>Goal</th><th>Progress</th><th>Deadline</th></tr>` +
+              sorted.map(g => {
+                seen.add(String(g.description || "").trim().toLowerCase());
+                const cls = g.status === "completed" ? "buff" : (g.status === "blocked" ? "debuff" : "pc");
+                return `<tr>
+                  <td><span class="pill ${cls}">${esc(g.status || "active")}</span></td>
+                  <td class="mono">P${g.priority ?? 5}</td>
+                  <td><strong>${esc(g.description)}</strong>${g.notes ? `<div class="muted" style="font-size:11px;">${esc(g.notes)}</div>` : ""}</td>
+                  <td class="mono">${g.progress ?? 0}/${g.target ?? 10}</td>
+                  <td class="muted">${esc(g.deadline || "—")}</td>
+                </tr>`;
+              }).join("") + `</table>`;
+          }
+          const extraAct = actLegacy.filter(g => !seen.has(String(g).trim().toLowerCase()));
+          const extraDone = doneLegacy.filter(g => !seen.has(String(g).trim().toLowerCase()));
+          if (extraAct.length || extraDone.length) {
+            html += `<div style="margin-top:10px; font-size:12.5px;">` +
+              extraAct.map(g => `<div style="margin-bottom:4px;">&#9744; ${esc(g)}</div>`).join("") +
+              extraDone.map(g => `<div class="muted" style="margin-bottom:3px;">&#9745; ${esc(g)}</div>`).join("") +
+              `</div>`;
+          }
+          return html;
+        })()}
+      </div>
     `;
   } else if (sub === "personas") {
     STATE.allPersonas = d.all_personas || STATE.allPersonas || [];
@@ -6434,7 +6619,8 @@ function renderPlayerCharacter() {
 
 async function pcCall(cid, action, extra = {}) {
   const res = await callTool("character", Object.assign({ op: "pc_sheet", sub_action: action, character_id: cid }, extra));
-  if (res.summary) toast(res.summary);
+  const casc = (res._cascades || []).join(" | ");
+  if (res.summary || casc) toast(`${res.summary || action}${casc ? " — " + casc : ""}`);
   await loadPlayerCharacter(cid);
   return res;
 }
@@ -6549,19 +6735,50 @@ async function pcRemoveMarker(cid, id) {
   try { await pcCall(cid, "remove_marker", { id }); } catch (e) { toast(e.message); }
 }
 
+function pcEditOutfit(id) {
+  const outfits = STATE.pcData?.profile?.avatar?.outfits || [];
+  const o = outfits.find(x => x.id === id);
+  if (!o) return;
+  document.getElementById("pc_of_id").value = o.id || "";
+  document.getElementById("pc_of_name").value = o.name || "";
+  document.getElementById("pc_of_occ").value = o.occasion || "";
+  document.getElementById("pc_of_head").value = o.headwear || "";
+  document.getElementById("pc_of_outer").value = o.outer_layer || "";
+  document.getElementById("pc_of_top").value = o.top_layer || "";
+  document.getElementById("pc_of_bot").value = o.bottoms || "";
+  document.getElementById("pc_of_foot").value = o.footwear || "";
+  document.getElementById("pc_of_acc").value = o.accessories || "";
+  document.getElementById("pc_of_pal").value = o.color_palette || "";
+  document.getElementById("pc_of_desc").value = o.description || "";
+  document.getElementById("pc_of_name").focus();
+}
+
+function pcClearOutfitForm() {
+  ["pc_of_id","pc_of_name","pc_of_occ","pc_of_head","pc_of_outer","pc_of_top","pc_of_bot","pc_of_foot","pc_of_acc","pc_of_pal","pc_of_desc"].forEach(k => {
+    const el = document.getElementById(k);
+    if (el) el.value = "";
+  });
+}
+
 async function pcSaveOutfit(cid) {
   const name = document.getElementById("pc_of_name").value.trim();
   if (!name) { toast("Outfit name is required."); return; }
+  const id = (document.getElementById("pc_of_id")?.value || "").trim();
   try {
-    await pcCall(cid, "upsert_outfit", {
+    const payload = {
       name,
       occasion: document.getElementById("pc_of_occ").value.trim(),
+      headwear: document.getElementById("pc_of_head")?.value.trim() || "",
       outer_layer: document.getElementById("pc_of_outer").value.trim(),
       top_layer: document.getElementById("pc_of_top").value.trim(),
       bottoms: document.getElementById("pc_of_bot").value.trim(),
+      footwear: document.getElementById("pc_of_foot")?.value.trim() || "",
+      accessories: document.getElementById("pc_of_acc")?.value.trim() || "",
       color_palette: document.getElementById("pc_of_pal").value.trim(),
       description: document.getElementById("pc_of_desc").value.trim()
-    });
+    };
+    if (id) payload.outfit_id = id;
+    await pcCall(cid, "upsert_outfit", payload);
   } catch (e) { toast(e.message); }
 }
 
@@ -6662,14 +6879,18 @@ async function pcAddSkill(cid) {
   const name = document.getElementById("pc_sk_name").value.trim();
   if (!name) { toast("Skill name is required."); return; }
   const stat = document.getElementById("pc_sk_stat").value.trim();
+  const desc = (document.getElementById("pc_sk_desc")?.value || "").trim();
   const xp = Number(document.getElementById("pc_sk_xp").value || 0);
   try {
-    if (stat) {
-      await callTool("character", { op: "skill",  character_id: cid, name, governing_stat: stat });
+    if (stat || desc) {
+      const metaPayload = { op: "skill", character_id: cid, name };
+      if (stat) metaPayload.governing_stat = stat;
+      if (desc) metaPayload.description = desc;
+      await callTool("character", metaPayload);
     }
     if (xp !== 0) {
       await callTool("character", { op: "skill",  character_id: cid, name, add_xp: xp, reason: "Trained skill in PC Studio" });
-    } else if (!stat) {
+    } else if (!stat && !desc) {
       await callTool("character", { op: "skill",  character_id: cid, name });
     }
     toast(`Updated skill '${name}'`);

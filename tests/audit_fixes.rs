@@ -521,3 +521,102 @@ fn test_read_public_gm_secret_wall_and_roll_dice_scope() {
     )
     .is_ok());
 }
+
+#[test]
+fn test_rollback_never_resurrects_deleted_or_retired_clocks() {
+    let tmp = TempDir::new().unwrap();
+    let mut engine = CampaignEngine::open(tmp.path()).unwrap();
+    engine.set_auto_compile(false);
+    engine
+        .init_campaign("Zombie Clock Test", "clock rollback", "dnd5e", None)
+        .unwrap();
+
+    // Create two auto-ticking clocks (like the Southern Market Inn rent clock)
+    execute_tool(
+        &engine,
+        "manage_clock",
+        json!({
+            "action": "create",
+            "clock_id": "zombie-rent",
+            "name": "Inn Rent",
+            "kind": "upkeep",
+            "segments": 30,
+            "cadence_hours": 24,
+            "auto_reset": true
+        }),
+    )
+    .unwrap();
+    execute_tool(
+        &engine,
+        "manage_clock",
+        json!({
+            "action": "create",
+            "clock_id": "retired-quest",
+            "name": "Old Quest",
+            "kind": "quest",
+            "segments": 6,
+            "cadence_hours": 24,
+            "auto_reset": true
+        }),
+    )
+    .unwrap();
+
+    // Delete the first clock and retire/disable cadence on the second
+    execute_tool(
+        &engine,
+        "manage_clock",
+        json!({ "action": "delete", "clock_id": "zombie-rent", "reason": "Moved out" }),
+    )
+    .unwrap();
+    execute_tool(
+        &engine,
+        "manage_clock",
+        json!({
+            "action": "update",
+            "clock_id": "retired-quest",
+            "status": "completed",
+            "cadence_hours": 0,
+            "auto_reset": false,
+            "reason": "Finished"
+        }),
+    )
+    .unwrap();
+
+    let checkpoint_seq = engine.db().max_event_seq().unwrap();
+
+    // Log a later event and roll back to checkpoint_seq
+    execute_tool(
+        &engine,
+        "log_event",
+        json!({ "title": "Later turn", "details": "Will be rolled back" }),
+    )
+    .unwrap();
+    engine.rollback_to_seq(checkpoint_seq).unwrap();
+
+    // Deleted clock must stay deleted (never resurrect!)
+    assert!(
+        engine.db().get_clock("zombie-rent").unwrap().is_none(),
+        "deleted clock must NOT resurrect after a later rollback"
+    );
+    // Retired clock must stay completed with cadence_hours=None and auto_reset=false
+    let retired = engine
+        .db()
+        .get_clock("retired-quest")
+        .unwrap()
+        .expect("retired clock must still exist");
+    assert_eq!(retired.status, "completed");
+    assert_eq!(retired.cadence_hours, None);
+    assert!(!retired.auto_reset);
+
+    // Advancing time by 5 days must not auto-tick either clock
+    let adv = execute_tool(
+        &engine,
+        "advance_time",
+        json!({ "minutes": 5 * 24 * 60, "reason": "5 days pass" }),
+    )
+    .unwrap();
+    assert!(
+        !adv.to_string().contains("zombie-rent") && !adv.to_string().contains("retired-quest"),
+        "deleted/retired clocks must never auto-tick after rollback: {adv}"
+    );
+}

@@ -551,6 +551,24 @@ pub(crate) fn tool_upsert_character_skill(
         let cid = req_str(args, "character_id")?;
         let name = req_str(args, "name")?;
         let reason = opt_str(args, "reason").unwrap_or_default();
+        let sub_act = opt_str(args, "sub_action")
+            .or_else(|| opt_str(args, "action"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if args
+            .get("remove")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || matches!(sub_act.as_str(), "remove" | "delete")
+        {
+            let (proj, ev) = engine.remove_skill(&cid, &name, &reason)?;
+            return Ok(json!({
+                "event_seq": ev.seq,
+                "summary": ev.summary,
+                "removed": name,
+                "skills": proj.current.skills
+            }));
+        }
         let profile_opt = opt_str(args, "profile");
         let recalc_rank = args
             .get("recalc_rank")
@@ -603,12 +621,36 @@ pub(crate) fn tool_upsert_character_skill(
                     &reason,
                 )?;
                 let proj = engine.get_character(&cid, None)?;
-                return Ok(json!({
+                let mut cascades: Vec<String> = Vec::new();
+                if prog.leveled_up {
+                    if let Some(tech) = proj
+                        .current
+                        .techniques
+                        .iter()
+                        .find(|t| t.name.eq_ignore_ascii_case(&name))
+                    {
+                        if !tech
+                            .mastery
+                            .to_ascii_lowercase()
+                            .contains(&prog.new_rank.to_ascii_lowercase())
+                        {
+                            cascades.push(format!(
+                                "Technique drift: '{}' ranked up to '{}' ({} XP) — update matching technique mastery via character(op='technique', character_id='{}', name='{}')",
+                                name, prog.new_rank, prog.total_xp, cid, tech.name
+                            ));
+                        }
+                    }
+                }
+                let mut out = json!({
                     "event_seq": ev.seq,
                     "summary": ev.summary,
                     "progression": prog,
                     "skills": proj.current.skills
-                }));
+                });
+                if !cascades.is_empty() {
+                    out["_cascades"] = json!(cascades);
+                }
+                return Ok(out);
             } else if delta_xp < 0 {
                 let (res, _) = engine.adjust_skill_xp(
                     &cid,
@@ -675,6 +717,24 @@ pub(crate) fn tool_upsert_character_technique(
         let cid = req_str(args, "character_id")?;
         let name = req_str(args, "name")?;
         let reason = opt_str(args, "reason").unwrap_or_default();
+        let sub_act = opt_str(args, "sub_action")
+            .or_else(|| opt_str(args, "action"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if args
+            .get("remove")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || matches!(sub_act.as_str(), "remove" | "delete")
+        {
+            let (proj, ev) = engine.remove_technique(&cid, &name, &reason)?;
+            return Ok(json!({
+                "event_seq": ev.seq,
+                "summary": ev.summary,
+                "removed": name,
+                "techniques": proj.current.techniques
+            }));
+        }
         let existing_tech = engine.get_character(&cid, None).ok().and_then(|p| {
             p.current
                 .techniques

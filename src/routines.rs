@@ -86,6 +86,12 @@ pub struct StageTransitionRule {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub next_transformation_trajectory: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub visual_prompt_anchor: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body_constitution: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body_tempering: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub height: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub weight: String,
@@ -110,6 +116,12 @@ pub struct StageTransitionRule {
     /// Constitutional traits, perks, feats, or flaws unlocked at this stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grant_traits: Vec<StageTraitSpec>,
+    /// Trait IDs or names retired/removed upon entering this stage (replaces superseded prior-tier traits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retire_traits: Vec<String>,
+    /// If non-empty, replaces `track.active_properties` on the matching progression track instead of leaving stale prior-stage text behind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replace_track_properties: Vec<String>,
     /// Summary recorded into `avatar.transformation_log` checkpoint if avatar/measurements changed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub checkpoint_summary: String,

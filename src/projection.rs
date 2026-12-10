@@ -300,6 +300,15 @@ fn apply_character_payload(current: &mut CharacterCurrent, payload: &EventPayloa
                 current.skills.push(skill.clone());
             }
         }
+        EventPayload::SkillRemoved {
+            character_id,
+            skill_name,
+            ..
+        } if character_id == &current.id => {
+            current
+                .skills
+                .retain(|s| !s.name.eq_ignore_ascii_case(skill_name));
+        }
         EventPayload::TechniqueUpdated {
             character_id,
             technique,
@@ -313,6 +322,15 @@ fn apply_character_payload(current: &mut CharacterCurrent, payload: &EventPayloa
             } else {
                 current.techniques.push(technique.clone());
             }
+        }
+        EventPayload::TechniqueRemoved {
+            character_id,
+            technique_name,
+            ..
+        } if character_id == &current.id => {
+            current
+                .techniques
+                .retain(|t| !t.name.eq_ignore_ascii_case(technique_name));
         }
         EventPayload::GoalUpdated {
             character_id,
@@ -1392,7 +1410,9 @@ fn payload_character_target(payload: &EventPayload) -> Option<&str> {
         | EventPayload::ItemEquipped { character_id, .. }
         | EventPayload::ItemTagsUpdated { character_id, .. }
         | EventPayload::SkillUpdated { character_id, .. }
+        | EventPayload::SkillRemoved { character_id, .. }
         | EventPayload::TechniqueUpdated { character_id, .. }
+        | EventPayload::TechniqueRemoved { character_id, .. }
         | EventPayload::GoalUpdated { character_id, .. } => Some(character_id.as_str()),
         EventPayload::DiceRolled { actor_id, .. } => actor_id.as_deref(),
         _ => None,
@@ -1436,7 +1456,9 @@ fn event_targets_character(payload: &EventPayload, char_id: &str) -> bool {
         | EventPayload::ItemEquipped { character_id, .. }
         | EventPayload::ItemTagsUpdated { character_id, .. }
         | EventPayload::SkillUpdated { character_id, .. }
+        | EventPayload::SkillRemoved { character_id, .. }
         | EventPayload::TechniqueUpdated { character_id, .. }
+        | EventPayload::TechniqueRemoved { character_id, .. }
         | EventPayload::GoalUpdated { character_id, .. } => character_id == char_id,
         EventPayload::DiceRolled { actor_id, .. } => actor_id.as_deref() == Some(char_id),
         _ => false,

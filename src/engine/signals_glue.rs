@@ -780,6 +780,36 @@ impl CampaignEngine {
             prof.avatar.transformation_trajectory =
                 rule.next_transformation_trajectory.trim().to_string();
         }
+        if !rule.visual_prompt_anchor.trim().is_empty() {
+            prof.avatar.visual_prompt_anchor = rule.visual_prompt_anchor.trim().to_string();
+            avatar_changed = true;
+            changes.push("Updated visual_prompt_anchor".to_string());
+        }
+        if !rule.body_constitution.trim().is_empty() {
+            prof.body_constitution = rule.body_constitution.trim().to_string();
+            changes.push("Updated body_constitution".to_string());
+        }
+        if !rule.body_tempering.trim().is_empty() {
+            prof.body_tempering = rule.body_tempering.trim().to_string();
+            changes.push("Updated body_tempering".to_string());
+        }
+
+        for rt in &rule.retire_traits {
+            let rt_trimmed = rt.trim();
+            if rt_trimmed.is_empty() {
+                continue;
+            }
+            let rt_slug = slugify(rt_trimmed);
+            let before = prof.traits_and_perks.len();
+            prof.traits_and_perks.retain(|t| {
+                t.id != rt_trimmed
+                    && t.id != rt_slug
+                    && !t.name.eq_ignore_ascii_case(rt_trimmed)
+            });
+            if prof.traits_and_perks.len() < before {
+                changes.push(format!("Retired trait: {rt_trimmed}"));
+            }
+        }
 
         if rule.unspent_stat_points_delta != 0 {
             prof.unspent_stat_points =
@@ -903,13 +933,108 @@ impl CampaignEngine {
             }
         }
 
+        // Optional track active_properties replacement & dirty-field audit
+        let track_slug = slugify(track_name);
+        let mut matched_track = self
+            .db
+            .list_character_progressions(&cid)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| t.track_id == track_slug || t.name.eq_ignore_ascii_case(track_name));
+        if !rule.replace_track_properties.is_empty() {
+            if let Some(ref mut tr) = matched_track {
+                tr.active_properties = rule.replace_track_properties.clone();
+                tr.updated_at_world_time = now_str.clone();
+                let _ = self.db.upsert_character_progression(tr);
+                changes.push(format!(
+                    "Replaced {} active_properties on '{}'",
+                    tr.active_properties.len(),
+                    tr.track_id
+                ));
+            }
+        }
+
+        // Detect parallel prose/linked fields that were NOT updated by this rule so nothing goes silently stale
+        let mut dirty_fields: Vec<String> = Vec::new();
+        let mut suggested_actions: Vec<String> = Vec::new();
+        if avatar_changed
+            && rule.visual_prompt_anchor.trim().is_empty()
+            && !prof.avatar.visual_prompt_anchor.trim().is_empty()
+        {
+            dirty_fields.push("avatar.visual_prompt_anchor".to_string());
+            suggested_actions.push(format!(
+                "Update visual_prompt_anchor for '{cid}' via character(op='pc_sheet', sub_action='update_avatar')"
+            ));
+        }
+        let mech_changed = avatar_changed
+            || !rule.stat_set.is_empty()
+            || !rule.stat_deltas.is_empty()
+            || !rule.upsert_conditions.is_empty()
+            || !rule.remove_conditions.is_empty();
+        if mech_changed
+            && rule.body_constitution.trim().is_empty()
+            && !prof.body_constitution.trim().is_empty()
+        {
+            dirty_fields.push("profile.body_constitution".to_string());
+            suggested_actions.push(format!(
+                "Sync profile.body_constitution for '{cid}' to {stage_label}"
+            ));
+        }
+        if avatar_changed
+            && rule.body_tempering.trim().is_empty()
+            && !prof.body_tempering.trim().is_empty()
+        {
+            dirty_fields.push("profile.body_tempering".to_string());
+            suggested_actions.push(format!(
+                "Sync profile.body_tempering for '{cid}' to {stage_label}"
+            ));
+        }
+        if let Some(ref tr) = matched_track {
+            let stg_lower = stage_label.to_ascii_lowercase();
+            let sub_lower = tr.sub_stage_label.to_ascii_lowercase();
+            if rule.replace_track_properties.is_empty()
+                && !tr.active_properties.is_empty()
+                && !tr.active_properties.iter().any(|p| {
+                    let pl = p.to_ascii_lowercase();
+                    (!stg_lower.is_empty() && pl.contains(&stg_lower))
+                        || (!sub_lower.is_empty() && pl.contains(&sub_lower))
+                })
+            {
+                dirty_fields.push(format!("progression.{}.active_properties", tr.track_id));
+                suggested_actions.push(format!(
+                    "Review/update active_properties on progression track '{}'",
+                    tr.track_id
+                ));
+            }
+            for tech in &proj.current.techniques {
+                if tech.progression_track_id.as_deref() == Some(tr.track_id.as_str()) {
+                    let combined = format!(
+                        "{} {}",
+                        tech.tier.to_ascii_lowercase(),
+                        tech.mastery.to_ascii_lowercase()
+                    );
+                    let reflects_stage = (!stg_lower.is_empty() && combined.contains(&stg_lower))
+                        || (!sub_lower.is_empty() && combined.contains(&sub_lower));
+                    if !reflects_stage {
+                        dirty_fields.push(format!("technique:{}", tech.name));
+                        suggested_actions.push(format!(
+                            "Sync linked technique '{}' mastery/tier to {stage_label}",
+                            tech.name
+                        ));
+                    }
+                }
+            }
+        }
+
         // Re-evaluate worn garment fit & discomfort immediately against the updated body!
         let _ = self.sync_apparel_discomfort(&cid, 0);
 
-        // Clear any stale manual sync alarm on this character
-        for s in self.db.list_signals(Some("active")).unwrap_or_default() {
-            if s.code == "APPEARANCE_SYNC_DUE" && s.entity_ids.contains(&cid) {
-                let _ = self.db.update_signal_status(&s.id, "resolved", &now_str);
+        // Only auto-resolve APPEARANCE_SYNC_DUE if no appearance/prose fields were left dirty
+        if dirty_fields.is_empty() {
+            for s in self.db.list_signals(Some("active")).unwrap_or_default() {
+                if s.code == "APPEARANCE_SYNC_DUE" && s.entity_ids.contains(&cid) {
+                    let _ = self.db.update_signal_status(&s.id, "resolved", &now_str);
+                }
             }
         }
 
@@ -921,6 +1046,12 @@ impl CampaignEngine {
         } else {
             format!("Auto-applied: {}.", changes.join(" | "))
         };
+        if !dirty_fields.is_empty() {
+            sig_summary.push_str(&format!(
+                " Needs manual sync (dirty fields): {}.",
+                dirty_fields.join(", ")
+            ));
+        }
         if !rule.narrative_directive.trim().is_empty() {
             sig_summary.push_str(&format!(" Directive: {}", rule.narrative_directive.trim()));
         }
@@ -942,7 +1073,7 @@ impl CampaignEngine {
             summary: sig_summary.clone(),
             entity_ids: vec![cid.clone()],
             location_id: proj.current.current_location,
-            suggested_actions: vec![],
+            suggested_actions,
             visibility: rule.signal_visibility.clone(),
             status: "active".to_string(),
             source_event_seq,
@@ -953,6 +1084,7 @@ impl CampaignEngine {
         Ok(serde_json::json!({
             "stage": stage_label,
             "changes": changes,
+            "dirty_fields": dirty_fields,
             "narrative_directive": rule.narrative_directive,
             "signal_id": emitted.id
         }))

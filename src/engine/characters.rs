@@ -656,6 +656,38 @@ impl CampaignEngine {
         Ok((load_character_projection(&self.db, &cid, None)?, ev))
     }
 
+    pub fn remove_skill(
+        &self,
+        character_id: &str,
+        skill_name: &str,
+        reason: &str,
+    ) -> Result<(CharacterProjection, WorldEvent)> {
+        let cid = resolve_character_id(&self.db, character_id)?;
+        let proj = load_character_projection(&self.db, &cid, None)?;
+        let summary = format!(
+            "{} removed skill '{}'{}",
+            proj.baseline.name,
+            skill_name,
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(" — {reason}")
+            }
+        );
+        let ev = self.db.append_event(
+            proj.current.current_location.clone(),
+            vec![cid.clone()],
+            summary,
+            EventPayload::SkillRemoved {
+                character_id: cid.clone(),
+                skill_name: skill_name.to_string(),
+                reason: reason.to_string(),
+            },
+        )?;
+        self.maybe_compile()?;
+        Ok((load_character_projection(&self.db, &cid, None)?, ev))
+    }
+
     pub fn upsert_technique(
         &self,
         character_id: &str,
@@ -721,6 +753,38 @@ impl CampaignEngine {
             EventPayload::TechniqueUpdated {
                 character_id: cid.clone(),
                 technique,
+            },
+        )?;
+        self.maybe_compile()?;
+        Ok((load_character_projection(&self.db, &cid, None)?, ev))
+    }
+
+    pub fn remove_technique(
+        &self,
+        character_id: &str,
+        technique_name: &str,
+        reason: &str,
+    ) -> Result<(CharacterProjection, WorldEvent)> {
+        let cid = resolve_character_id(&self.db, character_id)?;
+        let proj = load_character_projection(&self.db, &cid, None)?;
+        let summary = format!(
+            "{} removed technique '{}'{}",
+            proj.baseline.name,
+            technique_name,
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(" — {reason}")
+            }
+        );
+        let ev = self.db.append_event(
+            proj.current.current_location.clone(),
+            vec![cid.clone()],
+            summary,
+            EventPayload::TechniqueRemoved {
+                character_id: cid.clone(),
+                technique_name: technique_name.to_string(),
+                reason: reason.to_string(),
             },
         )?;
         self.maybe_compile()?;
@@ -2465,6 +2529,7 @@ impl CampaignEngine {
                     .to_string();
                 let id = args
                     .get("id")
+                    .or_else(|| args.get("outfit_id"))
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
                     .map(slugify)
@@ -2570,13 +2635,32 @@ impl CampaignEngine {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("set_active_outfit requires 'id', 'outfit_id', or 'name'"))?
                     .trim();
-                let resolved = profile
-                    .avatar
-                    .outfits
-                    .iter()
-                    .find(|o| o.id.eq_ignore_ascii_case(target) || o.name.eq_ignore_ascii_case(target))
-                    .map(|o| o.id.clone())
-                    .unwrap_or_else(|| target.to_string());
+                let resolved = if target.is_empty() {
+                    String::new()
+                } else {
+                    let target_slug = slugify(target);
+                    match profile.avatar.outfits.iter().find(|o| {
+                        o.id.eq_ignore_ascii_case(target)
+                            || o.id == target_slug
+                            || o.name.eq_ignore_ascii_case(target)
+                    }) {
+                        Some(o) => o.id.clone(),
+                        None => {
+                            let avail: Vec<String> = profile
+                                .avatar
+                                .outfits
+                                .iter()
+                                .map(|o| format!("'{}' ({})", o.id, o.name))
+                                .collect();
+                            bail!(
+                                "Outfit '{}' not found on '{}'. Available outfits: [{}]. Create it first via upsert_outfit or pass an existing outfit id/name.",
+                                target,
+                                cid,
+                                avail.join(", ")
+                            );
+                        }
+                    }
+                };
                 profile.avatar.active_outfit = resolved.clone();
                 (
                     format!("Changed active outfit for {} to '{}'", proj.baseline.name, resolved),
@@ -3169,6 +3253,7 @@ impl CampaignEngine {
                     .to_string();
                 let id = args
                     .get("id")
+                    .or_else(|| args.get("proficiency_id"))
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
                     .map(slugify)
@@ -3239,9 +3324,10 @@ impl CampaignEngine {
             "adjust_proficiency_xp" => {
                 let target = args
                     .get("id")
+                    .or_else(|| args.get("proficiency_id"))
                     .or_else(|| args.get("name"))
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow!("adjust_proficiency_xp requires 'id' or 'name'"))?;
+                    .ok_or_else(|| anyhow!("adjust_proficiency_xp requires 'id', 'proficiency_id', or 'name'"))?;
                 let slug = slugify(target);
                 let prof = profile
                     .proficiencies
@@ -3296,9 +3382,10 @@ impl CampaignEngine {
             "remove_proficiency" => {
                 let id = args
                     .get("id")
+                    .or_else(|| args.get("proficiency_id"))
                     .or_else(|| args.get("name"))
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow!("remove_proficiency requires 'id' or 'name'"))?;
+                    .ok_or_else(|| anyhow!("remove_proficiency requires 'id', 'proficiency_id', or 'name'"))?;
                 let slug = slugify(id);
                 let before = profile.proficiencies.len();
                 profile
@@ -3324,6 +3411,7 @@ impl CampaignEngine {
                     .to_string();
                 let id = args
                     .get("id")
+                    .or_else(|| args.get("trait_id"))
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
                     .map(slugify)
@@ -3388,9 +3476,10 @@ impl CampaignEngine {
             "remove_trait" => {
                 let id = args
                     .get("id")
+                    .or_else(|| args.get("trait_id"))
                     .or_else(|| args.get("name"))
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| anyhow!("remove_trait requires 'id' or 'name'"))?;
+                    .ok_or_else(|| anyhow!("remove_trait requires 'id', 'trait_id', or 'name'"))?;
                 let slug = slugify(id);
                 let before = profile.traits_and_perks.len();
                 profile

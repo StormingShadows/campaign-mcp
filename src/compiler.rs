@@ -112,29 +112,35 @@ fn public_char_projection(cp: &CharacterProjection) -> CharacterProjection {
 /// data and gm_secret titles are removed.
 fn public_char_profile(
     profile: Option<&crate::autonomy::CharacterProfileExt>,
+    is_pc: bool,
 ) -> Option<crate::autonomy::CharacterProfileExt> {
     profile.map(|p| {
         let mut x = p.clone();
-        apply_public_char_profile(&mut x);
+        apply_public_char_profile(&mut x, is_pc);
         x
     })
 }
 
-fn apply_public_char_profile(prof: &mut crate::autonomy::CharacterProfileExt) {
+fn apply_public_char_profile(prof: &mut crate::autonomy::CharacterProfileExt, is_pc: bool) {
     let av = &mut prof.avatar;
     av.transformation_trajectory.clear();
     av.transformation_log.clear();
     prof.titles.retain(|t| !is_gm_secret(&t.visibility));
+    if !is_pc {
+        prof.structured_goals.clear();
+    }
 }
 
 fn char_projection_has_gm(
     cp: &CharacterProjection,
     profile: Option<&crate::autonomy::CharacterProfileExt>,
 ) -> bool {
+    let is_pc = cp.baseline.kind.eq_ignore_ascii_case("pc");
     let profile_gm = profile.is_some_and(|p| {
         !p.avatar.transformation_trajectory.is_empty()
             || !p.avatar.transformation_log.is_empty()
             || p.titles.iter().any(|t| is_gm_secret(&t.visibility))
+            || (!is_pc && !p.structured_goals.is_empty())
     });
     !cp.baseline.notes.is_empty() || profile_gm || events_have_gm(&cp.event_log)
 }
@@ -405,7 +411,10 @@ pub fn compile_all_docs(db: &CampaignDb, docs_dir: &Path) -> Result<CompileRepor
         let progressions = db.list_character_progressions(id)?;
         let profile = db.get_character_profile(id)?;
         let pub_proj = public_char_projection(cp);
-        let pub_profile = public_char_profile(profile.as_ref());
+        let pub_profile = public_char_profile(
+            profile.as_ref(),
+            cp.baseline.kind.eq_ignore_ascii_case("pc"),
+        );
         let pub_personas: Vec<crate::models::CharacterPersona> = char_personas
             .iter()
             .filter(|p| cp.baseline.kind.eq_ignore_ascii_case("pc") || !is_gm_secret(&p.visibility))
@@ -1748,13 +1757,68 @@ pub fn render_character_markdown_with_personas(
         let _ = writeln!(out);
     }
 
-    if !c.active_goals.is_empty() || !c.completed_goals.is_empty() {
+    let structured_goals: &[crate::autonomy::StructuredGoal] = profile
+        .map(|p| p.structured_goals.as_slice())
+        .unwrap_or(&[]);
+    if !structured_goals.is_empty() || !c.active_goals.is_empty() || !c.completed_goals.is_empty()
+    {
         let _ = writeln!(out, "### Goals & Objectives\n");
+        let mut seen_goal_texts: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        if !structured_goals.is_empty() {
+            let mut active_sg: Vec<&crate::autonomy::StructuredGoal> = structured_goals
+                .iter()
+                .filter(|g| {
+                    !matches!(
+                        g.status.to_ascii_lowercase().as_str(),
+                        "completed" | "abandoned"
+                    )
+                })
+                .collect();
+            active_sg.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.goal_id.cmp(&b.goal_id)));
+            for g in &active_sg {
+                seen_goal_texts.insert(g.description.trim().to_ascii_lowercase());
+                let dl = g
+                    .deadline
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|d| format!(" *(deadline: {d})*"))
+                    .unwrap_or_default();
+                let st_tag = if g.status.eq_ignore_ascii_case("blocked") {
+                    " **[BLOCKED]**"
+                } else {
+                    ""
+                };
+                let _ = writeln!(
+                    out,
+                    "- [ ] {} *(P{} · `{}/{}`)*{}{}",
+                    g.description, g.priority, g.progress, g.target, st_tag, dl
+                );
+            }
+            for g in structured_goals.iter().filter(|g| {
+                matches!(
+                    g.status.to_ascii_lowercase().as_str(),
+                    "completed" | "abandoned"
+                )
+            }) {
+                seen_goal_texts.insert(g.description.trim().to_ascii_lowercase());
+                let tag = if g.status.eq_ignore_ascii_case("abandoned") {
+                    " *(abandoned)*"
+                } else {
+                    ""
+                };
+                let _ = writeln!(out, "- [x] {}{}", g.description, tag);
+            }
+        }
         for g in &c.active_goals {
-            let _ = writeln!(out, "- [ ] {g}");
+            if seen_goal_texts.insert(g.trim().to_ascii_lowercase()) {
+                let _ = writeln!(out, "- [ ] {g}");
+            }
         }
         for g in &c.completed_goals {
-            let _ = writeln!(out, "- [x] {g}");
+            if seen_goal_texts.insert(g.trim().to_ascii_lowercase()) {
+                let _ = writeln!(out, "- [x] {g}");
+            }
         }
         let _ = writeln!(out);
     }
@@ -3097,7 +3161,9 @@ pub fn event_kind_label(p: &EventPayload) -> &'static str {
         EventPayload::ItemEquipped { .. } => "Equipment",
         EventPayload::ItemTagsUpdated { .. } => "Item Tags",
         EventPayload::SkillUpdated { .. } => "Skill",
+        EventPayload::SkillRemoved { .. } => "-Skill",
         EventPayload::TechniqueUpdated { .. } => "Technique",
+        EventPayload::TechniqueRemoved { .. } => "-Technique",
         EventPayload::GoalUpdated { .. } => "Goal",
         EventPayload::PlaceCreated { .. } => "Place Created",
         EventPayload::PlaceWeatherChanged { .. } => "Weather",

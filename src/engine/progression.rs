@@ -419,8 +419,39 @@ impl CampaignEngine {
                 "at_bottleneck": track.at_bottleneck,
                 "track": track
             });
+            let mut dirty_fields: Vec<String> = Vec::new();
+            for rep in &applied_rules {
+                if let Some(arr) = rep.get("dirty_fields").and_then(|v| v.as_array()) {
+                    for item in arr.iter().filter_map(|x| x.as_str()) {
+                        if !dirty_fields.iter().any(|d| d == item) {
+                            dirty_fields.push(item.to_string());
+                        }
+                    }
+                }
+            }
+            if stages_advanced > 0 && applied_rules.is_empty() {
+                let stg_lower = new_stage_str.to_ascii_lowercase();
+                let sub_lower = track.sub_stage_label.to_ascii_lowercase();
+                for tech in &proj.current.techniques {
+                    if tech.progression_track_id.as_deref() == Some(track.track_id.as_str()) {
+                        let combined = format!(
+                            "{} {}",
+                            tech.tier.to_ascii_lowercase(),
+                            tech.mastery.to_ascii_lowercase()
+                        );
+                        if !((!stg_lower.is_empty() && combined.contains(&stg_lower))
+                            || (!sub_lower.is_empty() && combined.contains(&sub_lower)))
+                        {
+                            dirty_fields.push(format!("technique:{}", tech.name));
+                        }
+                    }
+                }
+            }
             if !applied_rules.is_empty() {
                 resp["stage_rules_applied"] = serde_json::json!(applied_rules);
+            }
+            if !dirty_fields.is_empty() {
+                resp["dirty_fields"] = serde_json::json!(dirty_fields);
             }
             if let Some(notice) = sync_notice {
                 resp["appearance_sync_required"] = serde_json::json!(true);
@@ -724,11 +755,46 @@ impl CampaignEngine {
             "check": check,
             "track": track
         });
+        let mut dirty_fields: Vec<String> = Vec::new();
+        for rep in &applied_rules {
+            if let Some(arr) = rep.get("dirty_fields").and_then(|v| v.as_array()) {
+                for item in arr.iter().filter_map(|x| x.as_str()) {
+                    if !dirty_fields.iter().any(|d| d == item) {
+                        dirty_fields.push(item.to_string());
+                    }
+                }
+            }
+        }
+        if succeeded && applied_rules.is_empty() {
+            if let Ok(proj) = load_character_projection(&self.db, &cid, None) {
+                let stg_lower = track.format_stage().to_ascii_lowercase();
+                for tech in &proj.current.techniques {
+                    if tech.progression_track_id.as_deref() == Some(track.track_id.as_str()) {
+                        let combined = format!(
+                            "{} {}",
+                            tech.tier.to_ascii_lowercase(),
+                            tech.mastery.to_ascii_lowercase()
+                        );
+                        if !stg_lower.is_empty() && !combined.contains(&stg_lower) {
+                            dirty_fields.push(format!("technique:{}", tech.name));
+                        }
+                    }
+                }
+            }
+            if let Ok(Some(prof)) = self.db.get_character_profile(&cid) {
+                if !prof.body_constitution.trim().is_empty() {
+                    dirty_fields.push("profile.body_constitution".to_string());
+                }
+            }
+        }
         if !applied_rules.is_empty() {
             resp["stage_rules_applied"] = serde_json::json!(applied_rules);
         } else if let Some(notice) = sync_notice {
             resp["appearance_sync_required"] = serde_json::json!(true);
             resp["appearance_sync_notice"] = serde_json::json!(notice);
+        }
+        if !dirty_fields.is_empty() {
+            resp["dirty_fields"] = serde_json::json!(dirty_fields);
         }
         Ok((resp, ev))
     }

@@ -5024,6 +5024,16 @@ impl CampaignDb {
                 params![to_seq],
             )?;
 
+            // Snapshot current clock rows before clearing so clocks updated via
+            // `update_clock_fields` before `to_seq` retain their updated metadata
+            // (status, cadence_hours, auto_reset, etc.) during replay, while any
+            // edits/deletions after `to_seq` are unwound by `snapshots_after` below.
+            let live_clocks: std::collections::BTreeMap<String, ProgressClock> = self
+                .list_clocks()?
+                .into_iter()
+                .map(|c| (c.id.clone(), c))
+                .collect();
+
             // Rebuild materialized tables (relations, clocks, world clock, session) cleanly from remaining events
             self.conn.execute("DELETE FROM relations", [])?;
             self.conn.execute("DELETE FROM clocks", [])?;
@@ -5050,11 +5060,27 @@ impl CampaignDb {
                     } => {
                         let _ = self.delete_relation(source_id, relation_type, target_id)?;
                     }
-                    EventPayload::EntityDeleted { entity_id, .. } => {
+                    EventPayload::EntityDeleted {
+                        register,
+                        entity_id,
+                        ..
+                    } => {
                         let _ = self.conn.execute(
                             "DELETE FROM relations WHERE source_id = ?1 OR target_id = ?1",
                             params![entity_id],
                         )?;
+                        if register.eq_ignore_ascii_case("clock") {
+                            let _ = self.delete_clock(entity_id)?;
+                        }
+                    }
+                    EventPayload::EntityEdited {
+                        register,
+                        entity_id,
+                        ..
+                    } if register.eq_ignore_ascii_case("clock") => {
+                        if let Some(live) = live_clocks.get(entity_id) {
+                            self.upsert_clock(live)?;
+                        }
                     }
                     EventPayload::ClockCreated { clock } => {
                         self.upsert_clock(clock)?;
@@ -5066,11 +5092,23 @@ impl CampaignDb {
                         ..
                     } => {
                         if let Some(mut c) = self.get_clock(clock_id)? {
-                            c.filled = (c.filled + *delta).clamp(0, c.segments);
+                            let raw = c.filled.saturating_add(*delta);
                             if let Some(st) = set_status {
+                                c.filled = raw.clamp(0, c.segments);
                                 c.status = st.clone();
-                            } else if c.filled >= c.segments {
-                                c.status = "completed".to_string();
+                            } else if raw >= c.segments {
+                                if c.auto_reset {
+                                    c.filled = raw % c.segments.max(1);
+                                    c.status = "active".to_string();
+                                } else {
+                                    c.filled = c.segments;
+                                    c.status = "completed".to_string();
+                                }
+                            } else {
+                                c.filled = raw.clamp(0, c.segments);
+                            }
+                            if c.cadence_hours.is_some() {
+                                c.last_tick_total_hours = Some(meta.clock.total_hours());
                             }
                             self.upsert_clock(&c)?;
                         }

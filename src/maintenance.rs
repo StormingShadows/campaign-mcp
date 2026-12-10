@@ -1071,6 +1071,263 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
         }
     }
 
+    // 11. Character & PC Sheet Staleness / Drift Audit
+    for cp in &chars {
+        let cid = &cp.baseline.id;
+        let tracks = db.list_character_progressions(cid).unwrap_or_default();
+        let active_tracks: Vec<&crate::world_sim::CharacterProgressionTrack> = tracks
+            .iter()
+            .filter(|t| t.status.eq_ignore_ascii_case("active"))
+            .collect();
+        let active_layer_pairs: std::collections::HashSet<(u32, u32)> = active_tracks
+            .iter()
+            .filter(|t| t.sub_stage_max > 1)
+            .map(|t| (t.sub_stage, t.sub_stage_max))
+            .collect();
+        let active_maxes: std::collections::HashSet<u32> = active_tracks
+            .iter()
+            .filter(|t| t.sub_stage_max > 1)
+            .map(|t| t.sub_stage_max)
+            .collect();
+
+        if let Ok(Some(prof)) = db.get_character_profile(cid) {
+            // 11a. Active outfit dangling or drifting against equipped inventory
+            let ao = prof.avatar.active_outfit.trim();
+            if !ao.is_empty() {
+                let matched_outfit = prof
+                    .avatar
+                    .outfits
+                    .iter()
+                    .find(|o| o.id.eq_ignore_ascii_case(ao) || o.name.eq_ignore_ascii_case(ao));
+                match matched_outfit {
+                    None => {
+                        findings.push(DiagnosticFinding {
+                            code: "ACTIVE_OUTFIT_DANGLING".to_string(),
+                            severity: "warning".to_string(),
+                            register: "character".to_string(),
+                            entity_id: cid.clone(),
+                            message: format!(
+                                "Character '{}' has active_outfit '{}' which does not match any defined outfit in avatar.outfits.",
+                                cid, ao
+                            ),
+                            suggested_tool: Some("manage_player_character".to_string()),
+                            suggested_args: Some(json!({
+                                "action": "set_active_outfit",
+                                "character_id": cid,
+                                "id": prof.avatar.outfits.first().map(|o| o.id.as_str()).unwrap_or("")
+                            })),
+                        });
+                    }
+                    Some(outfit) => {
+                        let slot_names: Vec<&str> = [
+                            outfit.headwear.as_str(),
+                            outfit.outer_layer.as_str(),
+                            outfit.top_layer.as_str(),
+                            outfit.bottoms.as_str(),
+                            outfit.footwear.as_str(),
+                            outfit.accessories.as_str(),
+                        ]
+                        .into_iter()
+                        .flat_map(|s| s.split(&[',', ';', '+'][..]))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                        let unequipped: Vec<String> = slot_names
+                            .into_iter()
+                            .filter_map(|sn| {
+                                cp.current
+                                    .equipment
+                                    .iter()
+                                    .find(|e| e.name.eq_ignore_ascii_case(sn) && !e.equipped)
+                                    .map(|e| e.name.clone())
+                            })
+                            .collect();
+                        if !unequipped.is_empty() {
+                            findings.push(DiagnosticFinding {
+                                code: "ACTIVE_OUTFIT_DRIFT".to_string(),
+                                severity: "warning".to_string(),
+                                register: "character".to_string(),
+                                entity_id: cid.clone(),
+                                message: format!(
+                                    "Character '{}' active_outfit '{}' lists garment(s) currently unequipped in inventory: [{}].",
+                                    cid,
+                                    outfit.id,
+                                    unequipped.join(", ")
+                                ),
+                                suggested_tool: Some("manage_player_character".to_string()),
+                                suggested_args: Some(json!({
+                                    "action": "set_active_outfit",
+                                    "character_id": cid,
+                                    "id": outfit.id
+                                })),
+                            });
+                        }
+                    }
+                }
+            }
+
+            // 11b. visual_prompt_anchor metric drift against live avatar.height / avatar.weight
+            let vpa = prof.avatar.visual_prompt_anchor.trim();
+            if !vpa.is_empty() {
+                let vpa_cm = extract_unit_numbers(vpa, "cm");
+                let vpa_kg = extract_unit_numbers(vpa, "kg");
+                let mut mismatched = Vec::new();
+                if let Some(live_h) = extract_unit_numbers(&prof.avatar.height, "cm").into_iter().next() {
+                    let prompt_heights: Vec<f64> = vpa_cm
+                        .iter()
+                        .copied()
+                        .filter(|v| *v >= 120.0 && *v <= 260.0)
+                        .collect();
+                    if !prompt_heights.is_empty()
+                        && !prompt_heights.iter().any(|v| (*v - live_h).abs() <= 0.15)
+                    {
+                        mismatched.push(format!(
+                            "height live {:.1} cm vs prompt {:.1} cm",
+                            live_h, prompt_heights[0]
+                        ));
+                    }
+                }
+                if let Some(live_w) = extract_unit_numbers(&prof.avatar.weight, "kg").into_iter().next() {
+                    let prompt_weights: Vec<f64> = vpa_kg
+                        .iter()
+                        .copied()
+                        .filter(|v| *v >= 25.0 && *v <= 300.0)
+                        .collect();
+                    if !prompt_weights.is_empty()
+                        && !prompt_weights.iter().any(|v| (*v - live_w).abs() <= 0.15)
+                    {
+                        mismatched.push(format!(
+                            "weight live {:.1} kg vs prompt {:.1} kg",
+                            live_w, prompt_weights[0]
+                        ));
+                    }
+                }
+                if !mismatched.is_empty() {
+                    findings.push(DiagnosticFinding {
+                        code: "STALE_VISUAL_PROMPT_METRICS".to_string(),
+                        severity: "warning".to_string(),
+                        register: "character".to_string(),
+                        entity_id: cid.clone(),
+                        message: format!(
+                            "Character '{}' avatar.visual_prompt_anchor metrics disagree with live avatar ({}).",
+                            cid,
+                            mismatched.join("; ")
+                        ),
+                        suggested_tool: Some("manage_player_character".to_string()),
+                        suggested_args: Some(json!({
+                            "action": "update_avatar",
+                            "character_id": cid
+                        })),
+                    });
+                }
+            }
+
+            // 11c. Stale Layer X/Y references in body_constitution or body_tempering
+            if !active_layer_pairs.is_empty() {
+                for (field_name, txt) in [
+                    ("profile.body_constitution", prof.body_constitution.as_str()),
+                    ("profile.body_tempering", prof.body_tempering.as_str()),
+                ] {
+                    let refs = extract_layer_refs(txt);
+                    let stale: Vec<String> = refs
+                        .into_iter()
+                        .filter(|(s, m)| active_maxes.contains(m) && !active_layer_pairs.contains(&(*s, *m)))
+                        .map(|(s, m)| format!("Layer {s}/{m}"))
+                        .collect();
+                    if !stale.is_empty() {
+                        findings.push(DiagnosticFinding {
+                            code: "STALE_PROFILE_STAGE_REF".to_string(),
+                            severity: "warning".to_string(),
+                            register: "character".to_string(),
+                            entity_id: cid.clone(),
+                            message: format!(
+                                "Character '{}' {} references [{}] which does not match any active progression track stage.",
+                                cid,
+                                field_name,
+                                stale.join(", ")
+                            ),
+                            suggested_tool: Some("manage_player_character".to_string()),
+                            suggested_args: Some(json!({
+                                "action": "update_avatar",
+                                "character_id": cid
+                            })),
+                        });
+                    }
+                }
+            }
+        }
+
+        // 11d. Linked Technique tier/mastery diverging from its progression_track_id
+        for tech in &cp.current.techniques {
+            if let Some(ref tid) = tech.progression_track_id {
+                if let Some(tr) = active_tracks.iter().find(|t| t.track_id == *tid) {
+                    if tr.sub_stage_max > 1 {
+                        let combined = format!("{} {}", tech.tier, tech.mastery);
+                        let refs = extract_layer_refs(&combined);
+                        let stale: Vec<String> = refs
+                            .into_iter()
+                            .filter(|(s, m)| *m == tr.sub_stage_max && *s != tr.sub_stage)
+                            .map(|(s, m)| format!("Layer {s}/{m}"))
+                            .collect();
+                        if !stale.is_empty() {
+                            findings.push(DiagnosticFinding {
+                                code: "STALE_LINKED_TECHNIQUE".to_string(),
+                                severity: "warning".to_string(),
+                                register: "character".to_string(),
+                                entity_id: cid.clone(),
+                                message: format!(
+                                    "Character '{}' technique '{}' (linked to track '{}') still references [{}] while track is at Layer {}/{}.",
+                                    cid,
+                                    tech.name,
+                                    tr.track_id,
+                                    stale.join(", "),
+                                    tr.sub_stage,
+                                    tr.sub_stage_max
+                                ),
+                                suggested_tool: Some("upsert_character_technique".to_string()),
+                                suggested_args: Some(json!({
+                                    "character_id": cid,
+                                    "name": tech.name
+                                })),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 11e. PC skills missing governing_stat or description (informational hygiene)
+        if cp.baseline.kind.eq_ignore_ascii_case("pc") {
+            let missing_meta: Vec<&str> = cp
+                .current
+                .skills
+                .iter()
+                .filter(|s| {
+                    s.xp > 0
+                        && (s.governing_stat.as_deref().unwrap_or("").trim().is_empty()
+                            || s.description.trim().is_empty())
+                })
+                .map(|s| s.name.as_str())
+                .collect();
+            if !missing_meta.is_empty() {
+                findings.push(DiagnosticFinding {
+                    code: "SKILL_MISSING_METADATA".to_string(),
+                    severity: "info".to_string(),
+                    register: "character".to_string(),
+                    entity_id: cid.clone(),
+                    message: format!(
+                        "PC '{}' has {} active skill(s) missing governing_stat or description: [{}].",
+                        cid,
+                        missing_meta.len(),
+                        missing_meta.join(", ")
+                    ),
+                    suggested_tool: Some("upsert_character_skill".to_string()),
+                    suggested_args: Some(json!({ "character_id": cid })),
+                });
+            }
+        }
+    }
+
     let error_count = findings.iter().filter(|f| f.severity == "error").count();
     let warning_count = findings.iter().filter(|f| f.severity == "warning").count();
     let info_count = findings.iter().filter(|f| f.severity == "info").count();
@@ -1115,6 +1372,91 @@ fn push_duplicate_name_findings(
             });
         }
     }
+}
+
+fn extract_unit_numbers(text: &str, unit: &str) -> Vec<f64> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let unit_l = unit.to_ascii_lowercase();
+    let ulen = unit_l.len();
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx + ulen <= bytes.len() {
+        if let Some(rel) = lower[idx..].find(&unit_l) {
+            let pos = idx + rel;
+            let after_ok = pos + ulen >= bytes.len()
+                || !bytes[pos + ulen].is_ascii_alphanumeric();
+            if after_ok {
+                // Walk backwards over optional spaces and numeric characters
+                let mut end = pos;
+                while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                    end -= 1;
+                }
+                let mut start = end;
+                while start > 0
+                    && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.')
+                {
+                    start -= 1;
+                }
+                if start < end {
+                    if let Ok(val) = lower[start..end].parse::<f64>() {
+                        if val.is_finite() {
+                            out.push(val);
+                        }
+                    }
+                }
+            }
+            idx = pos + ulen;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn extract_layer_refs(text: &str) -> Vec<(u32, u32)> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = "layer ";
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx + needle.len() < bytes.len() {
+        if let Some(rel) = lower[idx..].find(needle) {
+            let pos = idx + rel;
+            // Ignore explicit transition targets like "-> Layer 8/9" or "to Layer 8/9"
+            let prefix = lower[..pos].trim_end();
+            let is_target = prefix.ends_with("->")
+                || prefix.ends_with('→')
+                || prefix.ends_with(" to");
+            let num_start = pos + needle.len();
+            let mut p = num_start;
+            while p < bytes.len() && bytes[p].is_ascii_digit() {
+                p += 1;
+            }
+            if !is_target && p > num_start && p < bytes.len() && bytes[p] == b'/' {
+                let s_str = &lower[num_start..p];
+                let m_start = p + 1;
+                let mut q = m_start;
+                while q < bytes.len() && bytes[q].is_ascii_digit() {
+                    q += 1;
+                }
+                if q > m_start {
+                    let m_str = &lower[m_start..q];
+                    if let (Ok(s), Ok(m)) = (s_str.parse::<u32>(), m_str.parse::<u32>()) {
+                        if m > 1 && s >= 1 && s <= m && !out.contains(&(s, m)) {
+                            out.push((s, m));
+                        }
+                    }
+                }
+                idx = q;
+            } else {
+                idx = num_start;
+            }
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 // =============================================================================

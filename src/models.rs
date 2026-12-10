@@ -1375,9 +1375,21 @@ pub enum EventPayload {
         character_id: String,
         skill: Skill,
     },
+    SkillRemoved {
+        character_id: String,
+        skill_name: String,
+        #[serde(default)]
+        reason: String,
+    },
     TechniqueUpdated {
         character_id: String,
         technique: Technique,
+    },
+    TechniqueRemoved {
+        character_id: String,
+        technique_name: String,
+        #[serde(default)]
+        reason: String,
     },
     GoalUpdated {
         character_id: String,

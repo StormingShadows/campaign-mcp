@@ -143,6 +143,9 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "profile",
             "notes",
             "reason",
+            "remove",
+            "action",
+            "sub_action",
         ],
         "get_attachment" => &[
             "attachment_id",
@@ -168,6 +171,9 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "manual_title",
             "manual_notes",
             "reason",
+            "remove",
+            "action",
+            "sub_action",
         ],
         "update_character_profile" => &[
             "character_id",

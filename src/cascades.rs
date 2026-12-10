@@ -45,13 +45,20 @@ fn prune_item_from_outfit(outfit: &mut CharacterOutfit, item_name: &str) -> bool
         if slot.trim().eq_ignore_ascii_case(&target) {
             slot.clear();
             changed = true;
-        } else if slot.contains(',') {
+        } else if slot.contains(',') || slot.contains(';') || slot.contains('+') {
+            let sep = if slot.contains(';') {
+                "; "
+            } else if slot.contains('+') {
+                " + "
+            } else {
+                ", "
+            };
             let parts: Vec<&str> = slot
-                .split(',')
+                .split(&[',', ';', '+'][..])
                 .map(str::trim)
                 .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&target))
                 .collect();
-            let joined = parts.join(", ");
+            let joined = parts.join(sep);
             if joined != slot.trim() {
                 *slot = joined;
                 changed = true;
@@ -263,6 +270,31 @@ impl CampaignEngine {
                         item_name,
                         pruned_outfits.join(", ")
                     ));
+                }
+            }
+        }
+
+        // 2nd-order A2: Reverse Equipment -> Active Outfit drift check on equip/unequip/remove
+        if matches!(action, "equip" | "unequip" | "remove" | "consume") {
+            if let Ok(prof) = self.get_character_profile(&cid) {
+                if let Some(active_outfit) = prof.avatar.active_outfit_ref() {
+                    let unequipped_from_outfit: Vec<String> = outfit_item_slots(active_outfit)
+                        .into_iter()
+                        .filter_map(|slot_item| {
+                            proj.current
+                                .equipment
+                                .iter()
+                                .find(|e| e.name.eq_ignore_ascii_case(slot_item) && !e.equipped)
+                                .map(|e| e.name.clone())
+                        })
+                        .collect();
+                    if !unequipped_from_outfit.is_empty() {
+                        cascades.push(format!(
+                            "Outfit drift: active_outfit '{}' lists unequipped item(s) [{}] — call pc_sheet(sub_action='set_active_outfit') or update the outfit to keep wardrobe in sync.",
+                            active_outfit.id,
+                            unequipped_from_outfit.join(", ")
+                        ));
+                    }
                 }
             }
         }
