@@ -212,11 +212,14 @@ Recommended when keeping Chronicle source code in Git (outside Google Drive so `
 1. **One-time Tailscale setup:** Install Tailscale (`winget install Tailscale.Tailscale`), sign in, and enable **MagicDNS + HTTPS Certificates** in the Tailscale Admin Console (`https://login.tailscale.com/admin/dns`).
 2. **Start serving (Windows PowerShell):**
    ```powershell
-   # First time (saves CampaignDir & a persistent GM OAuth passphrase to gitignored .chronicle-serve.env)
+   # First time (saves per-campaign OAuth & P3 keys to <CampaignDir>\.chronicle-serve.env)
    .\scripts\serve-tailscale.ps1 -CampaignDir "D:\Tgvt\rpg\my-campaign" -Build
 
-   # Subsequent sessions (one command!)
+   # Subsequent sessions (automatically resumes the last served campaign!)
    .\scripts\serve-tailscale.ps1
+
+   # Switch to another campaign (each campaign keeps its own .chronicle-serve.env & keys)
+   .\scripts\serve-tailscale.ps1 -CampaignDir "D:\Tgvt\rpg\second-campaign"
 
    # Useful flags:
    .\scripts\serve-tailscale.ps1 -Check          # Preflight check only
@@ -226,17 +229,10 @@ Recommended when keeping Chronicle source code in Git (outside Google Drive so `
    *(Linux/macOS equivalent: `./scripts/serve-tailscale.sh /path/to/my-campaign`)*
 3. The script exposes **only** `127.0.0.1:7878` on your permanent `https://<your-pc>.<your-tailnet>.ts.net/mcp` URL (with OAuth 2.1 + HTTP local-file-import guard enabled), verifies `/health` and OAuth discovery end-to-end, and on `Ctrl+C` automatically **disables Tailscale Funnel** and checkpoints SQLite WAL cleanly for Google Drive.
 
-#### C. Running Web-Hosted on Google Colab with Google Drive Persistent Storage
-A ready-to-run notebook is included at [colab/Chronicle_Colab_MCP_Server.ipynb](colab/Chronicle_Colab_MCP_Server.ipynb):
-1. Mounts Google Drive (`/content/drive/MyDrive/ChronicleRPG/`).
-2. Builds Chronicle once on Linux and caches the compiled binary on Google Drive for 3-second cold starts.
-3. Copies `campaign.db` to Colab's local SSD (`/content/campaign_live/`) and runs a background **SQLite online-backup sync daemon** mirroring `campaign.db` and `docs/` back to Google Drive every 20s + on shutdown (avoiding Google Drive FUSE WAL corruption).
-4. Launches a free **Cloudflare Quick Tunnel** (`https://<random>.trycloudflare.com`) + Chronicle `--oauth`, printing your ready-to-paste MCP URL and GM OAuth Passphrase.
-
-#### D. Antigravity, Claude Code / Desktop, Cursor (JSON `mcp_config.json`)
+#### C. Antigravity, Claude Code / Desktop, Cursor (JSON `mcp_config.json`)
 Copy [mcp_config.example.json](mcp_config.example.json) into your MCP client config (Antigravity `~/.gemini/config/mcp_config.json`, Claude Desktop/Code, or Cursor) and set the binary path (`chronicle` on Linux/macOS, `chronicle.exe` on Windows) and your campaign directory path.
 
-A complete GM operating manual (routing matrix, exact read order, exact write order, two-phase Book/Scroll disclosure) is included at [.agents/skills/gm-campaign/SKILL.md](.agents/skills/gm-campaign/SKILL.md).
+A complete GM operating manual (routing matrix, exact read order, exact write order, two-phase Book/Scroll disclosure) is included at [.agents/skills/gm-campaign/SKILL.md](.agents/skills/gm-campaign/SKILL.md), and the out-of-band Director & Supervisor specification lives at [DIRECTOR_CONTRACT.md](DIRECTOR_CONTRACT.md).
 
 ---
 
@@ -269,11 +265,10 @@ All **99 tools** are identically accessible via **MCP (Stdio & Streamable HTTP)*
 - **Fuzzing** (`fuzz/`, Section 8) — dedicated cargo-fuzz/libFuzzer targets for the untrusted-byte parsers: `http_request` (request head + `url_decode` + header sanitization), `chunked_body`, `base64`, `dice_parser`, and `fts_sanitizer`, with seed corpora and a weekly CI smoke job. Run locally with `cargo +nightly fuzz run <target>`.
 - **Rollback-safe attachment files** — merges and `remove_backing_file` deletes park bytes in `<campaign>/.attachment-trash/` (never inside the shareable `docs/` tree) so `rollback_to_event` can restore them; rolling back across an attachment rename renames the backing file back. `diagnose_campaign` reports trash contents and orphaned files.
 
-## Roadmap (P3, product-level)
+## Security & Audit Layer (P3 — Shipped)
 
-The engine-level review items are closed. These remaining items are product-level
-features with UX/design decisions, tracked for future releases:
+Verified by `tests/p3_security_and_scopes.rs`:
 
-1. **Per-tool permission scopes & multi-user auth** — `read` / `write` / `admin` token scopes over the ~100-tool surface, and named player accounts (currently Chronicle is single-GM by design: one Bearer token / OAuth passphrase).
-2. **Cryptographically signed audit log** — HMAC or asymmetric signatures on top of the existing SHA-256 v2 hash chain, keyed from an environment secret, with a verify command.
-3. **At-rest encryption for `gm_secret` content** — encrypted storage of GM-only lore/notes/attachments in SQLite (key management UX to be decided; today GM-only data is separated into `docs/gm/` and redacted from `docs/`, but stored in plaintext).
+1. **Per-tool permission scopes & multi-user auth** — `read_public` / `read_gm` / `write` / `admin` scoped tokens via `CHRONICLE_SCOPED_TOKENS` (plus OAuth 2.1 PKCE + static Bearer auth).
+2. **Cryptographically signed audit log** — HMAC-SHA256 signatures on top of the SHA-256 v2 hash chain via `CHRONICLE_AUDIT_KEY` (`--audit-key`), verified by `chronicle status`.
+3. **At-rest encryption for `gm_secret` content** — authenticated encryption for GM-only lore, notes, and secret records in SQLite via `CHRONICLE_SECRET_KEY` (`--secret-key`), with `gm_secret` events excluded from `events_fts` (GM-scope searches scan `events` directly).

@@ -208,11 +208,174 @@ impl CampaignEngine {
         }
 
         if req.strict_validation && !hydrated.missing_refs.is_empty() {
-            bail!(
-                "Strict validation failed for check '{}': {}",
-                req.action,
-                hydrated.missing_refs.join(" | ")
-            );
+            return Err(crate::diegetic::strict_check_missing_refs(
+                &req.action,
+                &hydrated.missing_refs.join(" | "),
+            ));
+        }
+
+        // E3: Validate Technique cooldown & resource cost BEFORE rolling/committing.
+        // Captures matched technique + debit plan so live checks enforce & debit atomically.
+        struct TechniqueSpendPlan {
+            actor_id: String,
+            technique_name: String,
+            world_hours: i64,
+            encounter_ctx: Option<(String, u32)>,
+            resource_debit: Option<(String, i64, i64, i64)>, // (pool_key, cost, old_cur, max)
+            track_usage: bool,
+        }
+        let mut tech_spend_plan: Option<TechniqueSpendPlan> = None;
+        if let (Some(ch), Some(cid), Some(raw_tech)) = (
+            actor_proj.as_ref(),
+            resolved_actor_id.as_ref(),
+            req.technique.as_deref().filter(|s| !s.trim().is_empty()),
+        ) {
+            let target = raw_tech.trim().to_lowercase();
+            let matched_tech = ch
+                .current
+                .techniques
+                .iter()
+                .find(|t| t.name.to_lowercase() == target)
+                .or_else(|| {
+                    ch.current.techniques.iter().find(|t| {
+                        let tn = t.name.to_lowercase();
+                        tn.contains(&target) || target.contains(&tn)
+                    })
+                });
+            if let Some(tech) = matched_tech {
+                let cost_opt = crate::mechanics::parse_technique_cost(tech);
+                let (cd_hours, cd_rounds) = crate::mechanics::parse_technique_cooldown(tech);
+                let now_hours = self.db.get_campaign_meta()?.clock.total_hours();
+                let active_enc = self
+                    .db
+                    .list_encounters(Some("active"))
+                    .ok()
+                    .and_then(|encs| {
+                        encs.into_iter().find(|e| {
+                            e.participants
+                                .iter()
+                                .any(|p| slugify(&p.entity_id) == *cid)
+                        })
+                    })
+                    .map(|e| (e.id, e.round));
+
+                // 1. Cooldown check (hours)
+                if let (Some(req_h), Some(last_h)) = (cd_hours, tech.last_used_world_hours) {
+                    let ready_at = last_h.saturating_add(req_h as i64);
+                    if now_hours < ready_at {
+                        let rem = ready_at - now_hours;
+                        let detail = format!("{rem}h remaining of {req_h}h cooldown");
+                        if req.dry_run {
+                            hydrated.warnings.push(format!(
+                                "Technique '{}' is on cooldown ({detail}).",
+                                tech.name
+                            ));
+                        } else {
+                            return Err(crate::diegetic::technique_on_cooldown(
+                                &ch.baseline.name,
+                                &tech.name,
+                                &detail,
+                            ));
+                        }
+                    }
+                }
+                // 2. Cooldown check (encounter rounds)
+                if let (Some(req_r), Some((ref enc_id, cur_r)), Some((ref last_eid, last_r))) =
+                    (cd_rounds, active_enc.as_ref(), tech.last_used_encounter_round.as_ref())
+                {
+                    if enc_id == last_eid {
+                        let ready_r = last_r.saturating_add(req_r);
+                        if *cur_r < ready_r {
+                            let rem = ready_r - *cur_r;
+                            let detail = format!(
+                                "{rem} round(s) remaining in encounter '{enc_id}' (ready at round {ready_r})"
+                            );
+                            if req.dry_run {
+                                hydrated.warnings.push(format!(
+                                    "Technique '{}' is on cooldown ({detail}).",
+                                    tech.name
+                                ));
+                            } else {
+                                return Err(crate::diegetic::technique_on_cooldown(
+                                    &ch.baseline.name,
+                                    &tech.name,
+                                    &detail,
+                                ));
+                            }
+                        }
+                    }
+                }
+                // 3. Resource cost check
+                let mut resource_debit: Option<(String, i64, i64, i64)> = None;
+                if let Some((res_name, cost_amt)) = cost_opt {
+                    let rl = res_name.to_lowercase();
+                    let found_pool = ch
+                        .current
+                        .resources
+                        .iter()
+                        .find(|(k, _)| k.to_lowercase() == rl)
+                        .or_else(|| {
+                            ch.current.resources.iter().find(|(k, _)| {
+                                let kl = k.to_lowercase();
+                                kl.contains(&rl) || rl.contains(&kl)
+                            })
+                        });
+                    if let Some((pool_key, pool)) = found_pool {
+                        if pool.current < cost_amt {
+                            if req.dry_run {
+                                hydrated.warnings.push(format!(
+                                    "Insufficient {pool_key} for technique '{}' (requires {cost_amt}, has {}).",
+                                    tech.name, pool.current
+                                ));
+                            } else {
+                                return Err(crate::diegetic::technique_insufficient_resource(
+                                    &ch.baseline.name,
+                                    &tech.name,
+                                    pool_key,
+                                    pool.current,
+                                    cost_amt,
+                                ));
+                            }
+                        } else {
+                            resource_debit = Some((pool_key.clone(), cost_amt, pool.current, pool.max));
+                        }
+                    } else if tech.cost_resource.is_some() {
+                        // Explicit structured cost_resource was configured, so missing pool is a refusal
+                        if req.dry_run {
+                            hydrated.warnings.push(format!(
+                                "Missing resource pool '{}' for technique '{}' (requires {cost_amt}).",
+                                res_name, tech.name
+                            ));
+                        } else {
+                            return Err(crate::diegetic::technique_insufficient_resource(
+                                &ch.baseline.name,
+                                &tech.name,
+                                &res_name,
+                                0,
+                                cost_amt,
+                            ));
+                        }
+                    } else {
+                        hydrated.warnings.push(format!(
+                            "Technique '{}' lists prose cost '{cost_amt} {res_name}' but '{}' has no matching resource pool (cost not debited).",
+                            tech.name, ch.baseline.name
+                        ));
+                    }
+                }
+                let track_usage = cd_hours.is_some()
+                    || cd_rounds.is_some()
+                    || resource_debit.is_some();
+                if track_usage {
+                    tech_spend_plan = Some(TechniqueSpendPlan {
+                        actor_id: cid.clone(),
+                        technique_name: tech.name.clone(),
+                        world_hours: now_hours,
+                        encounter_ctx: active_enc,
+                        resource_debit,
+                        track_usage,
+                    });
+                }
+            }
         }
 
         let (final_dc, dc_breakdown) = resolve_dc(
@@ -235,6 +398,63 @@ impl CampaignEngine {
             location_id.clone(),
         )?;
         res.dc_breakdown = dc_breakdown;
+
+        if !req.dry_run {
+            if let Some(plan) = tech_spend_plan {
+                let mut spend_summary_parts: Vec<String> = Vec::new();
+                let mut spent_pair: Option<(String, i64)> = None;
+                if let Some((ref pool_key, cost_amt, old_cur, max_val)) = plan.resource_debit {
+                    let _ = self.modify_resource(
+                        &plan.actor_id,
+                        pool_key,
+                        Some(-cost_amt),
+                        None,
+                        None,
+                        None,
+                        &format!("Technique '{}'", plan.technique_name),
+                    )?;
+                    let remaining = (old_cur - cost_amt).max(0);
+                    spend_summary_parts.push(format!(
+                        "Spent {cost_amt} {pool_key} ({remaining}/{max_val} remaining)"
+                    ));
+                    spent_pair = Some((pool_key.clone(), cost_amt));
+                }
+                if plan.track_usage {
+                    let _ = self.db.append_event_causal(
+                        location_id.clone(),
+                        vec![plan.actor_id.clone()],
+                        format!(
+                            "Invoked technique '{}' ({})",
+                            plan.technique_name,
+                            if spend_summary_parts.is_empty() {
+                                "cooldown recorded".to_string()
+                            } else {
+                                spend_summary_parts.join("; ")
+                            }
+                        ),
+                        EventPayload::TechniqueUsed {
+                            character_id: plan.actor_id.clone(),
+                            technique_name: plan.technique_name.clone(),
+                            world_hours: plan.world_hours,
+                            encounter_id: plan.encounter_ctx.as_ref().map(|(id, _)| id.clone()),
+                            encounter_round: plan.encounter_ctx.as_ref().map(|(_, r)| *r),
+                            resource_spent: spent_pair,
+                            reason: res.action.clone(),
+                        },
+                        EventCausalMeta {
+                            actor_id: Some(plan.actor_id.clone()),
+                            causal_event_ids: req.causal_event_ids.clone(),
+                            visibility: req.visibility.clone(),
+                        },
+                    )?;
+                    res.technique_cost_paid = Some(if spend_summary_parts.is_empty() {
+                        format!("Invoked '{}' (cooldown started)", plan.technique_name)
+                    } else {
+                        spend_summary_parts.join("; ")
+                    });
+                }
+            }
+        }
 
         if !req.dry_run && req.log_to_ledger {
             let mut affected = Vec::new();

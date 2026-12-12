@@ -91,9 +91,13 @@ impl CampaignEngine {
             }
         }
         if from_bal < amount {
-            bail!(
-                "Insufficient {curr} funds for '{from}': has {from_bal}, attempted to transfer {amount}"
-            );
+            return Err(crate::diegetic::insufficient_funds(
+                &from,
+                &curr,
+                from_bal,
+                amount,
+                "currency transfer",
+            ));
         }
         let to_bal = self.db.get_currency_balance(&to, &curr)?;
         let new_from = from_bal - amount;
@@ -166,9 +170,13 @@ impl CampaignEngine {
             }
         }
         if buyer_bal < total_buyer_cost {
-            bail!(
-                "Transaction rejected (atomic guard): '{buyer}' has {buyer_bal} {curr}, needs {total_buyer_cost} ({amount} + {tax_amt} tax). No money or items were modified."
-            );
+            return Err(crate::diegetic::insufficient_funds(
+                &buyer,
+                &curr,
+                buyer_bal,
+                total_buyer_cost,
+                &format!("transaction {amount} + {tax_amt} tax"),
+            ));
         }
 
         // Perform atomic balance updates
@@ -552,6 +560,7 @@ impl CampaignEngine {
                 duration: format!("{} days remaining", inj.recovery_days_remaining),
                 source: inj.body_location.clone(),
                 notes: inj.notes.clone(),
+                ..Default::default()
             },
         )?;
 

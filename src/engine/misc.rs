@@ -241,4 +241,97 @@ impl CampaignEngine {
             recv_parts.join(", ")
         )))
     }
+
+    /// Pure in-memory simulation of `try_make_currency_change` against a cloned balance map.
+    /// Used during routine validation so affordability checks never mutate SQLite balances.
+    pub(crate) fn simulate_currency_change_in_memory(
+        balances: &mut std::collections::BTreeMap<String, i64>,
+        ruleset: &RulesetProfile,
+        target_currency: &str,
+        needed_amount: i64,
+    ) -> bool {
+        if needed_amount <= 0 {
+            return true;
+        }
+        let cur_target_bal = balances.get(target_currency).copied().unwrap_or(0);
+        if cur_target_bal >= needed_amount {
+            return true;
+        }
+        let Some(&target_rate) = ruleset.currency_rates.get(target_currency) else {
+            return false;
+        };
+        if target_rate <= 0 {
+            return false;
+        }
+        let fam = currency_family(target_currency);
+        let mut other_coins: Vec<(String, i64, i64)> = balances
+            .iter()
+            .filter(|(c, &amt)| {
+                amt > 0
+                    && c.as_str() != target_currency
+                    && currency_family(c) == fam
+                    && ruleset.currency_rates.get(c.as_str()).copied().unwrap_or(0) > 0
+            })
+            .map(|(c, &amt)| {
+                let r = ruleset.currency_rates[c.as_str()];
+                (c.clone(), amt, r)
+            })
+            .collect();
+        if other_coins.is_empty() {
+            return false;
+        }
+        let deficit_target = needed_amount - cur_target_bal;
+        let deficit_base: i128 = (deficit_target as i128) * (target_rate as i128);
+        let other_total_base: i128 = other_coins
+            .iter()
+            .map(|(_, amt, r)| (*amt as i128) * (*r as i128))
+            .sum();
+        if other_total_base < deficit_base {
+            return false;
+        }
+        other_coins.sort_by_key(|(_, _, r)| *r);
+        let mut gathered_base: i128 = 0;
+        let mut updated_others: Vec<(String, i64)> = Vec::new();
+        for (coin_name, avail, rate) in other_coins {
+            if gathered_base >= deficit_base {
+                break;
+            }
+            let still_needed_base = deficit_base - gathered_base;
+            let rate_128 = rate as i128;
+            let needed_units =
+                ((still_needed_base + rate_128 - 1) / rate_128).min(avail as i128) as i64;
+            if needed_units > 0 {
+                gathered_base += (needed_units as i128) * rate_128;
+                updated_others.push((coin_name, avail - needed_units));
+            }
+        }
+        if gathered_base < deficit_base {
+            return false;
+        }
+        let target_rate_128 = target_rate as i128;
+        let added_target = (gathered_base / target_rate_128) as i64;
+        let remainder_base = (gathered_base % target_rate_128) as i64;
+        let base_unit_key: Option<String> = if remainder_base > 0 {
+            let found = ruleset
+                .currency_rates
+                .iter()
+                .find(|(k, &r)| r == 1 && currency_family(k) == fam)
+                .map(|(k, _)| k.clone());
+            if found.is_none() {
+                return false;
+            }
+            found
+        } else {
+            None
+        };
+        for (coin_name, new_amt) in updated_others {
+            balances.insert(coin_name, new_amt);
+        }
+        balances.insert(target_currency.to_string(), cur_target_bal + added_target);
+        if let Some(bkey) = base_unit_key {
+            let cur_b = balances.get(&bkey).copied().unwrap_or(0);
+            balances.insert(bkey, cur_b + remainder_base);
+        }
+        true
+    }
 }

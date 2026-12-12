@@ -190,7 +190,13 @@ pub fn evaluate_live_signals(
         by_dedup.entry(norm.dedup_key.clone()).or_insert(norm);
     };
 
-    let econ_map = db.list_item_economics_map().unwrap_or_default();
+    let econ_map = match db.list_item_economics_map() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("[chronicle-signals] Failed to load item_economics map during signal evaluation: {e}");
+            std::collections::BTreeMap::new()
+        }
+    };
 
     // 1. Character-level live checks (PCs + scene-focused characters)
     for (cid, cp) in all_chars {
@@ -418,7 +424,7 @@ pub fn evaluate_live_signals(
                 dedup_key: format!("encumbrance:{cid}:{}", enc.load_tier),
                 code: "HEAVY_ENCUMBRANCE".to_string(),
                 severity: if enc.load_tier == "overloaded" { "critical" } else { "warning" }.to_string(),
-                category: "economy".to_string(),
+                category: "encumbrance".to_string(),
                 title: format!(
                     "{} — {} Load ({:.1}/{:.1} kg)",
                     cp.baseline.name,

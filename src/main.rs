@@ -135,6 +135,9 @@ enum Commands {
         /// Optional at-rest encryption key for `gm_secret` content in SQLite (also reads CHRONICLE_SECRET_KEY)
         #[arg(long = "secret-key")]
         secret_key: Option<String>,
+        /// Optional default provenance actor_id stamped on events with no explicit actor (e.g. "director"; also reads CHRONICLE_DEFAULT_ACTOR_ID)
+        #[arg(long = "actor-id")]
+        actor_id: Option<String>,
     },
 
     /// Multi-dimensional 'Search By' queries across Characters, Places, Lore, Texts, Attachments, Events, Relations, or Everything.
@@ -294,6 +297,9 @@ enum Commands {
         /// Optional path to a UTF-8 JSON file containing tool args (or an array of `{tool, args}` steps when name == "batch")
         #[arg(long)]
         args_file: Option<PathBuf>,
+        /// Optional default provenance actor_id stamped on events with no explicit actor (e.g. "director"; also reads CHRONICLE_DEFAULT_ACTOR_ID)
+        #[arg(long = "actor-id")]
+        actor_id: Option<String>,
     },
 }
 
@@ -738,6 +744,7 @@ fn run_cli() -> Result<()> {
             scoped_token,
             audit_key,
             secret_key,
+            actor_id,
         } => {
             if let Some(ref tp) = tool_profile {
                 chronicle::mcp::set_active_tool_profile(Some(
@@ -798,6 +805,11 @@ fn run_cli() -> Result<()> {
                 if let Some(ref sk) = secret_key {
                     if !sk.trim().is_empty() {
                         engine.db().set_secret_key(Some(sk.as_bytes().to_vec()));
+                    }
+                }
+                if let Some(ref aid) = actor_id {
+                    if !aid.trim().is_empty() {
+                        engine.db().set_default_actor_id(Some(aid.clone()));
                     }
                 }
                 run_mcp_stdio(&engine)?;
@@ -1164,8 +1176,14 @@ fn run_cli() -> Result<()> {
             name,
             args,
             args_file,
+            actor_id,
         } => {
             let engine = CampaignEngine::open_initialized(&campaign)?;
+            if let Some(ref aid) = actor_id {
+                if !aid.trim().is_empty() {
+                    engine.db().set_default_actor_id(Some(aid.clone()));
+                }
+            }
             let parsed: serde_json::Value = if let Some(path) = args_file {
                 let raw = std::fs::read_to_string(&path)?;
                 serde_json::from_str(&raw)?

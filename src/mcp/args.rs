@@ -45,6 +45,20 @@ pub(crate) fn opt_bounded_i64(args: &Value, key: &str, min: i64, max: i64) -> Re
     Ok(Some(n))
 }
 
+pub(crate) fn opt_seed(args: &Value, key: &str) -> Result<Option<u64>> {
+    let Some(v) = args.get(key) else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    v.as_u64().map(Some).ok_or_else(|| {
+        anyhow!(
+            "Parameter '{key}' must be a non-negative integer (u64); got {v}."
+        )
+    })
+}
+
 pub(crate) fn opt_i64_vec(args: &Value, key: &str) -> Vec<i64> {
     args.get(key)
         .and_then(|v| v.as_array())

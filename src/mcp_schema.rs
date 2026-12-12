@@ -126,6 +126,8 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "duration",
             "source",
             "notes",
+            "modifier",
+            "modifier_scopes",
             "reason",
         ],
         "upsert_character_skill" => &[
@@ -163,6 +165,10 @@ fn extra_runtime_keys(tool: &str) -> &'static [&'static str] {
             "mastery",
             "cost",
             "cooldown",
+            "cost_resource",
+            "cost_amount",
+            "cooldown_hours",
+            "cooldown_rounds",
             "effect",
             "description",
             "progression_track_id",
@@ -1353,7 +1359,7 @@ pub fn describe_domain_help(
             groups.insert("2_vitals_stats_and_abilities", json!([
                 "resource(character_id, resource, delta?|set_current?|set_max?, unit?, remove?, reason?)",
                 "stat(character_id, stat, delta?|set_value?, reason?)",
-                "condition(sub_action=add|remove, character_id, name, kind?, severity?, duration?, source?, notes?)",
+                "condition(sub_action=add|remove, character_id, name, kind?, severity?, duration?, source?, modifier?, modifier_scopes?, notes?)",
                 "skill(character_id, name, category?, rank?, governing_stat?, delta_xp?|set_xp?)",
                 "technique(character_id, name, tier?, mastery?, cost?, effect?, progression_track_id?, source_text_id?)",
                 "goal(character_id, goal)"

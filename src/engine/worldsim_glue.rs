@@ -26,8 +26,11 @@ impl CampaignEngine {
         }
         self.with_deferred_compile(|_| {
             let base_seed = seed.unwrap_or_else(|| rand::thread_rng().gen::<u64>());
+            // Whole-day billing semantics: partial-day spans round up via ceil(hours / 24)
+            // (minimum 1 day) for injury recovery, market drift, and faction upkeep.
             let days = ((duration_hours as f64) / 24.0).ceil().max(1.0) as i64;
             let mut sub_events = Vec::new();
+            let mut tick_errors: Vec<String> = Vec::new();
 
             // 1. Advance World Clock (without premature NPC tick; Step 6 orchestrates NPC movements once)
             let (new_clock, season_changed, clock_ev) = self.advance_time_no_npc_tick(
@@ -41,12 +44,19 @@ impl CampaignEngine {
             let mut weather_updates = std::collections::BTreeMap::new();
             if tick_weather {
                 for (idx, pid) in place_ids.iter().enumerate() {
-                    if let Ok((w, wev)) = self.advance_place_weather(
+                    match self.advance_place_weather(
                         pid,
                         Some(base_seed.wrapping_add((idx as u64).wrapping_mul(0x9E37))),
                     ) {
-                        weather_updates.insert(slugify(pid), w);
-                        sub_events.push(wev.seq);
+                        Ok((w, wev)) => {
+                            weather_updates.insert(slugify(pid), w);
+                            sub_events.push(wev.seq);
+                        }
+                        Err(e) => {
+                            let msg = format!("weather({pid}): {e}");
+                            eprintln!("[chronicle-tick] {msg}");
+                            tick_errors.push(msg);
+                        }
                     }
                 }
             }
@@ -55,9 +65,16 @@ impl CampaignEngine {
             let mut recovery_updates = std::collections::BTreeMap::new();
             if tick_recovery {
                 for cid in character_ids {
-                    if let Ok(injs) = self.advance_injury_recovery(cid, days) {
-                        if !injs.is_empty() {
-                            recovery_updates.insert(slugify(cid), injs);
+                    match self.advance_injury_recovery(cid, days) {
+                        Ok(injs) => {
+                            if !injs.is_empty() {
+                                recovery_updates.insert(slugify(cid), injs);
+                            }
+                        }
+                        Err(e) => {
+                            let msg = format!("recovery({cid}): {e}");
+                            eprintln!("[chronicle-tick] {msg}");
+                            tick_errors.push(msg);
                         }
                     }
                 }
@@ -75,8 +92,13 @@ impl CampaignEngine {
                         }
                         mkt.updated_at_world_time = new_clock.format_short();
                         self.db.upsert_market(&mkt)?;
-                        if let Ok(rep) = self.get_market_prices(&rpid) {
-                            market_reports.push(rep);
+                        match self.get_market_prices(&rpid) {
+                            Ok(rep) => market_reports.push(rep),
+                            Err(e) => {
+                                let msg = format!("market_prices({rpid}): {e}");
+                                eprintln!("[chronicle-tick] {msg}");
+                                tick_errors.push(msg);
+                            }
                         }
                     }
                 }
@@ -86,37 +108,54 @@ impl CampaignEngine {
             let mut dossiers = Vec::new();
             let mut upkeep_applied = Vec::new();
             for fid in faction_ids {
-                if let Ok(fac) = self.get_faction(fid) {
-                    if tick_upkeep && !fac.members.is_empty() {
-                        let drain = (fac.members.len() as i64) * days;
-                        for key in ["rations", "grain", "food", "supplies"] {
-                            if fac.resources.contains_key(key) {
-                                let cur = fac.resources[key];
-                                let actual = drain.min(cur);
-                                if actual > 0 {
-                                    let _ = self.modify_faction_resource(
-                                        &fac.id,
-                                        key,
-                                        -actual,
-                                        false,
-                                        &format!("Routine upkeep ({days}d)"),
-                                    );
-                                    upkeep_applied.push(format!("{}: -{actual} {key}", fac.id));
+                match self.get_faction(fid) {
+                    Ok(fac) => {
+                        if tick_upkeep && !fac.members.is_empty() {
+                            let drain = (fac.members.len() as i64) * days;
+                            for key in ["rations", "grain", "food", "supplies"] {
+                                if fac.resources.contains_key(key) {
+                                    let cur = fac.resources[key];
+                                    let actual = drain.min(cur);
+                                    if actual > 0 {
+                                        if let Err(e) = self.modify_faction_resource(
+                                            &fac.id,
+                                            key,
+                                            -actual,
+                                            false,
+                                            &format!("Routine upkeep ({days}d)"),
+                                        ) {
+                                            let msg = format!("faction_upkeep({}, {key}): {e}", fac.id);
+                                            eprintln!("[chronicle-tick] {msg}");
+                                            tick_errors.push(msg);
+                                        } else {
+                                            upkeep_applied.push(format!("{}: -{actual} {key}", fac.id));
+                                        }
+                                    }
+                                    break;
                                 }
-                                break;
+                            }
+                        }
+                        if prepare_dossiers {
+                            match self.prepare_autonomy_dossier(
+                                "faction",
+                                Some(&fac.id),
+                                &[],
+                                duration_hours,
+                                fac.territory.first().map(|s| s.as_str()),
+                            ) {
+                                Ok(d) => dossiers.push(d),
+                                Err(e) => {
+                                    let msg = format!("dossier({}): {e}", fac.id);
+                                    eprintln!("[chronicle-tick] {msg}");
+                                    tick_errors.push(msg);
+                                }
                             }
                         }
                     }
-                    if prepare_dossiers {
-                        if let Ok(d) = self.prepare_autonomy_dossier(
-                            "faction",
-                            Some(&fac.id),
-                            &[],
-                            duration_hours,
-                            fac.territory.first().map(|s| s.as_str()),
-                        ) {
-                            dossiers.push(d);
-                        }
+                    Err(e) => {
+                        let msg = format!("faction({fid}): {e}");
+                        eprintln!("[chronicle-tick] {msg}");
+                        tick_errors.push(msg);
                     }
                 }
             }
@@ -206,6 +245,28 @@ impl CampaignEngine {
                     visibility: "public".to_string(),
                 },
             )?;
+            if !tick_errors.is_empty() {
+                let _ = self.emit_signal(EngineSignal {
+                    id: String::new(),
+                    dedup_key: format!("tick_partial_failure:{}", master_ev.seq),
+                    code: "TICK_PARTIAL_FAILURE".to_string(),
+                    severity: "warning".to_string(),
+                    category: "world".to_string(),
+                    title: format!("World Tick Partial Failure ({} error(s))", tick_errors.len()),
+                    summary: tick_errors.join("; "),
+                    entity_ids: vec![],
+                    location_id: place_ids.first().map(|s| slugify(s)),
+                    suggested_actions: vec![
+                        "Inspect failing place/character/faction IDs and run admin(op='diagnose')."
+                            .to_string(),
+                    ],
+                    visibility: "gm_secret".to_string(),
+                    status: "active".to_string(),
+                    source_event_seq: Some(master_ev.seq),
+                    created_at_world_time: new_clock.format_short(),
+                    updated_at_world_time: new_clock.format_short(),
+                });
+            }
             self.maybe_compile()?;
             let active_signals = self
                 .list_active_signals(Some("gm"), place_ids.first().map(String::as_str), character_ids, true)
@@ -222,6 +283,7 @@ impl CampaignEngine {
                 "overdue_obligations": overdue_obligations,
                 "rumor_ripples": rumor_ripples,
                 "autonomy_dossiers": dossiers,
+                "tick_errors": tick_errors,
                 "signals": active_signals
             }))
         })

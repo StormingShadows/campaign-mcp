@@ -333,48 +333,87 @@ impl CampaignEngine {
                     }
                 }
             }
-            if guard_fail.is_none() {
-                for (curr, min_amt) in &r.min_currency {
-                    let cur_key = normalize_currency_key(curr);
-                    let mut bal = self.db.get_currency_balance(&cid, &cur_key)?;
-                    if bal < *min_amt
-                        && self
-                            .try_make_currency_change(&cid, &cur_key, *min_amt, now_str)?
-                            .is_some()
-                    {
-                        bal = self.db.get_currency_balance(&cid, &cur_key)?;
-                    }
-                    if bal < *min_amt {
-                        guard_fail = Some(format!(
-                            "Insufficient {cur_key} reserve (has {bal}, requires {min_amt})"
-                        ));
-                        break;
-                    }
-                }
-            }
-
-            // Check negative currency_deltas affordability across cycles
+            // Validate min_currency and negative currency_deltas purely in-memory
+            // (never mutate DB balances via auto-change during validation!).
+            let needs_currency_check = guard_fail.is_none()
+                && (!r.min_currency.is_empty()
+                    || r.currency_deltas.values().any(|d| *d < 0));
             let mut eff_cycles = cycles;
-            if guard_fail.is_none() {
-                for (curr, delta) in &r.currency_deltas {
-                    if *delta < 0 {
-                        let cost_per = delta.unsigned_abs() as i64;
-                        let total_cost = cost_per.saturating_mul(eff_cycles as i64);
+            if needs_currency_check {
+                let ruleset = self.get_ruleset_profile_or_default(None)?;
+                let initial_balances = self.db.list_currency_balances(&cid)?;
+
+                if !r.min_currency.is_empty() {
+                    let mut sim = initial_balances.clone();
+                    for (curr, min_amt) in &r.min_currency {
                         let cur_key = normalize_currency_key(curr);
-                        let mut bal = self.db.get_currency_balance(&cid, &cur_key)?;
-                        if bal < total_cost {
-                            let _ =
-                                self.try_make_currency_change(&cid, &cur_key, total_cost, now_str);
-                            bal = self.db.get_currency_balance(&cid, &cur_key)?;
-                        }
-                        let affordable = (bal.max(0) / cost_per.max(1)) as u64;
-                        if affordable == 0 {
+                        Self::simulate_currency_change_in_memory(
+                            &mut sim,
+                            &ruleset,
+                            &cur_key,
+                            *min_amt,
+                        );
+                        let bal = sim.get(&cur_key).copied().unwrap_or(0);
+                        if bal < *min_amt {
                             guard_fail = Some(format!(
-                                "Insufficient {cur_key} to pay routine cost ({cost_per} {cur_key}/cycle; balance {bal})"
+                                "Insufficient {cur_key} reserve (has {bal}, requires {min_amt})"
                             ));
                             break;
                         }
-                        eff_cycles = eff_cycles.min(affordable);
+                    }
+                }
+
+                // Determine maximum simultaneously affordable cycles in 0..=cycles without DB writes
+                if guard_fail.is_none() {
+                    let neg_costs: Vec<(String, i64)> = r
+                        .currency_deltas
+                        .iter()
+                        .filter(|(_, d)| **d < 0)
+                        .map(|(c, d)| (normalize_currency_key(c), d.unsigned_abs() as i64))
+                        .collect();
+                    if !neg_costs.is_empty() {
+                        let can_pay_cycles = |k: u64| -> std::result::Result<(), (String, i64, i64)> {
+                            let mut sim = initial_balances.clone();
+                            for (cur_key, cost_per) in &neg_costs {
+                                let total_cost = cost_per.saturating_mul(k as i64);
+                                Self::simulate_currency_change_in_memory(
+                                    &mut sim,
+                                    &ruleset,
+                                    cur_key,
+                                    total_cost,
+                                );
+                                let bal = sim.get(cur_key).copied().unwrap_or(0);
+                                if bal < total_cost {
+                                    return Err((cur_key.clone(), *cost_per, bal));
+                                }
+                                sim.insert(cur_key.clone(), bal - total_cost);
+                            }
+                            Ok(())
+                        };
+
+                        if can_pay_cycles(cycles).is_err() {
+                            match can_pay_cycles(1) {
+                                Err((cur_key, cost_per, bal)) => {
+                                    guard_fail = Some(format!(
+                                        "Insufficient {cur_key} to pay routine cost ({cost_per} {cur_key}/cycle; balance {bal})"
+                                    ));
+                                }
+                                Ok(()) => {
+                                    // Binary search highest affordable k in 1..cycles
+                                    let mut lo: u64 = 1;
+                                    let mut hi: u64 = cycles.saturating_sub(1);
+                                    while lo < hi {
+                                        let mid = lo + (hi - lo + 1) / 2;
+                                        if can_pay_cycles(mid).is_ok() {
+                                            lo = mid;
+                                        } else {
+                                            hi = mid - 1;
+                                        }
+                                    }
+                                    eff_cycles = lo;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -564,9 +603,40 @@ impl CampaignEngine {
                 }
             }
 
+            // Advance anchor by full elapsed cycles (preventing retroactive backlog bursts)
+            // and emit a shortfall signal if only a subset of elapsed cycles were affordable.
             r.last_tick_total_hours = Some(anchor + (cycles * cadence) as i64);
             r.updated_at_world_time = now_str.to_string();
             self.db.upsert_routine(&r)?;
+
+            if eff_cycles < cycles {
+                let skipped = cycles - eff_cycles;
+                let _ = self.emit_signal(crate::signals::EngineSignal {
+                    id: String::new(),
+                    dedup_key: format!("routine_shortfall:{}", r.id),
+                    code: "ROUTINE_SHORTFALL".to_string(),
+                    severity: "warning".to_string(),
+                    category: "routine".to_string(),
+                    title: format!("Routine Shortfall: '{}' ({})", r.name, proj.baseline.name),
+                    summary: format!(
+                        "Paid {eff_cycles}/{cycles} elapsed cycle(s) for '{}'; {skipped} unaffordable cycle(s) skipped due to insufficient funds.",
+                        r.name
+                    ),
+                    entity_ids: vec![cid.clone()],
+                    location_id: proj.current.current_location.clone(),
+                    suggested_actions: vec![
+                        "Replenish funds or adjust routine costs if arrears/consequences should follow."
+                            .to_string(),
+                    ],
+                    visibility: routine_sig_vis.to_string(),
+                    status: "active".to_string(),
+                    source_event_seq: None,
+                    created_at_world_time: now_str.to_string(),
+                    updated_at_world_time: now_str.to_string(),
+                });
+            } else {
+                let _ = self.db.delete_signal(&format!("routine_shortfall:{}", r.id));
+            }
 
             if !applied_parts.is_empty() {
                 let digest = format!(
@@ -927,6 +997,7 @@ impl CampaignEngine {
                             uc.source.clone()
                         },
                         notes: uc.notes.clone(),
+                        ..Default::default()
                     },
                 )?;
                 changes.push(format!("Condition: {} ({})", uc.name, uc.severity));

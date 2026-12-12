@@ -215,12 +215,11 @@ impl CampaignEngine {
             forced_march,
         )?;
         if !plan.viable {
-            bail!(
-                "Cannot advance travel from '{}' to '{}': no passable route exists (blocked: {:?})",
-                plan.from_place_id,
-                plan.to_place_id,
-                plan.rerouted_around
-            );
+            return Err(crate::diegetic::route_impassable(
+                &plan.from_place_id,
+                &plan.to_place_id,
+                &format!("blocked: {:?}", plan.rerouted_around),
+            ));
         }
 
         // Validate & deduct tolls atomically before moving!

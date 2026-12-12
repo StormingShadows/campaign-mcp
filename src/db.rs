@@ -75,6 +75,9 @@ pub struct CampaignDb {
     audit_key: std::cell::RefCell<Option<Vec<u8>>>,
     /// Optional at-rest encryption key for `gm_secret` content (P3; from `--secret-key` / `CHRONICLE_SECRET_KEY`).
     secret_key: std::cell::RefCell<Option<Vec<u8>>>,
+    /// Optional default provenance `actor_id` stamped onto events whose `EventCausalMeta.actor_id`
+    /// is `None` (C2; from `--actor-id` / `CHRONICLE_DEFAULT_ACTOR_ID`, e.g. `"director"`).
+    default_actor_id: std::cell::RefCell<Option<String>>,
 }
 
 /// A backing-file rename the engine layer must undo on disk after `rollback_to_seq`
@@ -135,6 +138,10 @@ impl CampaignDb {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.into_bytes());
+        let env_actor = std::env::var("CHRONICLE_DEFAULT_ACTOR_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let db = Self {
             conn,
             db_path: db_path.to_path_buf(),
@@ -142,6 +149,7 @@ impl CampaignDb {
             chain_report_cache: std::cell::RefCell::new(None),
             audit_key: std::cell::RefCell::new(env_audit),
             secret_key: std::cell::RefCell::new(env_secret),
+            default_actor_id: std::cell::RefCell::new(env_actor),
         };
         db.init_schema()?;
         Ok(db)
@@ -162,6 +170,16 @@ impl CampaignDb {
 
     pub fn has_secret_key(&self) -> bool {
         self.secret_key.borrow().is_some()
+    }
+
+    pub fn set_default_actor_id(&self, actor_id: Option<String>) {
+        *self.default_actor_id.borrow_mut() = actor_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+
+    pub fn default_actor_id(&self) -> Option<String> {
+        self.default_actor_id.borrow().clone()
     }
 
     /// Encrypts a `gm_secret` field if a secret key is configured; otherwise returns as-is.
@@ -811,6 +829,12 @@ impl CampaignDb {
                 "CREATE INDEX IF NOT EXISTS idx_events_prev_hash_plain ON events(prev_hash);",
             );
         }
+        // B5: ensure any legacy gm_secret events are absent from events_fts so direct
+        // FTS queries can never leak sealed event summaries or payload JSON.
+        let _ = self.conn.execute(
+            "DELETE FROM events_fts WHERE seq IN (SELECT seq FROM events WHERE LOWER(visibility) = 'gm_secret')",
+            [],
+        );
         Ok(())
     }
 
@@ -1137,6 +1161,13 @@ impl CampaignDb {
             causal.visibility.trim().to_string()
         };
 
+        let effective_actor_id = causal
+            .actor_id
+            .clone()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.default_actor_id.borrow().clone());
+
         let affected_json = serde_json::to_string(&dedup)?;
         let payload_json = serde_json::to_string(&payload)?;
         let causal_json = serde_json::to_string(&dedup_parents)?;
@@ -1164,7 +1195,7 @@ impl CampaignDb {
                 &summary,
                 &payload_json,
                 &affected_json,
-                causal.actor_id.as_deref().unwrap_or(""),
+                effective_actor_id.as_deref().unwrap_or(""),
                 &causal_json,
                 &visibility,
             );
@@ -1190,7 +1221,7 @@ impl CampaignDb {
                     payload_json,
                     prev_hash,
                     hash,
-                    causal.actor_id,
+                    effective_actor_id,
                     causal_json,
                     visibility,
                     hmac_sig,
@@ -1212,10 +1243,14 @@ impl CampaignDb {
                 )?;
             }
 
-            self.conn.execute(
-                "INSERT INTO events_fts (seq, world_time, summary, details) VALUES (?1, ?2, ?3, ?4)",
-                params![seq, world_time, summary, payload_json],
-            )?;
+            // B5: never index gm_secret events into events_fts (mirrors lore_fts sealing);
+            // GM-scope searches scan `events` directly via `list_gm_secret_events`.
+            if !visibility.eq_ignore_ascii_case("gm_secret") {
+                self.conn.execute(
+                    "INSERT INTO events_fts (seq, world_time, summary, details) VALUES (?1, ?2, ?3, ?4)",
+                    params![seq, world_time, summary, payload_json],
+                )?;
+            }
 
             Ok(WorldEvent {
                 seq,
@@ -1228,7 +1263,7 @@ impl CampaignDb {
                 payload,
                 prev_hash,
                 hash,
-                actor_id: causal.actor_id,
+                actor_id: effective_actor_id,
                 causal_event_ids: dedup_parents,
                 visibility,
             })
@@ -2271,11 +2306,30 @@ impl CampaignDb {
                     e.actor_id, e.causal_event_ids_json, e.visibility
              FROM events_fts f
              JOIN events e ON e.seq = f.seq
-             WHERE events_fts MATCH ?1
+             WHERE events_fts MATCH ?1 AND LOWER(e.visibility) != 'gm_secret'
              ORDER BY bm25(events_fts)
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![fts_query, limit as i64], row_to_event)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Lists only `gm_secret` events (used by GM-scope search fallback since `events_fts`
+    /// intentionally excludes `gm_secret` events).
+    pub fn list_gm_secret_events(&self) -> Result<Vec<WorldEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT seq, session_number, world_time, real_timestamp, location_id,
+                    affected_entities_json, summary, payload_json, prev_hash, hash,
+                    actor_id, causal_event_ids_json, visibility
+             FROM events
+             WHERE LOWER(visibility) = 'gm_secret'
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_event)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -4874,20 +4928,20 @@ impl CampaignDb {
             bail!("Invalid rollback sequence {to_seq}. Valid range is 1..={max_seq}.");
         }
 
-        // Flush WAL and save backup copy first
+        // Save an atomic point-in-time backup via VACUUM INTO (safe under WAL concurrency)
+        let dir = self.db_path.parent().unwrap_or_else(|| Path::new("."));
+        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let mut backup_path = dir.join(format!("campaign.backup-before-rollback-seq-{to_seq}-{stamp}.db"));
+        let mut n = 1u32;
+        while backup_path.exists() {
+            backup_path = dir.join(format!("campaign.backup-before-rollback-seq-{to_seq}-{stamp}-{n}.db"));
+            n += 1;
+            if n > 999 {
+                bail!("Cannot find a free rollback backup filename in {}", dir.display());
+            }
+        }
         self.conn
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        let backup_name = format!(
-            "campaign.backup-before-rollback-seq-{}-{}.db",
-            to_seq,
-            Utc::now().format("%Y%m%dT%H%M%SZ")
-        );
-        let backup_path = self
-            .db_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(backup_name);
-        std::fs::copy(&self.db_path, &backup_path)?;
+            .execute("VACUUM INTO ?1", params![backup_path.to_string_lossy()])?;
 
         // Inspect all events before and after `to_seq` so we can cleanly unwind
         // lore, texts, carryable items, entity histories, and attachments created after `to_seq`.
@@ -5402,7 +5456,9 @@ impl CampaignDb {
             self.conn.execute_batch(
                 "DELETE FROM lore_fts;
                  INSERT INTO lore_fts (id, title, category, summary, body, keywords, tags)
-                   SELECT id, title, category, summary, body, keywords_json, tags_json FROM lore_entries;
+                   SELECT id, title, category, summary,
+                          CASE WHEN LOWER(visibility) = 'gm_secret' THEN '' ELSE body END,
+                          keywords_json, tags_json FROM lore_entries;
                  DELETE FROM story_texts_fts;
                  INSERT INTO story_texts_fts (id, title, medium, subject, author, language, summary, content, mechanics, keywords, tags)
                    SELECT id, title, medium, subject, author, language, summary, content, mechanics_json, keywords_json, tags_json FROM story_texts;
@@ -5417,7 +5473,8 @@ impl CampaignDb {
                    SELECT id, entity_id, entity_kind, era_or_date, title, details, significance FROM entity_histories;
                  DELETE FROM events_fts;
                  INSERT INTO events_fts (seq, world_time, summary, details)
-                   SELECT seq, world_time, summary, payload_json FROM events;
+                   SELECT seq, world_time, summary, payload_json FROM events
+                   WHERE LOWER(visibility) != 'gm_secret';
                  DELETE FROM knowledge_claims_fts;
                  DELETE FROM factions_fts;",
             )?;

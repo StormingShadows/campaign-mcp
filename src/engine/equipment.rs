@@ -519,6 +519,7 @@ impl CampaignEngine {
                             duration: "While wearing ill-fitting clothes".to_string(),
                             source: "Equipped Apparel Fit".to_string(),
                             notes: desired_notes,
+                            ..Default::default()
                         },
                     );
                 }
@@ -551,6 +552,15 @@ impl CampaignEngine {
                             duration: "While wearing tight/outgrown clothes".to_string(),
                             source: "Equipped Apparel Fit".to_string(),
                             notes: desired_notes,
+                            modifier: Some(pen),
+                            modifier_scopes: vec![
+                                "concentration".to_string(),
+                                "meditation".to_string(),
+                                "wisdom".to_string(),
+                                "stealth".to_string(),
+                                "sleep".to_string(),
+                                "rest".to_string(),
+                            ],
                         },
                     );
                 }
@@ -564,6 +574,15 @@ impl CampaignEngine {
                             duration: "Until rested".to_string(),
                             source: "Prolonged Tight Garment Wear".to_string(),
                             notes: "-1 [scope: concentration, meditation, wisdom, stealth, sleep, rest] Lingering red welt lines and chafed soreness from hours spent in tight or outgrown clothes; persists after unequipping until rested.".to_string(),
+                            modifier: Some(-1),
+                            modifier_scopes: vec![
+                                "concentration".to_string(),
+                                "meditation".to_string(),
+                                "wisdom".to_string(),
+                                "stealth".to_string(),
+                                "sleep".to_string(),
+                                "rest".to_string(),
+                            ],
                         },
                     );
                 }
@@ -981,21 +1000,16 @@ impl CampaignEngine {
             .find(|i| i.name.eq_ignore_ascii_case(item_name))
             .cloned()
             .ok_or_else(|| {
-                anyhow!(
-                    "{} does not possess item '{}'",
-                    from_proj.baseline.name,
-                    item_name
-                )
+                crate::diegetic::item_not_possessed(&from_proj.baseline.name, item_name)
             })?;
 
         if existing.quantity < quantity {
-            bail!(
-                "{} only has {}x '{}', cannot transfer {}",
-                from_proj.baseline.name,
+            return Err(crate::diegetic::insufficient_item_quantity(
+                &from_proj.baseline.name,
+                &existing.name,
                 existing.quantity,
-                existing.name,
-                quantity
-            );
+                quantity,
+            ));
         }
 
         let reason_from = if reason.is_empty() {

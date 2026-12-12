@@ -43,29 +43,51 @@ pub(crate) fn tool_upsert_ruleset_profile(
             if let Some(ff) = opt_str(args, "fail_forward_table") {
                 p.fail_forward_table = Some(ff);
             }
-            if let Some(extra_skills) = args.get("skill_table").and_then(|v| {
-                serde_json::from_value::<
+            let mut parse_errors: Vec<String> = Vec::new();
+            if let Some(v) = args.get("skill_table").filter(|v| !v.is_null()) {
+                match serde_json::from_value::<
                     std::collections::BTreeMap<String, crate::mechanics::SkillDefinition>,
                 >(v.clone())
-                .ok()
-            }) {
-                for (k, v) in extra_skills {
-                    p.skill_table.insert(slugify(&k), v);
+                {
+                    Ok(extra_skills) => {
+                        for (k, v) in extra_skills {
+                            p.skill_table.insert(slugify(&k), v);
+                        }
+                    }
+                    Err(e) => parse_errors.push(format!(
+                        "'skill_table': {e} (expected object mapping skill slug -> {{stat, description?, untrained_allowed?, tags?}})"
+                    )),
                 }
             }
-            if let Some(extra_dc) = args.get("dc_rubric").and_then(|v| {
-                serde_json::from_value::<std::collections::BTreeMap<String, i64>>(v.clone()).ok()
-            }) {
-                for (k, v) in extra_dc {
-                    p.dc_rubric.insert(k.to_lowercase(), v);
+            if let Some(v) = args.get("dc_rubric").filter(|v| !v.is_null()) {
+                match serde_json::from_value::<std::collections::BTreeMap<String, i64>>(v.clone()) {
+                    Ok(extra_dc) => {
+                        for (k, v) in extra_dc {
+                            p.dc_rubric.insert(k.to_lowercase(), v);
+                        }
+                    }
+                    Err(e) => parse_errors.push(format!(
+                        "'dc_rubric': {e} (expected object mapping tier name -> integer DC)"
+                    )),
                 }
             }
-            if let Some(extra_ranks) = args.get("rank_bonuses").and_then(|v| {
-                serde_json::from_value::<std::collections::BTreeMap<String, i64>>(v.clone()).ok()
-            }) {
-                for (k, v) in extra_ranks {
-                    p.rank_bonuses.insert(k.to_lowercase(), v);
+            if let Some(v) = args.get("rank_bonuses").filter(|v| !v.is_null()) {
+                match serde_json::from_value::<std::collections::BTreeMap<String, i64>>(v.clone()) {
+                    Ok(extra_ranks) => {
+                        for (k, v) in extra_ranks {
+                            p.rank_bonuses.insert(k.to_lowercase(), v);
+                        }
+                    }
+                    Err(e) => parse_errors.push(format!(
+                        "'rank_bonuses': {e} (expected object mapping rank name -> integer bonus)"
+                    )),
                 }
+            }
+            if !parse_errors.is_empty() {
+                return Err(anyhow!(
+                    "Invalid ruleset profile field(s) (nothing was committed): {}",
+                    parse_errors.join("; ")
+                ));
             }
             p
         } else {
@@ -125,7 +147,7 @@ pub(crate) fn tool_resolve_check(
             auto_hydrate: args.get("auto_hydrate").and_then(|v| v.as_bool()),
             award_skill_xp: args.get("award_skill_xp").and_then(|v| v.as_bool()),
             stakes: opt_str(args, "stakes").unwrap_or_default(),
-            seed: args.get("seed").and_then(|v| v.as_u64()),
+            seed: opt_seed(args, "seed")?,
             dry_run: args
                 .get("dry_run")
                 .and_then(|v| v.as_bool())
@@ -156,12 +178,15 @@ pub(crate) fn tool_resolve_contest(
     allow_local_file_import: bool,
 ) -> Result<Value> {
     {
-        let mut participants: Vec<ContestParticipantInput> = args
-            .get("participants")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        // Also support convenient shorthand `initiator` + `defender` objects
-        if participants.is_empty() {
+        let mut participants: Vec<ContestParticipantInput> =
+            if let Some(v) = args.get("participants").filter(|v| !v.is_null()) {
+                serde_json::from_value(v.clone())
+                    .map_err(|e| anyhow!("Invalid 'participants' array: {e}"))?
+            } else {
+                Vec::new()
+            };
+        // Also support convenient shorthand `initiator` + `defender` objects when `participants` is omitted
+        if participants.is_empty() && args.get("participants").filter(|v| !v.is_null()).is_none() {
             if let Some(init_v) = args.get("initiator") {
                 let mut p: ContestParticipantInput = serde_json::from_value(init_v.clone())?;
                 if p.role.is_empty() {
@@ -184,7 +209,7 @@ pub(crate) fn tool_resolve_contest(
             tie_breaker: opt_str(args, "tie_breaker")
                 .unwrap_or_else(|| "higher_modifier".to_string()),
             stakes: opt_str(args, "stakes").unwrap_or_default(),
-            seed: args.get("seed").and_then(|v| v.as_u64()),
+            seed: opt_seed(args, "seed")?,
             strict_validation: args
                 .get("strict_validation")
                 .and_then(|v| v.as_bool())
@@ -239,10 +264,12 @@ pub(crate) fn tool_draw_random_table(
     allow_local_file_import: bool,
 ) -> Result<Value> {
     {
-        let ctx: DrawContext = args
-            .get("context")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+        let ctx: DrawContext = if let Some(v) = args.get("context").filter(|v| !v.is_null()) {
+            serde_json::from_value(v.clone())
+                .map_err(|e| anyhow!("Invalid 'context' object: {e}"))?
+        } else {
+            DrawContext::default()
+        };
         let req = DrawTableRequest {
             table_id: req_str(args, "table_id")?,
             context: ctx,
@@ -256,7 +283,7 @@ pub(crate) fn tool_draw_random_table(
                 .get("reset_deck")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            seed: args.get("seed").and_then(|v| v.as_u64()),
+            seed: opt_seed(args, "seed")?,
             stage_discovery: args.get("stage_discovery").and_then(|v| v.as_bool()),
             log_to_ledger: args
                 .get("log_to_ledger")
@@ -335,14 +362,15 @@ pub(crate) fn tool_manage_encounter(
                     let encounter_type =
                         opt_str(args, "encounter_type").unwrap_or_else(|| "combat".to_string());
                     let location_id = opt_str(args, "location_id");
-                    let participants: Vec<EncounterParticipant> = args
-                        .get("participants")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .ok_or_else(|| anyhow!("Missing valid 'participants' array"))?;
+                    let participants: Vec<EncounterParticipant> = match args.get("participants") {
+                        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                            .map_err(|e| anyhow!("Invalid 'participants' array: {e}"))?,
+                        _ => return Err(anyhow!("Missing required 'participants' array")),
+                    };
                     let init_dice = opt_str(args, "initiative_dice");
                     let zones = opt_str_vec(args, "zones");
                     let env_notes = opt_str(args, "environmental_notes").unwrap_or_default();
-                    let seed = args.get("seed").and_then(|v| v.as_u64());
+                    let seed = opt_seed(args, "seed")?;
                     let (enc, ev) = engine.start_encounter(
                         opt_str(args, "encounter_id"),
                         &title,
@@ -369,49 +397,87 @@ pub(crate) fn tool_manage_encounter(
                     let target_ids = opt_str_vec(args, "target_ids");
                     let new_pos = opt_str(args, "new_position");
                     let new_range = opt_str(args, "new_range_band");
-                    let res_deltas: Vec<(String, String, i64)> = args
-                        .get("resource_deltas")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|item| {
-                                    Some((
-                                        item.get("character_id")?.as_str()?.to_string(),
-                                        item.get("resource")?.as_str()?.to_string(),
-                                        item.get("delta")?.as_i64()?,
-                                    ))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let add_conds: Vec<(String, StatusCondition)> = args
-                        .get("add_conditions")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|item| {
-                                    let cid = item.get("character_id")?.as_str()?.to_string();
-                                    let cond: StatusCondition =
-                                        serde_json::from_value(item.get("condition")?.clone()).ok()?;
-                                    Some((cid, cond))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let rem_conds: Vec<(String, String)> = args
-                        .get("remove_conditions")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|item| {
-                                    Some((
-                                        item.get("character_id")?.as_str()?.to_string(),
-                                        item.get("condition_name")?.as_str()?.to_string(),
-                                    ))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let mut act_errors: Vec<String> = Vec::new();
+                    let mut res_deltas: Vec<(String, String, i64)> = Vec::new();
+                    if let Some(v) = args.get("resource_deltas").filter(|v| !v.is_null()) {
+                        match v.as_array() {
+                            Some(arr) => {
+                                for (idx, item) in arr.iter().enumerate() {
+                                    let cid = item.get("character_id").and_then(|x| x.as_str());
+                                    let res = item.get("resource").and_then(|x| x.as_str());
+                                    let delta = opt_bounded_i64(
+                                        item,
+                                        "delta",
+                                        -MAX_SAFE_NUMERIC_DELTA,
+                                        MAX_SAFE_NUMERIC_DELTA,
+                                    );
+                                    match (cid, res, delta) {
+                                        (Some(c), Some(r), Ok(Some(d))) => {
+                                            res_deltas.push((c.to_string(), r.to_string(), d));
+                                        }
+                                        (_, _, Err(e)) => act_errors.push(format!(
+                                            "resource_deltas[{idx}]: {e}"
+                                        )),
+                                        _ => act_errors.push(format!(
+                                            "resource_deltas[{idx}]: requires string 'character_id', string 'resource', and integer 'delta'"
+                                        )),
+                                    }
+                                }
+                            }
+                            None => act_errors.push("'resource_deltas' must be an array".to_string()),
+                        }
+                    }
+                    let mut add_conds: Vec<(String, StatusCondition)> = Vec::new();
+                    if let Some(v) = args.get("add_conditions").filter(|v| !v.is_null()) {
+                        match v.as_array() {
+                            Some(arr) => {
+                                for (idx, item) in arr.iter().enumerate() {
+                                    let cid = item.get("character_id").and_then(|x| x.as_str());
+                                    let cond_val = item.get("condition");
+                                    match (cid, cond_val) {
+                                        (Some(c), Some(cv)) => {
+                                            match serde_json::from_value::<StatusCondition>(cv.clone()) {
+                                                Ok(cond) => add_conds.push((c.to_string(), cond)),
+                                                Err(e) => act_errors.push(format!(
+                                                    "add_conditions[{idx}].condition: {e}"
+                                                )),
+                                            }
+                                        }
+                                        _ => act_errors.push(format!(
+                                            "add_conditions[{idx}]: requires string 'character_id' and object 'condition'"
+                                        )),
+                                    }
+                                }
+                            }
+                            None => act_errors.push("'add_conditions' must be an array".to_string()),
+                        }
+                    }
+                    let mut rem_conds: Vec<(String, String)> = Vec::new();
+                    if let Some(v) = args.get("remove_conditions").filter(|v| !v.is_null()) {
+                        match v.as_array() {
+                            Some(arr) => {
+                                for (idx, item) in arr.iter().enumerate() {
+                                    let cid = item.get("character_id").and_then(|x| x.as_str());
+                                    let cname = item.get("condition_name").and_then(|x| x.as_str());
+                                    match (cid, cname) {
+                                        (Some(c), Some(n)) => {
+                                            rem_conds.push((c.to_string(), n.to_string()));
+                                        }
+                                        _ => act_errors.push(format!(
+                                            "remove_conditions[{idx}]: requires string 'character_id' and string 'condition_name'"
+                                        )),
+                                    }
+                                }
+                            }
+                            None => act_errors.push("'remove_conditions' must be an array".to_string()),
+                        }
+                    }
+                    if !act_errors.is_empty() {
+                        return Err(anyhow!(
+                            "Invalid manage_encounter 'act' argument(s) (nothing was committed): {}",
+                            act_errors.join("; ")
+                        ));
+                    }
                     let advance_turn = args
                         .get("advance_turn")
                         .and_then(|v| v.as_bool())
@@ -449,10 +515,11 @@ pub(crate) fn tool_manage_encounter(
                 }
                 "update_participant" => {
                     let enc_id = req_str(args, "encounter_id")?;
-                    let part: EncounterParticipant = args
-                        .get("participant")
-                        .and_then(|v| serde_json::from_value(v.clone()).ok())
-                        .ok_or_else(|| anyhow!("Missing valid 'participant' object"))?;
+                    let part: EncounterParticipant = match args.get("participant") {
+                        Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                            .map_err(|e| anyhow!("Invalid 'participant' object: {e}"))?,
+                        _ => return Err(anyhow!("Missing required 'participant' object")),
+                    };
                     let enc = engine.update_encounter_participant(&enc_id, part)?;
                     Ok(json!({ "encounter": enc }))
                 }
@@ -471,7 +538,7 @@ pub(crate) fn tool_manage_encounter(
                     let threshold = args.get("threshold").and_then(|v| v.as_i64());
                     let faction_id = opt_str(args, "faction_id");
                     let reason = opt_str(args, "reason").unwrap_or_default();
-                    let seed = args.get("seed").and_then(|v| v.as_u64());
+                    let seed = opt_seed(args, "seed")?;
                     let (enc, outcome, ev) = engine.encounter_morale_check(
                         &enc_id,
                         &side,

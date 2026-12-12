@@ -130,9 +130,7 @@ impl CampaignEngine {
                     .unwrap_or_else(|_| slugify(&raw_from));
                 if !deceptive {
                     let Some(src_belief) = self.db.get_actor_belief(&cid, &fid)? else {
-                        bail!(
-                            "Epistemic guard: actor '{fid}' does not hold claim '{cid}' and cannot truthfully propagate it (set deceptive=true if fabricating)."
-                        );
+                        return Err(crate::diegetic::epistemic_cannot_propagate(&fid, &cid));
                     };
                     let txt = if src_belief.perceived_claim.is_empty() {
                         claim.claim.clone()

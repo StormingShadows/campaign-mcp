@@ -27,10 +27,14 @@ pub struct RulesetProfile {
     pub advantage_dice: Option<String>,
     #[serde(default)]
     pub disadvantage_dice: Option<String>,
-    /// Natural die roll that triggers critical success (e.g., 20 on d20, 1 on d100 roll_under).
+    /// Critical success threshold: in `roll_over` mode, matches the natural single-die face
+    /// (e.g., 20 on 1d20); in `roll_under` mode, matches either the single-die face OR total
+    /// roll `<= c` (supporting single-die BRP 1d100 <= 1 and multi-dice GURPS 3d6 <= 4).
     #[serde(default)]
     pub crit_success_natural: Option<i64>,
-    /// Natural die roll that triggers critical failure (e.g., 1 on d20, 100 on d100 roll_under).
+    /// Critical failure threshold: in `roll_over` mode, matches the natural single-die face
+    /// (e.g., 1 on 1d20); in `roll_under` mode, matches either the single-die face OR total
+    /// roll `>= c` (supporting single-die BRP 1d100 >= 100 and multi-dice GURPS 3d6 >= 17).
     #[serde(default)]
     pub crit_failure_natural: Option<i64>,
     /// Beat/miss difficulty by at least this margin to escalate to critical success/failure.
@@ -684,6 +688,9 @@ pub struct CheckResolution {
     /// or `fail_forward_table` on the active `RulesetProfile`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triggered_effect: Option<Value>,
+    /// Optional summary of resource cost debited / cooldown recorded when invoking a Technique (E3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub technique_cost_paid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_id: Option<i64>,
 }
@@ -804,6 +811,165 @@ pub fn condition_matches_scope(notes: &str, check_haystack_lower: &str) -> bool 
         return true;
     }
     tokens.iter().any(|tok| check_haystack_lower.contains(tok))
+}
+
+/// Checks whether a `StatusCondition` applies to `check_haystack_lower`, preferring
+/// structured `modifier_scopes` over legacy `[scope: ...]` prose tags.
+pub fn status_condition_matches_scope(
+    cond: &crate::models::StatusCondition,
+    check_haystack_lower: &str,
+) -> bool {
+    if !cond.modifier_scopes.is_empty() {
+        return cond.modifier_scopes.iter().any(|raw| {
+            let tok = raw.trim().to_lowercase();
+            !tok.is_empty() && check_haystack_lower.contains(&tok)
+        });
+    }
+    condition_matches_scope(&cond.notes, check_haystack_lower)
+}
+
+/// Detects prose condition notes that appear to describe a numeric bonus/penalty
+/// (e.g. `"weakened by two"` or `"penalty of 3"`) without a parseable signed modifier.
+pub fn notes_suggests_unparsed_modifier(notes: &str) -> bool {
+    let lower = notes.to_lowercase();
+    let has_mech_cue = [
+        "penalty",
+        "bonus",
+        "modifier",
+        "minus",
+        "plus",
+        "weakened",
+        "impaired",
+        "boost",
+        "debuff",
+        "buff",
+        "reduce",
+        "reduced",
+    ]
+    .iter()
+    .any(|w| lower.contains(w));
+    if !has_mech_cue {
+        return false;
+    }
+    if lower.bytes().any(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .any(|tok| {
+            matches!(
+                tok,
+                "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten"
+            )
+        })
+}
+
+/// Resolves a Technique's `(resource_name, amount)` cost, preferring structured
+/// `cost_resource` + `cost_amount` and falling back to prose `cost` (e.g. `"15 Qi"`, `"Qi: 10"`).
+pub fn parse_technique_cost(tech: &crate::models::Technique) -> Option<(String, i64)> {
+    if let (Some(res), Some(amt)) = (tech.cost_resource.as_deref(), tech.cost_amount) {
+        let r = res.trim();
+        if !r.is_empty() && amt > 0 {
+            return Some((r.to_string(), amt));
+        }
+    }
+    let raw = tech.cost.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let lower = raw.to_lowercase();
+    if lower.starts_with("none")
+        || lower.starts_with("free")
+        || lower.starts_with("passive")
+        || lower == "0"
+    {
+        return None;
+    }
+    // Truncate at first clause separator so "15 Qi, 1 action" parses cleanly as "15 Qi"
+    let head = raw
+        .split([',', ';', '(', '/', '|'])
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    let tokens: Vec<&str> = head.split_whitespace().collect();
+    if tokens.len() >= 2 {
+        // Pattern A: "<amount> <resource...>" (e.g. "15 Qi", "10 Spirit Qi")
+        if let Ok(amt) = tokens[0].trim_matches(':').parse::<i64>() {
+            if amt > 0 {
+                let res = tokens[1..].join(" ").trim_matches(':').trim().to_string();
+                if !res.is_empty() && res.chars().any(|c| c.is_alphabetic()) {
+                    return Some((res, amt));
+                }
+            }
+        }
+        // Pattern B: "<resource...> <amount>" (e.g. "Qi: 15", "Spirit Qi 10")
+        if let Ok(amt) = tokens[tokens.len() - 1].trim_matches(':').parse::<i64>() {
+            if amt > 0 {
+                let res = tokens[..tokens.len() - 1]
+                    .join(" ")
+                    .trim_matches(':')
+                    .trim()
+                    .to_string();
+                if !res.is_empty() && res.chars().any(|c| c.is_alphabetic()) {
+                    return Some((res, amt));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a Technique's `(cooldown_hours, cooldown_rounds)`, preferring structured fields
+/// and falling back to common prose (`"24h"`, `"1 day"`, `"1/day"`, `"2 rounds"`, `"1 turn"`, `"scene"`).
+pub fn parse_technique_cooldown(tech: &crate::models::Technique) -> (Option<u64>, Option<u32>) {
+    let sh = tech.cooldown_hours.filter(|&h| h > 0);
+    let sr = tech.cooldown_rounds.filter(|&r| r > 0);
+    if sh.is_some() || sr.is_some() {
+        return (sh, sr);
+    }
+    let raw = tech.cooldown.trim().to_lowercase();
+    if raw.is_empty()
+        || raw == "none"
+        || raw == "0"
+        || raw == "passive"
+        || raw.contains("at-will")
+        || raw.contains("at will")
+    {
+        return (None, None);
+    }
+    let first_num: Option<u64> = raw
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|s| !s.is_empty())
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&n| n > 0);
+
+    if raw.contains("round") || raw.contains("turn") {
+        return (None, Some(first_num.unwrap_or(1).min(u32::MAX as u64) as u32));
+    }
+    if raw.contains("week") {
+        let w = if raw.contains("/week") || raw.contains("per week") || raw.contains("weekly") {
+            1
+        } else {
+            first_num.unwrap_or(1)
+        };
+        return (Some(w.saturating_mul(168)), None);
+    }
+    if raw.contains("day") || raw.contains("daily") {
+        let d = if raw.contains("/day") || raw.contains("per day") || raw.contains("daily") {
+            1
+        } else {
+            first_num.unwrap_or(1)
+        };
+        return (Some(d.saturating_mul(24)), None);
+    }
+    if raw.contains("hour") || raw.contains("hr") || raw.ends_with('h') {
+        let h = first_num.unwrap_or(1);
+        return (Some(h), None);
+    }
+    if raw.contains("scene") {
+        return (Some(1), None);
+    }
+    (None, None)
 }
 
 #[cfg(test)]
@@ -1493,13 +1659,24 @@ pub fn collect_hydrated_modifiers_ext(
         }
 
         for cond in &ch.current.conditions {
-            if !condition_matches_scope(&cond.notes, &check_haystack) {
+            if !status_condition_matches_scope(cond, &check_haystack) {
                 continue;
             }
             let kind_l = cond.kind.trim().to_lowercase();
             let sev_l = cond.severity.trim().to_lowercase();
-            let explicit_val = extract_signed_modifier(&cond.notes)
+            let explicit_val = cond
+                .modifier
+                .or_else(|| extract_signed_modifier(&cond.notes))
                 .or_else(|| extract_signed_modifier(&cond.severity));
+            if cond.modifier.is_none()
+                && explicit_val.is_none()
+                && notes_suggests_unparsed_modifier(&cond.notes)
+            {
+                warnings.push(format!(
+                    "Condition '{}' on '{}' has no structured 'modifier' and prose notes ('{}') did not parse to a signed modifier; set structured `modifier` (and optional `modifier_scopes`) via character(op='condition') for deterministic mechanics.",
+                    cond.name, ch.baseline.name, cond.notes
+                ));
+            }
             let val = if let Some(v) = explicit_val {
                 v
             } else if kind_l == "buff" || kind_l == "boon" || kind_l == "blessing" {
@@ -2076,6 +2253,7 @@ pub fn evaluate_check(
             dry_run: true,
             odds_preview,
             triggered_effect: None,
+            technique_cost_paid: None,
             event_id: None,
         });
     }
@@ -2115,6 +2293,7 @@ pub fn evaluate_check(
         dry_run: false,
         odds_preview: None,
         triggered_effect: None,
+        technique_cost_paid: None,
         event_id: None,
     })
 }

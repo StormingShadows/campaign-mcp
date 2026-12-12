@@ -292,14 +292,12 @@ impl CampaignEngine {
             if proj.current.alive_status.eq_ignore_ascii_case("deceased")
                 || proj.current.alive_status.eq_ignore_ascii_case("dead")
             {
-                bail!("Autonomy validation failed: actor '{cid}' is deceased and cannot act.");
+                return Err(crate::diegetic::actor_deceased(&cid));
             }
             for claim_id in &act.relied_on_claim_ids {
                 let cslug = slugify(claim_id);
                 if self.db.get_actor_belief(&cslug, &cid)?.is_none() {
-                    bail!(
-                        "Epistemic guard blocked action by '{cid}': actor does NOT know claim '{cslug}'. NPCs cannot act on GM secrets or unlearned facts!"
-                    );
+                    return Err(crate::diegetic::epistemic_unknown_claim(&cid, &cslug));
                 }
             }
         }
@@ -505,7 +503,7 @@ impl CampaignEngine {
             return None;
         }
         let mode_l = profile.mobility.mobility_mode.trim().to_lowercase();
-        if mode_l == "stationary" {
+        if mode_l == crate::autonomy::MOBILITY_MODE_STATIONARY || mode_l == "static" {
             return None;
         }
         if mode_l != "auto" && !mode_l.is_empty() {
@@ -1129,14 +1127,18 @@ impl CampaignEngine {
                         None,
                     )
                 } else {
-                    bail!(
-                            "No open travel route exists from '{origin}' to '{dest}' (all connecting routes may be blocked/destroyed)"
-                        );
+                    return Err(crate::diegetic::route_impassable(
+                        &origin,
+                        &dest,
+                        "all connecting routes may be blocked or destroyed",
+                    ));
                 }
             } else {
-                bail!(
-                        "No open travel route exists from '{origin}' to '{dest}' (all connecting routes may be blocked/destroyed)"
-                    );
+                return Err(crate::diegetic::route_impassable(
+                    &origin,
+                    &dest,
+                    "all connecting routes may be blocked or destroyed",
+                ));
             }
         };
 

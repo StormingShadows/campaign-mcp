@@ -122,9 +122,7 @@ pub(crate) fn tool_simulate_autonomy(
                             Some(format!("Living world NPC movement tick ({duration_hours}h)")),
                         )?;
                     }
-                    let seed = args
-                        .get("seed")
-                        .and_then(|v| v.as_u64())
+                    let seed = opt_seed(args, "seed")?
                         .unwrap_or(duration_hours.wrapping_mul(0x9E37_79B9));
                     engine.tick_npc_movements(duration_hours, &aids, auto_prom, seed)
                 }
@@ -189,7 +187,7 @@ pub(crate) fn tool_manage_travel_and_exploration(
                     let forced = args.get("forced_march").and_then(|v| v.as_bool()).unwrap_or(false);
                     let pay_from = opt_str(args, "pay_tolls_from");
                     let haz_tbl = opt_str(args, "hazard_table_id");
-                    let seed = args.get("seed").and_then(|v| v.as_u64());
+                    let seed = opt_seed(args, "seed")?;
                     let (plan, haz, ev) = engine.advance_travel(
                         &from,
                         &to,
@@ -214,7 +212,7 @@ pub(crate) fn tool_manage_travel_and_exploration(
                     let skill = opt_str(args, "skill");
                     let diff = args.get("difficulty").and_then(|v| v.as_i64());
                     let tbl = opt_str(args, "table_id");
-                    let seed = args.get("seed").and_then(|v| v.as_u64());
+                    let seed = opt_seed(args, "seed")?;
                     engine.explore_area(
                         &pid,
                         actor.as_deref(),
@@ -779,7 +777,7 @@ pub(crate) fn tool_manage_health_and_downtime(
                             auto_hydrate: Some(true),
                             award_skill_xp: None,
                             stakes: opt_str(args, "stakes").unwrap_or_default(),
-                            seed: args.get("seed").and_then(|v| v.as_u64()),
+                            seed: opt_seed(args, "seed")?,
                             dry_run: false,
                             strict_validation: false,
                             log_to_ledger: true,
@@ -805,7 +803,7 @@ pub(crate) fn tool_manage_health_and_downtime(
                     let pid = req_str(args, "project_id")?;
                     let hrs = args.get("hours_worked").and_then(|v| v.as_u64()).unwrap_or(4);
                     let prof = opt_str(args, "profile");
-                    let seed = args.get("seed").and_then(|v| v.as_u64());
+                    let seed = opt_seed(args, "seed")?;
                     let (saved, check, ev) =
                         engine.resolve_crafting(&pid, hrs, prof.as_deref(), seed)?;
                     Ok(json!({ "event_seq": ev.seq, "project": saved, "check": check }))
@@ -836,7 +834,7 @@ pub(crate) fn tool_manage_health_and_downtime(
                         award_skill_xp: None,
                         stakes: opt_str(args, "stakes")
                             .unwrap_or_else(|| "Advancement vs bottleneck / backlash".to_string()),
-                        seed: args.get("seed").and_then(|v| v.as_u64()),
+                        seed: opt_seed(args, "seed")?,
                         dry_run: false,
                         strict_validation: false,
                         log_to_ledger: true,
@@ -887,7 +885,7 @@ pub(crate) fn tool_manage_weather(
         let pid = req_str(args, "place_id")?;
         match action.as_str() {
             "generate" | "advance" => {
-                let seed = args.get("seed").and_then(|v| v.as_u64());
+                let seed = opt_seed(args, "seed")?;
                 let (w, ev) = engine.advance_place_weather(&pid, seed)?;
                 Ok(json!({ "event_seq": ev.seq, "place_id": pid, "weather": w }))
             }
@@ -1180,7 +1178,7 @@ pub(crate) fn tool_manage_progression(
                         args.get("modifier").and_then(|v| v.as_i64()).unwrap_or(0),
                         opt_str(args, "advantage").unwrap_or_else(|| "none".to_string()),
                         opt_str(args, "stakes").unwrap_or_default(),
-                        args.get("seed").and_then(|v| v.as_u64()),
+                        opt_seed(args, "seed")?,
                         opt_str(args, "next_stage_name"),
                     )?;
                     Ok(res)
@@ -1277,7 +1275,7 @@ pub(crate) fn tool_advance_world(
             .get("tick_npc_movements")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let seed = args.get("seed").and_then(|v| v.as_u64());
+        let seed = opt_seed(args, "seed")?;
         engine.advance_world(
             hours,
             &places,
@@ -1312,7 +1310,7 @@ pub(crate) fn tool_roll_dice(
             .get("log_to_ledger")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let seed = args.get("seed").and_then(|v| v.as_u64());
+        let seed = opt_seed(args, "seed")?;
         let (res, ev) = engine.roll_and_optionally_log(
             &expr,
             actor_id,

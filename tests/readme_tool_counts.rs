@@ -103,3 +103,34 @@ fn readme_profile_tool_counts_match_actual_profiles() {
         let _ = compact; // compact-full count not currently cited in README
     }
 }
+
+#[test]
+fn readme_local_markdown_links_resolve_to_existing_files() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = readme();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            if let Some(end_rel) = text[i + 2..].find(')') {
+                let target = text[i + 2..i + 2 + end_rel].trim();
+                let is_external = target.starts_with("http://")
+                    || target.starts_with("https://")
+                    || target.starts_with('#')
+                    || target.starts_with("mailto:");
+                if !target.is_empty() && !is_external {
+                    let path_part = target.split('#').next().unwrap_or(target);
+                    let resolved = root.join(path_part);
+                    assert!(
+                        resolved.exists(),
+                        "README.md links to '{target}' which does not exist at {}",
+                        resolved.display()
+                    );
+                }
+                i += 2 + end_rel + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+}

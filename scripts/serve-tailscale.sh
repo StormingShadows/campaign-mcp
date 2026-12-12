@@ -7,10 +7,31 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENV_FILE="$REPO_ROOT/.chronicle-serve.env"
+LAST_CAMPAIGN_FILE="$REPO_ROOT/.chronicle-last-campaign"
+LEGACY_ENV_FILE="$REPO_ROOT/.chronicle-serve.env"
+
+if [ -n "${1:-}" ]; then
+  CAMPAIGN_DIR="$1"
+elif [ -n "${CHRONICLE_CAMPAIGN_DIR:-}" ]; then
+  CAMPAIGN_DIR="$CHRONICLE_CAMPAIGN_DIR"
+elif [ -f "$LAST_CAMPAIGN_FILE" ]; then
+  CAMPAIGN_DIR="$(head -n 1 "$LAST_CAMPAIGN_FILE" | tr -d '\r\n')"
+elif [ -f "$LEGACY_ENV_FILE" ]; then
+  # shellcheck disable=SC1090
+  source "$LEGACY_ENV_FILE"
+  CAMPAIGN_DIR="${CHRONICLE_CAMPAIGN_DIR:-$REPO_ROOT/my-campaign}"
+else
+  CAMPAIGN_DIR="$REPO_ROOT/my-campaign"
+fi
+
+ENV_FILE="$CAMPAIGN_DIR/.chronicle-serve.env"
+if [ ! -f "$ENV_FILE" ] && [ -f "$LEGACY_ENV_FILE" ] && [ -d "$CAMPAIGN_DIR" ]; then
+  grep -v '^CHRONICLE_CAMPAIGN_DIR=' "$LEGACY_ENV_FILE" > "$ENV_FILE" || true
+  echo "[chronicle-serve] Migrated legacy config to per-campaign file: $ENV_FILE"
+fi
+# shellcheck disable=SC1090
 [ -f "$ENV_FILE" ] && source "$ENV_FILE"
 
-CAMPAIGN_DIR="${1:-${CHRONICLE_CAMPAIGN_DIR:-$REPO_ROOT/my-campaign}}"
 PORT="${2:-${CHRONICLE_PORT:-7878}}"
 OAUTH_SECRET="${CHRONICLE_OAUTH_SECRET:-gm-$(openssl rand -base64 18 | tr '+/' '-_' | tr -d '=')}"
 
@@ -28,12 +49,14 @@ if [ ! -x "$BIN" ]; then
   (cd "$REPO_ROOT" && cargo build --release)
 fi
 
-if [ ! -f "$ENV_FILE" ]; then
+if [ -d "$CAMPAIGN_DIR" ] && [ ! -f "$ENV_FILE" ]; then
   cat > "$ENV_FILE" <<EOF
-CHRONICLE_CAMPAIGN_DIR="$CAMPAIGN_DIR"
 CHRONICLE_OAUTH_SECRET="$OAUTH_SECRET"
 CHRONICLE_PORT="$PORT"
 EOF
+fi
+if [ -f "$CAMPAIGN_DIR/campaign.db" ]; then
+  printf '%s\n' "$CAMPAIGN_DIR" > "$LAST_CAMPAIGN_FILE"
 fi
 
 cleanup() {

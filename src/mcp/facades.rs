@@ -1139,18 +1139,21 @@ pub(crate) fn execute_domain_economy(
             let mapped = with_sub_action_as_action(args, Some("execute_transaction"));
             execute_tool_dispatch(engine, "manage_economy", mapped, allow_local_file_import)
         }
+        "set_item_weight" | "set_item_economics" => {
+            let mapped = with_sub_action_as_action(args, Some("set_item_weight"));
+            execute_tool_dispatch(engine, "manage_economy", mapped, allow_local_file_import)
+        }
         "set_balance"
         | "get_balances"
         | "transfer_currency"
         | "upsert_market"
         | "get_market_prices"
-        | "update_market_supply"
-        | "set_item_economics" => {
+        | "update_market_supply" => {
             let mapped = with_sub_action_as_action(args, Some(&op));
             execute_tool_dispatch(engine, "manage_economy", mapped, allow_local_file_import)
         }
         other => Err(anyhow!(
-            "Unknown economy op '{other}'. Expected upsert_item, transfer_catalog_item, claim_discovery, check_encumbrance, set_balance, get_balances, transfer_currency, execute_transaction, upsert_market, get_market_prices, update_market_supply, or set_item_economics."
+            "Unknown economy op '{other}'. Expected upsert_item, transfer_catalog_item, claim_discovery, check_encumbrance, set_balance, get_balances, transfer_currency, execute_transaction, upsert_market, get_market_prices, update_market_supply, or set_item_weight."
         )),
     }
 }

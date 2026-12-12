@@ -7,6 +7,7 @@ pub mod context;
 pub mod crypto;
 pub mod db;
 pub mod dice;
+pub mod diegetic;
 pub mod engine;
 pub mod maintenance;
 pub mod mcp;

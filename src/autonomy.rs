@@ -895,6 +895,18 @@ pub struct NpcEngagement {
     pub visibility: String,
 }
 
+pub const MOBILITY_MODE_AUTO: &str = "auto";
+pub const MOBILITY_MODE_STATIONARY: &str = "stationary";
+pub const VALID_MOBILITY_MODES: &[&str] = &[
+    MOBILITY_MODE_AUTO,
+    MOBILITY_MODE_STATIONARY,
+    "local_commuter",
+    "business_circuit",
+    "networking_envoy",
+    "inspector",
+    "wanderer",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NpcMobilityProfile {
     /// Whether this NPC is a prominent figure who travels for business, networking, inspections, etc.

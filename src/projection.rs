@@ -332,6 +332,25 @@ fn apply_character_payload(current: &mut CharacterCurrent, payload: &EventPayloa
                 .techniques
                 .retain(|t| !t.name.eq_ignore_ascii_case(technique_name));
         }
+        EventPayload::TechniqueUsed {
+            character_id,
+            technique_name,
+            world_hours,
+            encounter_id,
+            encounter_round,
+            ..
+        } if character_id == &current.id => {
+            if let Some(tech) = current
+                .techniques
+                .iter_mut()
+                .find(|t| t.name.eq_ignore_ascii_case(technique_name))
+            {
+                tech.last_used_world_hours = Some(*world_hours);
+                if let (Some(eid), Some(rnd)) = (encounter_id.as_ref(), encounter_round) {
+                    tech.last_used_encounter_round = Some((eid.clone(), *rnd));
+                }
+            }
+        }
         EventPayload::GoalUpdated {
             character_id,
             goal,
@@ -1413,6 +1432,7 @@ fn payload_character_target(payload: &EventPayload) -> Option<&str> {
         | EventPayload::SkillRemoved { character_id, .. }
         | EventPayload::TechniqueUpdated { character_id, .. }
         | EventPayload::TechniqueRemoved { character_id, .. }
+        | EventPayload::TechniqueUsed { character_id, .. }
         | EventPayload::GoalUpdated { character_id, .. } => Some(character_id.as_str()),
         EventPayload::DiceRolled { actor_id, .. } => actor_id.as_deref(),
         _ => None,
@@ -1459,6 +1479,7 @@ fn event_targets_character(payload: &EventPayload, char_id: &str) -> bool {
         | EventPayload::SkillRemoved { character_id, .. }
         | EventPayload::TechniqueUpdated { character_id, .. }
         | EventPayload::TechniqueRemoved { character_id, .. }
+        | EventPayload::TechniqueUsed { character_id, .. }
         | EventPayload::GoalUpdated { character_id, .. } => character_id == char_id,
         EventPayload::DiceRolled { actor_id, .. } => actor_id.as_deref() == Some(char_id),
         _ => false,

@@ -665,7 +665,11 @@ impl CampaignEngine {
         // 2nd-order B: Cancel active NPC mobility trip
         if let Ok(mut prof) = self.get_character_profile(&cid) {
             if prof.mobility.active_trip.is_some()
-                || (is_dead && prof.mobility.mobility_mode != "static")
+                || (is_dead
+                    && !prof
+                        .mobility
+                        .mobility_mode
+                        .eq_ignore_ascii_case(crate::autonomy::MOBILITY_MODE_STATIONARY))
             {
                 prof.mobility.active_trip = None;
                 prof.mobility.current_status = if is_dead {
@@ -674,7 +678,8 @@ impl CampaignEngine {
                     "stranded".to_string()
                 };
                 if is_dead {
-                    prof.mobility.mobility_mode = "static".to_string();
+                    prof.mobility.mobility_mode =
+                        crate::autonomy::MOBILITY_MODE_STATIONARY.to_string();
                 }
                 if self.db().upsert_character_profile(&prof).is_ok() {
                     cascades.push(format!(

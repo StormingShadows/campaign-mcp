@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased — P3 Security, PC Cascade/Drift Hardening & Rules-Layer Validation
+
+### Security, Epistemic Isolation & Audit (P3 + B5)
+- **Shipped P3 security layer** (verified in `tests/p3_security_and_scopes.rs`): per-tool
+  scoped tokens (`CHRONICLE_SCOPED_TOKENS`), HMAC-SHA256 audit log signatures
+  (`CHRONICLE_AUDIT_KEY`), and at-rest authenticated encryption for `gm_secret` content
+  (`CHRONICLE_SECRET_KEY`).
+- **Secret-safe `events_fts` (B5):** `gm_secret` events are no longer indexed into
+  `events_fts` (and legacy secret rows are scrubbed on DB open / backup restore). Direct
+  `search_events_fts` enforces `LOWER(e.visibility) != 'gm_secret'`, while GM-scope
+  `search_history` merges matches directly from `events` via `list_gm_secret_events`.
+- **Atomic rollback backups (B6):** `rollback_to_seq` now captures its pre-rollback
+  snapshot via `VACUUM INTO` instead of `wal_checkpoint` + `fs::copy`.
+
+### Rules Validation, Cascades & Living-World Hygiene (B1, B3, B8, F)
+- **Strict rules-layer parsing (B3):** `upsert_ruleset_profile` (preset overrides),
+  `resolve_contest` (`participants`), `draw_random_table` (`context`), `manage_encounter`
+  (`participants`, `participant`, `resource_deltas`, `add_conditions`, `remove_conditions`),
+  and `seed` parameters across all MCP tools now validate strictly before committing
+  instead of silently dropping malformed inputs via `.ok()` / `filter_map`.
+- **Canonical NPC mobility vocabulary (B1):** Dead-character mobility halt cascade now
+  writes `"stationary"` (`MOBILITY_MODE_STATIONARY`) instead of `"static"`.
+- **Side-effect-free routine affordability validation (B8):** `tick_routines` simulates
+  denomination change-making in memory during guard/affordability checks (mutating SQLite
+  only in commit phase) and emits a `ROUTINE_SHORTFALL` signal when only a subset of
+  elapsed cycles are affordable.
+- **PC cascades & drift diagnostics:** Added event-sourced `SkillRemoved` /
+  `TechniqueRemoved`, extended `StageTransitionRule` with `dirty_fields` reporting,
+  multi-separator outfit pruning + reverse Equipment -> Outfit drift alerts, and 6 new
+  `diagnose_campaign` staleness detectors (`tests/pc_cascades_and_drift.rs`).
+- **Performance & serve ergonomics (F):** Cached `profile_advertises_tool` lookups via
+  `OnceLock`; moved `.chronicle-serve.env` into each campaign folder so multi-campaign
+  switching preserves per-campaign secrets cleanly.
+
+### Director Contract, Diegetic Refusals, Coverage Guardrail & E3 Rules (C2, C3, C4, E3)
+- **Director & Supervisor contract + `actor_id` attribution (C2):** Added
+  `DIRECTOR_CONTRACT.md` plus `--actor-id` / `CHRONICLE_DEFAULT_ACTOR_ID` support so
+  Director-originated mutations stamp `actor_id` into `events` and the SHA-256 v2 hash.
+- **Centralized diegetic refusal voice (C3):** Routed in-world mechanical and epistemic
+  blocks (unknown claims, deceased actors, insufficient funds/inventory, impassable routes,
+  unread texts, GM-screen reads, technique scarcity/cooldown) through `src/diegetic.rs`
+  (`[The World refuses] ...`) while keeping schema/parameter validation errors strictly
+  structured.
+- **Legacy-to-facade coverage guardrail (C4):** Added `tests/legacy_facade_coverage.rs`
+  proving every legacy tool maps cleanly to a `CompactFull` facade op with verified help
+  and runtime dispatch (and fixed `economy(op='set_item_weight')` routing).
+- **Typed condition modifiers & technique enforcement (E3):** Added structured `modifier`
+  + `modifier_scopes` to `StatusCondition` (with prose-drift hydration warnings), and
+  structured `cost_resource`/`cost_amount`/`cooldown_hours`/`cooldown_rounds` + event-sourced
+  `TechniqueUsed` enforcement in `resolve_check`.
+
 ## 0.3.0 — True Materialized Projections, Rollback-Safe Attachment Files, Fuzzing
 
 Third review pass: the M5 "full" upgrade (persistent materialized projections advanced

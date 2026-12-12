@@ -59,15 +59,34 @@ pub fn execute_tool_with_policy(
     execute_tool_dispatch(engine, name, args, allow_local_file_import)
 }
 
-fn profile_advertises_tool(profile: ToolProfile, name: &str) -> bool {
-    if let Value::Array(defs) = tool_definitions_for_profile(profile) {
-        for d in defs {
-            if d.get("name").and_then(|v| v.as_str()) == Some(name) {
-                return true;
+fn cached_profile_tool_names(profile: ToolProfile) -> &'static std::collections::HashSet<String> {
+    static PLAY_TOOLS: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    static COMPACT_FULL_TOOLS: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    static LEGACY_TOOLS: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+
+    let slot = match profile {
+        ToolProfile::Play => &PLAY_TOOLS,
+        ToolProfile::CompactFull => &COMPACT_FULL_TOOLS,
+        ToolProfile::Legacy => &LEGACY_TOOLS,
+    };
+    slot.get_or_init(|| {
+        let mut names = std::collections::HashSet::new();
+        if let Value::Array(defs) = tool_definitions_for_profile(profile) {
+            for d in defs {
+                if let Some(n) = d.get("name").and_then(|v| v.as_str()) {
+                    names.insert(n.to_string());
+                }
             }
         }
-    }
-    false
+        names
+    })
+}
+
+fn profile_advertises_tool(profile: ToolProfile, name: &str) -> bool {
+    cached_profile_tool_names(profile).contains(name)
 }
 
 pub(crate) fn execute_tool_dispatch(

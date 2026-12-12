@@ -234,6 +234,8 @@ pub(crate) fn tool_update_character_condition(
         let action = req_str(args, "action")?;
         match action.to_lowercase().as_str() {
             "add" | "upsert" => {
+                let modifier = opt_bounded_i64(args, "modifier", -1000, 1000)?;
+                let modifier_scopes = opt_str_vec(args, "modifier_scopes");
                 let cond = StatusCondition {
                     name: req_str(args, "name")?,
                     kind: opt_str(args, "kind").unwrap_or_else(|| "condition".to_string()),
@@ -241,6 +243,8 @@ pub(crate) fn tool_update_character_condition(
                     duration: opt_str(args, "duration").unwrap_or_default(),
                     source: opt_str(args, "source").unwrap_or_default(),
                     notes: opt_str(args, "notes").unwrap_or_default(),
+                    modifier,
+                    modifier_scopes,
                 };
                 let (proj, ev) = engine.add_condition(&cid, cond)?;
                 Ok(
@@ -781,6 +785,37 @@ pub(crate) fn tool_upsert_character_technique(
                 .map(|t| t.manual_title.clone())
                 .unwrap_or_default()
         };
+        let cost_resource = match args.get("cost_resource") {
+            Some(v) if v.is_null() => None,
+            Some(v) => v
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            None => existing_tech.as_ref().and_then(|t| t.cost_resource.clone()),
+        };
+        let cost_amount = match args.get("cost_amount") {
+            Some(v) if v.is_null() => None,
+            Some(_) => opt_bounded_i64(args, "cost_amount", 0, MAX_SAFE_NUMERIC_DELTA)?,
+            None => existing_tech.as_ref().and_then(|t| t.cost_amount),
+        };
+        let cooldown_hours = match args.get("cooldown_hours") {
+            Some(v) if v.is_null() => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .ok_or_else(|| anyhow!("Parameter 'cooldown_hours' must be a non-negative integer."))?,
+            ),
+            None => existing_tech.as_ref().and_then(|t| t.cooldown_hours),
+        };
+        let cooldown_rounds = match args.get("cooldown_rounds") {
+            Some(v) if v.is_null() => None,
+            Some(v) => {
+                let n = v.as_u64().ok_or_else(|| {
+                    anyhow!("Parameter 'cooldown_rounds' must be a non-negative integer.")
+                })?;
+                Some(n.min(u32::MAX as u64) as u32)
+            }
+            None => existing_tech.as_ref().and_then(|t| t.cooldown_rounds),
+        };
         let tech = Technique {
             name,
             tier: opt_str(args, "tier")
@@ -801,6 +836,16 @@ pub(crate) fn tool_upsert_character_technique(
             description: opt_str(args, "description")
                 .or_else(|| existing_tech.as_ref().map(|t| t.description.clone()))
                 .unwrap_or_default(),
+            cost_resource,
+            cost_amount,
+            cooldown_hours,
+            cooldown_rounds,
+            last_used_world_hours: existing_tech
+                .as_ref()
+                .and_then(|t| t.last_used_world_hours),
+            last_used_encounter_round: existing_tech
+                .as_ref()
+                .and_then(|t| t.last_used_encounter_round.clone()),
             source_text_id,
             source_item_id,
             progression_track_id,

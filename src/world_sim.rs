@@ -811,7 +811,8 @@ pub fn compute_encumbrance(
     proj: &CharacterProjection,
     econ_map: &BTreeMap<String, ItemEconomics>,
 ) -> EncumbranceReport {
-    // Derive base carry capacity from Strength/Body/Physique stat if present (default 35 kg for mortal adult)
+    // Derive base carry capacity from Strength/Body/Physique stat if present:
+    // formula = max(15.0, 20.0 + str_stat * 2.5) -> default 45.0 kg at baseline stat 10.
     let str_stat = proj
         .current
         .stats
@@ -1215,7 +1216,7 @@ pub struct InjuryRecord {
     pub character_id: String,
     pub name: String,
     /// "minor" | "moderate" | "severe" | "critical"
-    #[serde(default = "default_crime_severity")]
+    #[serde(default = "default_injury_severity")]
     pub severity: String,
     #[serde(default)]
     pub body_location: String,
@@ -1236,6 +1237,10 @@ pub struct InjuryRecord {
     pub inflicted_at_world_time: String,
     #[serde(default)]
     pub updated_at_world_time: String,
+}
+
+fn default_injury_severity() -> String {
+    "moderate".to_string()
 }
 
 fn default_injury_status() -> String {

@@ -117,11 +117,7 @@ impl CampaignEngine {
                     "undiscovered" | "discovered_unread"
                 )
             {
-                bail!(
-                    "Text '{}' has read_status '{}'. Record reading via `record_text_reading` first (or pass `gm_override: true` for GM-only inspection).",
-                    tx.id,
-                    tx.read_status
-                );
+                return Err(crate::diegetic::sealed_unread_text(&tx.id, &tx.read_status));
             }
             (
                 format!("text:{}", tx.id),
@@ -135,10 +131,7 @@ impl CampaignEngine {
         {
             let l = self.get_lore(lore_id)?;
             if !gm_override && l.visibility.eq_ignore_ascii_case("gm_secret") {
-                bail!(
-                    "Lore '{}' is GM-secret. Pass `gm_override: true` for GM-only inspection.",
-                    l.id
-                );
+                return Err(crate::diegetic::sealed_gm_secret("lore entry", &l.id));
             }
             (
                 format!("lore:{}", l.id),
@@ -161,9 +154,10 @@ impl CampaignEngine {
             }
             // Block the private `docs/gm/` mirror completely unless `gm_override` is enabled.
             if !gm_override && (rel_raw == "gm" || rel_raw.starts_with("gm/")) {
-                bail!(
-                    "Access denied: GM mirror 'docs/{rel_raw}' is GM-only. Pass `gm_override: true` for GM-only inspection."
-                );
+                return Err(crate::diegetic::sealed_gm_secret(
+                    "GM mirror document",
+                    &format!("docs/{rel_raw}"),
+                ));
             }
             // Compiled lore docs embed the full (possibly GM-secret) body: enforce the
             // same GM-only wall as the `lore:` target for `doc:lore/<cat>/<id>.md` paths.
@@ -173,10 +167,10 @@ impl CampaignEngine {
                         let lore_id = stem.rsplit('/').next().unwrap_or(stem);
                         if let Ok(Some(l)) = self.db.get_lore(lore_id) {
                             if l.visibility.eq_ignore_ascii_case("gm_secret") {
-                                bail!(
-                                    "Lore '{}' is GM-secret. Pass `gm_override: true` for GM-only inspection.",
-                                    l.id
-                                );
+                                return Err(crate::diegetic::sealed_gm_secret(
+                                    "lore entry",
+                                    &l.id,
+                                ));
                             }
                         }
                     }

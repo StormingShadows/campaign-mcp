@@ -650,7 +650,7 @@ fn default_rank() -> String {
     "Novice".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Technique {
     pub name: String,
     #[serde(default)]
@@ -665,6 +665,26 @@ pub struct Technique {
     pub effect: String,
     #[serde(default)]
     pub description: String,
+    /// Optional structured resource pool consumed on invocation (e.g. "Qi", "Stamina", "Mana").
+    /// When unset, Chronicle parses prose `cost` (e.g. "15 Qi").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_resource: Option<String>,
+    /// Optional structured resource cost amount consumed per invocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_amount: Option<i64>,
+    /// Optional structured cooldown duration in world hours (e.g. 24 for once/day).
+    /// When unset, Chronicle parses prose `cooldown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_hours: Option<u64>,
+    /// Optional structured cooldown duration in encounter rounds (e.g. 2 for "2 rounds").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_rounds: Option<u32>,
+    /// World-clock `total_hours()` when this technique was last invoked (event-sourced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_world_hours: Option<i64>,
+    /// Active `(encounter_id, round)` when this technique was last invoked (event-sourced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_encounter_round: Option<(String, u32)>,
     /// Optional linked StoryText ID (e.g. cultivation manual, scroll, grimoire) teaching this technique.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_text_id: Option<String>,
@@ -682,7 +702,7 @@ pub struct Technique {
     pub manual_notes: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StatusCondition {
     pub name: String,
     /// e.g. "buff", "debuff", "injury", "curse", "condition"
@@ -696,6 +716,13 @@ pub struct StatusCondition {
     pub source: String,
     #[serde(default)]
     pub notes: String,
+    /// Optional structured mechanical modifier (e.g. -2, +3). Preferred over parsing prose `notes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifier: Option<i64>,
+    /// Optional structured check scopes (e.g. ["stealth", "perception", "physical"]).
+    /// Empty applies globally unless legacy `[scope: ...]` is present in `notes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modifier_scopes: Vec<String>,
 }
 
 fn default_cond_kind() -> String {
@@ -1388,6 +1415,19 @@ pub enum EventPayload {
     TechniqueRemoved {
         character_id: String,
         technique_name: String,
+        #[serde(default)]
+        reason: String,
+    },
+    TechniqueUsed {
+        character_id: String,
+        technique_name: String,
+        world_hours: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encounter_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encounter_round: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resource_spent: Option<(String, i64)>,
         #[serde(default)]
         reason: String,
     },

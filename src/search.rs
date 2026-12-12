@@ -1566,16 +1566,39 @@ pub fn search_events_filtered(
     let limit = filter.limit.unwrap_or(50).min(MAX_SEARCH_LIMIT);
     let base: Vec<WorldEvent> = if let Some(ref q) = filter.query {
         if !q.trim().is_empty() {
+            let ql = q.trim().to_lowercase();
+            let terms: Vec<&str> = ql.split_whitespace().collect();
             let fts = db.search_events_fts(q, 200)?;
-            if !fts.is_empty() {
+            let mut combined: Vec<WorldEvent> = if !fts.is_empty() {
                 fts
             } else {
-                let ql = q.trim().to_lowercase();
                 db.list_all_events()?
                     .into_iter()
-                    .filter(|e| e.summary.to_lowercase().contains(&ql))
+                    .filter(|e| {
+                        !e.visibility.eq_ignore_ascii_case("gm_secret")
+                            && e.summary.to_lowercase().contains(&ql)
+                    })
                     .collect()
+            };
+            // B5: `events_fts` intentionally omits `gm_secret` events. When GM-scope
+            // searches with a query, scan secret events directly from `events` and merge.
+            if filter.include_gm_secrets {
+                let mut seen: BTreeSet<i64> = combined.iter().map(|e| e.seq).collect();
+                for ev in db.list_gm_secret_events()? {
+                    if seen.contains(&ev.seq) {
+                        continue;
+                    }
+                    let payload_str = serde_json::to_string(&ev.payload).unwrap_or_default();
+                    let hay = format!("{} {}", ev.summary, payload_str).to_lowercase();
+                    let matched = hay.contains(&ql)
+                        || (!terms.is_empty() && terms.iter().all(|t| hay.contains(t)));
+                    if matched {
+                        seen.insert(ev.seq);
+                        combined.push(ev);
+                    }
+                }
             }
+            combined
         } else {
             db.list_all_events()?
         }
@@ -1929,6 +1952,7 @@ pub fn event_type_slug(p: &EventPayload) -> &'static str {
         EventPayload::SkillRemoved { .. } => "skill_removed",
         EventPayload::TechniqueUpdated { .. } => "technique_updated",
         EventPayload::TechniqueRemoved { .. } => "technique_removed",
+        EventPayload::TechniqueUsed { .. } => "technique_used",
         EventPayload::GoalUpdated { .. } => "goal_updated",
         EventPayload::PlaceCreated { .. } => "place_created",
         EventPayload::PlaceWeatherChanged { .. } => "place_weather_changed",

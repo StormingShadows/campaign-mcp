@@ -3164,6 +3164,7 @@ pub fn event_kind_label(p: &EventPayload) -> &'static str {
         EventPayload::SkillRemoved { .. } => "-Skill",
         EventPayload::TechniqueUpdated { .. } => "Technique",
         EventPayload::TechniqueRemoved { .. } => "-Technique",
+        EventPayload::TechniqueUsed { .. } => "Technique",
         EventPayload::GoalUpdated { .. } => "Goal",
         EventPayload::PlaceCreated { .. } => "Place Created",
         EventPayload::PlaceWeatherChanged { .. } => "Weather",

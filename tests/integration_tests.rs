@@ -191,6 +191,7 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
                 progression_track_id: None,
                 manual_title: String::new(),
                 manual_notes: String::new(),
+                ..Default::default()
             }],
             initial_goals: vec!["Investigate the Old Shrine".into()],
             tags: vec!["pc".into()],
@@ -239,6 +240,7 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
                 progression_track_id: None,
                 manual_title: String::new(),
                 manual_notes: String::new(),
+                ..Default::default()
             }],
             initial_goals: vec![],
             tags: vec!["scholar".into()],
@@ -414,6 +416,7 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
                 duration: "Until rest".into(),
                 source: "Overdraw".into(),
                 notes: "-1 Spirit".into(),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -449,6 +452,7 @@ fn seed_test_fixture(engine: &mut CampaignEngine) {
                 progression_track_id: None,
                 manual_title: String::new(),
                 manual_notes: String::new(),
+                ..Default::default()
             },
             "Breakthrough",
         )

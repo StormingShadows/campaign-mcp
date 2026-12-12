@@ -10,9 +10,10 @@
 **/*.db-shm
 **/*.backup-*.db
 
-# Local serve secrets / environment overrides
+# Local serve secrets / environment overrides (repo root or inside campaign folders)
 .env
 .chronicle-serve.env
+.chronicle-last-campaign
 *.local.json
 
 # Google Drive for Desktop hidden sync artifacts

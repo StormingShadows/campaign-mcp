@@ -6,9 +6,10 @@
 .DESCRIPTION
     - Keeps your Chronicle code in Git (e.g., C:\dev\chronicle) while pointing
       -CampaignDir at any local or Google Drive-synced campaign folder.
-    - Persists your GM OAuth passphrase & default CampaignDir in a gitignored
-      `.chronicle-serve.env` file next to the repo root so you can launch with
-      a single command (`.\scripts\serve-tailscale.ps1`).
+    - Persists each campaign's GM OAuth passphrase, tool profile & P3 security keys
+      in a gitignored `<CampaignDir>\.chronicle-serve.env` file, while remembering the
+      last-served campaign folder in `.chronicle-last-campaign` at the repo root so you
+      can switch campaigns cleanly and launch with a single command (`.\scripts\serve-tailscale.ps1`).
     - Automatically turns off Tailscale Funnel and checkpoints SQLite WAL on Ctrl+C
       so nothing stays exposed and Google Drive receives a clean single-file DB.
 
@@ -39,7 +40,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$EnvFile = Join-Path $RepoRoot ".chronicle-serve.env"
+$LegacyEnvFile = Join-Path $RepoRoot ".chronicle-serve.env"
+$LastCampaignFile = Join-Path $RepoRoot ".chronicle-last-campaign"
 
 function Read-EnvFile([string]$Path) {
     $map = @{}
@@ -60,8 +62,7 @@ function Read-EnvFile([string]$Path) {
 
 function Save-EnvFile([string]$Path, [hashtable]$Values) {
     $lines = @(
-        "# Local Chronicle Tailscale Serve configuration (gitignored - keep private!)",
-        "CHRONICLE_CAMPAIGN_DIR=$($Values['CHRONICLE_CAMPAIGN_DIR'])",
+        "# Per-campaign Chronicle Tailscale Serve configuration (gitignored - keep private!)",
         "CHRONICLE_OAUTH_SECRET=$($Values['CHRONICLE_OAUTH_SECRET'])",
         "CHRONICLE_PORT=$($Values['CHRONICLE_PORT'])"
     )
@@ -135,19 +136,52 @@ if ($Stop) {
     exit 0
 }
 
-# 2. Load & resolve configuration
-$saved = Read-EnvFile $EnvFile
+# 2. Resolve target CampaignDir first, then load that campaign's `.chronicle-serve.env`
+$legacySaved = Read-EnvFile $LegacyEnvFile
 
 if (-not $CampaignDir) {
     if ($env:CHRONICLE_CAMPAIGN_DIR) {
         $CampaignDir = $env:CHRONICLE_CAMPAIGN_DIR
-    } elseif ($saved.ContainsKey("CHRONICLE_CAMPAIGN_DIR") -and $saved["CHRONICLE_CAMPAIGN_DIR"]) {
-        $CampaignDir = $saved["CHRONICLE_CAMPAIGN_DIR"]
-    } else {
-        $CampaignDir = Join-Path $RepoRoot "my-campaign"
+    } elseif (Test-Path $LastCampaignFile) {
+        $lastLine = (Get-Content -Path $LastCampaignFile -Encoding UTF8 | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") } | Select-Object -First 1)
+        if ($lastLine) {
+            $CampaignDir = $lastLine.Trim().Trim('"').Trim("'")
+        }
+    }
+    if (-not $CampaignDir) {
+        if ($legacySaved.ContainsKey("CHRONICLE_CAMPAIGN_DIR") -and $legacySaved["CHRONICLE_CAMPAIGN_DIR"]) {
+            $CampaignDir = $legacySaved["CHRONICLE_CAMPAIGN_DIR"]
+        } else {
+            $CampaignDir = Join-Path $RepoRoot "my-campaign"
+        }
+    }
+}
+if (-not [System.IO.Path]::IsPathRooted($CampaignDir)) {
+    if (-not (Test-Path $CampaignDir) -and (Test-Path (Join-Path $RepoRoot $CampaignDir))) {
+        $CampaignDir = Join-Path $RepoRoot $CampaignDir
     }
 }
 $CampaignDir = [System.IO.Path]::GetFullPath($CampaignDir)
+$EnvFile = Join-Path $CampaignDir ".chronicle-serve.env"
+
+# Auto-migrate a legacy repo-root `.chronicle-serve.env` if it belongs to this campaign
+if (-not (Test-Path $EnvFile) -and (Test-Path $LegacyEnvFile) -and (Test-Path $CampaignDir)) {
+    $legacyDir = if ($legacySaved.ContainsKey("CHRONICLE_CAMPAIGN_DIR") -and $legacySaved["CHRONICLE_CAMPAIGN_DIR"]) {
+        [System.IO.Path]::GetFullPath($legacySaved["CHRONICLE_CAMPAIGN_DIR"])
+    } else {
+        ""
+    }
+    if ($legacyDir -and ($legacyDir.TrimEnd('\','/') -ieq $CampaignDir.TrimEnd('\','/'))) {
+        $migrated = @{}
+        foreach ($k in $legacySaved.Keys) {
+            if ($k -ne 'CHRONICLE_CAMPAIGN_DIR') { $migrated[$k] = $legacySaved[$k] }
+        }
+        Save-EnvFile $EnvFile $migrated
+        Write-Host "[chronicle-serve] Migrated legacy config to per-campaign file: $EnvFile" -ForegroundColor DarkCyan
+    }
+}
+
+$saved = Read-EnvFile $EnvFile
 
 if (-not $PSBoundParameters.ContainsKey("Port")) {
     if ($env:CHRONICLE_PORT) {
@@ -188,11 +222,12 @@ if (-not $ToolProfile) {
     }
 }
 
-$campaignChanged = $PSBoundParameters.ContainsKey("CampaignDir") -and $saved["CHRONICLE_CAMPAIGN_DIR"] -ne $CampaignDir -and (Test-Path (Join-Path $CampaignDir "campaign.db"))
-$profileChanged = $PSBoundParameters.ContainsKey("ToolProfile") -and $saved["CHRONICLE_TOOL_PROFILE"] -ne $ToolProfile
-if ($envDirty -or -not (Test-Path $EnvFile) -or $campaignChanged -or $profileChanged) {
+$hasCampaignDb = Test-Path (Join-Path $CampaignDir "campaign.db")
+$profileChanged = $PSBoundParameters.ContainsKey("ToolProfile") -and (-not $saved.ContainsKey("CHRONICLE_TOOL_PROFILE") -or $saved["CHRONICLE_TOOL_PROFILE"] -ne $ToolProfile)
+$portChanged = $PSBoundParameters.ContainsKey("Port") -and (-not $saved.ContainsKey("CHRONICLE_PORT") -or $saved["CHRONICLE_PORT"] -ne "$Port")
+$secretChanged = $PSBoundParameters.ContainsKey("OAuthSecret") -and (-not $saved.ContainsKey("CHRONICLE_OAUTH_SECRET") -or $saved["CHRONICLE_OAUTH_SECRET"] -ne $OAuthSecret)
+if ((Test-Path $CampaignDir) -and ($envDirty -or -not (Test-Path $EnvFile) -or $profileChanged -or $portChanged -or $secretChanged)) {
     $toSave = @{
-        CHRONICLE_CAMPAIGN_DIR = $CampaignDir
         CHRONICLE_OAUTH_SECRET = $OAuthSecret
         CHRONICLE_PORT         = $Port
         CHRONICLE_MCP_TOKEN    = $BearerToken
@@ -206,7 +241,13 @@ if ($envDirty -or -not (Test-Path $EnvFile) -or $campaignChanged -or $profileCha
         $toSave['CHRONICLE_TOOL_PROFILE'] = $ToolProfile
     }
     Save-EnvFile $EnvFile $toSave
-    Write-Host "[chronicle-serve] Saved local config to $EnvFile (gitignored)." -ForegroundColor DarkGray
+    Write-Host "[chronicle-serve] Saved per-campaign config to $EnvFile (gitignored)." -ForegroundColor DarkGray
+}
+if ($hasCampaignDb) {
+    $prevLast = if (Test-Path $LastCampaignFile) { (Get-Content -Path $LastCampaignFile -Encoding UTF8 | Select-Object -First 1) } else { "" }
+    if ($prevLast -ne $CampaignDir) {
+        Set-Content -Path $LastCampaignFile -Value $CampaignDir -Encoding UTF8
+    }
 }
 
 # 3. Check Tailscale login status & permanent HTTPS DNS name
@@ -278,6 +319,7 @@ if ($Check) {
     Write-Host "Permanent URL : $PublicUrl/mcp"
     Write-Host "Chronicle Bin : $ChronicleBin"
     Write-Host "Campaign Dir  : $CampaignDir (campaign.db exists: $DbExists)"
+    Write-Host "Env Config    : $EnvFile (exists: $(Test-Path $EnvFile))"
     Write-Host "Local Port    : 127.0.0.1:$Port"
     Write-Host "OAuth Secret  : $OAuthSecret"
     Write-Host ""
@@ -419,6 +461,7 @@ try {
     Write-Host "  OAuth Discovery     : $PublicUrl/.well-known/oauth-protected-resource" -ForegroundColor Gray
     Write-Host "  GM OAuth Passphrase : $OAuthSecret" -ForegroundColor Yellow
     Write-Host "  Campaign Folder     : $CampaignDir" -ForegroundColor Gray
+    Write-Host "  Campaign Env Config : $EnvFile" -ForegroundColor Gray
     Write-Host "  HTTP File Guard     : $(if ($AllowLocalFileImport) { 'DISABLED (--allow-local-file-import)' } else { 'ENABLED (host source_path reads blocked)' })" -ForegroundColor Gray
     Write-Host ("-" * 76) -ForegroundColor DarkCyan
     Write-Host "  ChatGPT (Settings -> Apps / Connectors -> Developer Mode):" -ForegroundColor Cyan
