@@ -1760,8 +1760,7 @@ pub fn render_character_markdown_with_personas(
     let structured_goals: &[crate::autonomy::StructuredGoal] = profile
         .map(|p| p.structured_goals.as_slice())
         .unwrap_or(&[]);
-    if !structured_goals.is_empty() || !c.active_goals.is_empty() || !c.completed_goals.is_empty()
-    {
+    if !structured_goals.is_empty() || !c.active_goals.is_empty() || !c.completed_goals.is_empty() {
         let _ = writeln!(out, "### Goals & Objectives\n");
         let mut seen_goal_texts: std::collections::HashSet<String> =
             std::collections::HashSet::new();
@@ -3211,6 +3210,14 @@ pub fn event_kind_label(p: &EventPayload) -> &'static str {
         EventPayload::DowntimeOrCraftingResolved { .. } => "Downtime / Crafting",
         EventPayload::ProgressionResolved { .. } => "Progression",
         EventPayload::WorldAdvanced { .. } => "World Tick",
+        EventPayload::MapGridUpserted { .. } => "Map Grid",
+        EventPayload::MapGridDeleted { .. } => "Map Grid Deleted",
+        EventPayload::MapGridCellsUpserted { .. } => "Map Draw",
+        EventPayload::MapGridCellsErased { .. } => "Map Erase",
+        EventPayload::GridMarkerUpserted { .. } => "Map Marker",
+        EventPayload::GridMarkerRemoved { .. } => "-Map Marker",
+        EventPayload::TileDefUpserted { .. } => "Tile",
+        EventPayload::TileDefRemoved { .. } => "-Tile",
         EventPayload::NarrativeEvent { .. } => "Event",
     }
 }

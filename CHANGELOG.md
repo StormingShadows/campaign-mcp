@@ -1,6 +1,50 @@
 # Changelog
 
-## Unreleased — P3 Security, PC Cascade/Drift Hardening & Rules-Layer Validation
+## 0.4.0 — Vector Grid Map Editor: Draw, Erase, Markers, Tiles, ASCII Render + Web Map Studio
+
+### Vector 2D Map Grid Editor (engine + MCP + Web UI)
+- **Server-side vector drawing** (`world op=draw_grid`, up to 32 ops per call): `point`,
+  `line`, `path`, `rect_outline`, `rect_fill`, `disc`, `poly_fill`, `floodfill`, plus the
+  `room` and `corridor` composites (floor + wall paints + labelled doors that auto-place
+  `door` markers). Brushes (`square`/`disc`/`cross`, size 1–8) dilate any geometry. Caps are
+  all-or-nothing: 32 ops / 2048 cells per call (hard errors, never silent truncation).
+- **Erase toolkit**: `erase_grid` (mode `erase` | `erase_tile` | `erase_feature`) with the
+  same geometry inference (radius → disc, x2/y2 → rect, points → path, else point).
+  `erase_feature` strips a feature without deleting cells.
+- **Tile registry** (`world op=tiles`): campaign-scoped `TileDef`s (slug, single ASCII glyph,
+  terrain, features, passability, indoor). Tiles kill the `passable:false` footgun: drawing
+  with a wall tile inherits impassability. Engine ships with zero tiles (clean-and-fresh);
+  the narrator/UI defines them at runtime.
+- **Addressable map markers** (`world op=grid_markers`): first-class door/stairs/trap/
+  spawn/POI/custom markers with `public`/`gm_secret` visibility — gm_secret markers are
+  stripped from player-perspective snapshots and renders.
+- **Grid deletion** (`world op=delete_grid`): reference-checked (NPC mobility profiles,
+  positioned places, place-linked cells), refuses with a list unless `force=true`.
+- **Model-native ASCII render** (`world op=render_grid`): token-cheap windowed render
+  (61×31 cap) with rulers, counted legend, marker glyphs, character pins and fog masking;
+  `mode="channel:<name>"` renders any saturation channel as a 0-9 digit heatmap.
+- **Web Map Studio tab** (`chronicle ui`): canvas editor with paint/line/rect/disc/flood/
+  path/marker tools, erase mode, brushes, tile palette, marker management, fog/pin/marker
+  layer toggles, pan/zoom, cell inspector and a live ASCII preview pane.
+- **Grid mutations are now fully event-sourced and rollback-safe**: 8 new `EventPayload`
+  variants (`MapGridUpserted`, `MapGridDeleted`, `MapGridCellsUpserted`,
+  `MapGridCellsErased`, `GridMarkerUpserted`, `GridMarkerRemoved`, `TileDefUpserted`,
+  `TileDefRemoved`) carry before-images; `rollback_to_seq` replays them in reverse to undo
+  grid state exactly — including erasing/restoring cells, resurrecting deleted grids
+  (with their cells, markers and place-spatial links) and removing grids created after the
+  cut. Legacy grid data predating these events is preserved exactly. `set_cell`,
+  `clear_cell`, `upsert_grid`, the PC move fog-chart cascade and draw ops all commit through
+  one choke point (`commit_grid_cells`).
+- **Grid hardening**: `set_cell` capped at 128 cells per call; grid dimensions now accept up
+  to 1000×1000 (was 100); `upsert_grid` logs its before-image.
+- **Snapshot enrichment**: `get_grid` / `/api/maps/<id>` now include the grid's markers
+  (visibility-filtered).
+- **Strict parsing sweep (B3 discipline)**: `stage_rules` on progression enrollment,
+  `target_grid_pos` on NPC trips, and non-numeric `saturation` values in `set_cell` are now
+  hard errors (previously silent drops) — 11 new tests in `tests/grid_map_editor.rs`
+  (119 total) pin rasterizers, caps, rollback undo, references, visibility and renders.
+
+## Unreleased → 0.3.1 — P3 Security, PC Cascade/Drift Hardening & Rules-Layer Validation
 
 ### Security, Epistemic Isolation & Audit (P3 + B5)
 - **Shipped P3 security layer** (verified in `tests/p3_security_and_scopes.rs`): per-tool

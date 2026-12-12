@@ -251,11 +251,8 @@ impl CampaignEngine {
                     .list_encounters(Some("active"))
                     .ok()
                     .and_then(|encs| {
-                        encs.into_iter().find(|e| {
-                            e.participants
-                                .iter()
-                                .any(|p| slugify(&p.entity_id) == *cid)
-                        })
+                        encs.into_iter()
+                            .find(|e| e.participants.iter().any(|p| slugify(&p.entity_id) == *cid))
                     })
                     .map(|e| (e.id, e.round));
 
@@ -280,9 +277,11 @@ impl CampaignEngine {
                     }
                 }
                 // 2. Cooldown check (encounter rounds)
-                if let (Some(req_r), Some((ref enc_id, cur_r)), Some((ref last_eid, last_r))) =
-                    (cd_rounds, active_enc.as_ref(), tech.last_used_encounter_round.as_ref())
-                {
+                if let (Some(req_r), Some((ref enc_id, cur_r)), Some((ref last_eid, last_r))) = (
+                    cd_rounds,
+                    active_enc.as_ref(),
+                    tech.last_used_encounter_round.as_ref(),
+                ) {
                     if enc_id == last_eid {
                         let ready_r = last_r.saturating_add(req_r);
                         if *cur_r < ready_r {
@@ -337,7 +336,8 @@ impl CampaignEngine {
                                 ));
                             }
                         } else {
-                            resource_debit = Some((pool_key.clone(), cost_amt, pool.current, pool.max));
+                            resource_debit =
+                                Some((pool_key.clone(), cost_amt, pool.current, pool.max));
                         }
                     } else if tech.cost_resource.is_some() {
                         // Explicit structured cost_resource was configured, so missing pool is a refusal
@@ -362,9 +362,8 @@ impl CampaignEngine {
                         ));
                     }
                 }
-                let track_usage = cd_hours.is_some()
-                    || cd_rounds.is_some()
-                    || resource_debit.is_some();
+                let track_usage =
+                    cd_hours.is_some() || cd_rounds.is_some() || resource_debit.is_some();
                 if track_usage {
                     tech_spend_plan = Some(TechniqueSpendPlan {
                         actor_id: cid.clone(),

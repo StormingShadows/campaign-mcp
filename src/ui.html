@@ -244,6 +244,7 @@
   <button data-tab="characters" onclick="switchTab('characters')">Characters</button>
   <button data-tab="progression" onclick="switchTab('progression')">Progression &amp; Realms</button>
   <button data-tab="places" onclick="switchTab('places')">Places &amp; Atlas</button>
+  <button data-tab="mapstudio" onclick="switchTab('mapstudio')">Map Studio</button>
   <button data-tab="items" onclick="switchTab('items')">Items &amp; Relics</button>
   <button data-tab="texts" onclick="switchTab('texts')">Books &amp; Scrolls</button>
   <button data-tab="histories" onclick="switchTab('histories')">Histories</button>
@@ -1110,6 +1111,138 @@
     </div>
 
   </section>
+  <!-- ========================================================= MAP STUDIO (Vector Grid Editor) -->
+  <section id="tab-mapstudio" class="tab-pane">
+    <div class="grid-2" style="grid-template-columns: 320px 1fr;">
+      <!-- LEFT: controls -->
+      <div style="display:flex; flex-direction:column; gap:12px; min-width:0;">
+        <div class="card">
+          <h3>Grid</h3>
+          <div class="form-grid">
+            <label class="full">Campaign Grid
+              <select id="ms_grid" onchange="msSelectGrid(this.value)"><option value="">(loading…)</option></select>
+            </label>
+            <label class="full">New grid name
+              <input id="ms_new_name" placeholder="Verdant Vale Region" />
+            </label>
+            <label>Scale kind
+              <select id="ms_new_scale">
+                <option value="region">region</option><option value="world">world</option>
+                <option value="settlement">settlement</option><option value="dungeon">dungeon</option>
+                <option value="space_sector">space_sector</option><option value="tactical">tactical</option>
+              </select>
+            </label>
+            <label>Size W×H
+              <span class="row" style="gap:6px;">
+                <input id="ms_new_w" type="number" value="40" min="4" max="1000" style="width:80px;" />
+                <input id="ms_new_h" type="number" value="30" min="4" max="1000" style="width:80px;" />
+              </span>
+            </label>
+            <label class="full">Cell scale <input id="ms_new_cellscale" placeholder="5 km" value="5 km" /></label>
+            <label class="full">Default terrain <input id="ms_new_terrain" placeholder="wilderness" value="wilderness" /></label>
+          </div>
+          <div class="row" style="margin-top:10px; flex-wrap:wrap;">
+            <button class="sm primary" onclick="msNewGrid()">+ Create Grid</button>
+            <button class="sm" onclick="msAutoLayout()" title="Auto-place campaign places">Auto-Place…</button>
+            <button class="sm danger" onclick="msDeleteGrid()">Delete Grid…</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Tools</h3>
+          <div class="row" style="flex-wrap:wrap; gap:6px;">
+            <button class="sm" id="ms_tool_select" onclick="msTool('select')">Inspect</button>
+            <button class="sm" id="ms_tool_paint" onclick="msTool('paint')">Paint</button>
+            <button class="sm" id="ms_tool_line" onclick="msTool('line')">Line</button>
+            <button class="sm" id="ms_tool_rect" onclick="msTool('rect')">Rect</button>
+            <button class="sm" id="ms_tool_rectfill" onclick="msTool('rectfill')">Rect Fill</button>
+            <button class="sm" id="ms_tool_disc" onclick="msTool('disc')">Disc</button>
+            <button class="sm" id="ms_tool_flood" onclick="msTool('flood')">Flood</button>
+            <button class="sm" id="ms_tool_path" onclick="msTool('path')">Path</button>
+            <button class="sm" id="ms_tool_marker" onclick="msTool('marker')">Marker</button>
+          </div>
+          <div class="row" style="margin-top:8px; flex-wrap:wrap; gap:6px;">
+            <label style="display:flex; align-items:center; gap:4px;"><input type="checkbox" id="ms_erase_mode" /> Erase mode</label>
+            <label>Brush
+              <select id="ms_brush_shape">
+                <option value="">off</option><option value="disc">disc</option>
+                <option value="square">square</option><option value="cross">cross</option>
+              </select>
+            </label>
+            <label>Size <input id="ms_brush_size" type="number" value="1" min="1" max="8" style="width:56px;" /></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Paint</h3>
+          <div class="form-grid">
+            <label class="full">Tile (terrain preset)
+              <select id="ms_tile" onchange="msTilePicked(this.value)"><option value="">(none)</option></select>
+            </label>
+            <label class="full">Terrain <input id="ms_terrain" placeholder="stone_wall" /></label>
+            <label class="full">Add features (comma-sep) <input id="ms_feats" placeholder="gate, market" /></label>
+            <label>Passable
+              <select id="ms_passable"><option value="">keep</option><option value="true">true</option><option value="false">false</option></select>
+            </label>
+            <label>Fog
+              <select id="ms_fog"><option value="">keep</option><option>charted</option><option>surveyed</option><option>glimpsed</option><option>unexplored</option></select>
+            </label>
+            <label>Elevation <input id="ms_elev" type="number" placeholder="keep" /></label>
+            <label>Label <input id="ms_label" placeholder="South Gate" /></label>
+            <label class="full">District <input id="ms_district" placeholder="Merchant Ward" /></label>
+            <label class="full">Saturation channel <input id="ms_sat_ch" placeholder="prosperity" /></label>
+            <label>Saturation value <input id="ms_sat_v" type="number" min="0" max="100" placeholder="0-100" /></label>
+            <label class="full">GM notes <input id="ms_gm" placeholder="hidden trap pivot" /></label>
+          </div>
+          <div class="muted" style="margin-top:8px;">Unset fields never overwrite existing cell state.</div>
+        </div>
+
+        <div class="card">
+          <h3>Tiles &amp; Markers</h3>
+          <div class="row" style="flex-wrap:wrap; gap:6px;">
+            <button class="sm" onclick="msShowTiles()">Tiles…</button>
+            <button class="sm" onclick="msShowMarkers()">Markers…</button>
+            <button class="sm" onclick="msRenderAscii()">ASCII Preview</button>
+          </div>
+          <div id="ms_side_panel" style="margin-top:10px;"></div>
+        </div>
+      </div>
+
+      <!-- RIGHT: canvas -->
+      <div class="card" style="min-width:0;">
+        <div class="row" style="flex-wrap:wrap; gap:6px; align-items:center;">
+          <strong id="ms_grid_label">(no grid)</strong>
+          <span class="row" style="gap:4px;">
+            <button class="sm" onclick="msPan(-1,0)">←</button><button class="sm" onclick="msPan(0,-1)">↑</button>
+            <button class="sm" onclick="msPan(0,1)">↓</button><button class="sm" onclick="msPan(1,0)">→</button>
+            <button class="sm" onclick="msZoom(-4)">−</button><button class="sm" onclick="msZoom(4)">+</button>
+            <span id="ms_zoom_label" class="muted">24px</span>
+          </span>
+          <span class="row" style="gap:8px;">
+            <label style="display:flex;align-items:center;gap:3px;"><input type="checkbox" id="ms_show_pins" checked onchange="msRender()"> pins</label>
+            <label style="display:flex;align-items:center;gap:3px;"><input type="checkbox" id="ms_show_fog" checked onchange="msRender()"> fog</label>
+            <label style="display:flex;align-items:center;gap:3px;"><input type="checkbox" id="ms_show_markers" checked onchange="msRender()"> markers</label>
+          </span>
+        </div>
+        <div id="msCanvasWrap" style="margin-top:10px; overflow:auto; max-height:560px; border:1px solid var(--border); border-radius:8px; background:#0b1220;">
+          <canvas id="msCanvas" width="900" height="520" style="display:block; cursor:crosshair;"></canvas>
+        </div>
+        <div id="msHoverHud" class="muted" style="margin-top:6px; min-height:20px;"></div>
+        <div id="msInspector" style="margin-top:8px;"></div>
+      </div>
+    </div>
+
+    <div class="card" id="msAsciiCard" style="display:none; margin-top:12px;">
+      <h3>Model-Native ASCII Render <button class="sm" onclick="document.getElementById('msAsciiCard').style.display='none'">Close</button></h3>
+      <div class="row" style="gap:6px; flex-wrap:wrap;">
+        <label>Radius <input id="ms_ascii_radius" type="number" value="30" min="1" max="30" style="width:70px;" /></label>
+        <label>Mode <select id="ms_ascii_mode"><option value="">terrain</option><option value="channel:prosperity">channel:prosperity</option><option value="channel:danger">channel:danger</option></select></label>
+        <button class="sm primary" onclick="msRenderAscii()">Render</button>
+      </div>
+      <pre id="msAsciiOut" style="margin-top:10px; overflow:auto; max-height:420px; background:#0b1220; color:#a5f3fc; padding:12px; border-radius:8px; font-size:12px; line-height:1.35;"></pre>
+    </div>
+  </section>
+
 </main>
 
 <!-- ========================================================= MODALS -->
@@ -1963,6 +2096,7 @@ function switchTab(name) {
   if (name === "characters") loadCharacters();
   if (name === "progression") loadProgression();
   if (name === "places") { loadPlaces(); loadAtlasGrids(); }
+  if (name === "mapstudio") msInit();
   if (name === "items") loadItems();
   if (name === "histories") loadHistories();
   if (name === "lore") loadLore();
@@ -8329,6 +8463,491 @@ async function clearAtlasCell(x, y) {
 }
 
 refreshAll();
+// ============================================================================
+// MAP STUDIO — Vector Grid Editor (draw / erase / markers / tiles / ASCII)
+// ============================================================================
+const MS = {
+  gridId: null, snapshot: null, tiles: [], tool: "select", cellSize: 24,
+  panX: 0, panY: 0, stroke: null, ghost: null, markers: [],
+};
+const MS_COLORS = { water:'#1d4ed8', river:'#3b82f6', canal:'#0ea5e9', stream:'#38bdf8', lake:'#1e40af', sea:'#172554', ocean:'#1e3a8a', forest:'#15803d', woods:'#166534', jungle:'#14532d', grass:'#4ade80', meadow:'#65a30d', plain:'#84cc16', field:'#a3e635', farmland:'#a3e635', farm:'#84cc16', desert:'#d9a441', sand:'#eab308', waste:'#a16207', swamp:'#365314', marsh:'#4d7c0f', tundra:'#94a3b8', snow:'#e2e8f0', ice:'#bae6fd', glacier:'#cbd5e1', mountain:'#78716c', mount:'#78716c', hill:'#a8a29e', rock:'#57534e', stone:'#64748b', cliff:'#475569', road:'#78350f', path:'#92400e', street:'#713f12', avenue:'#7c2d12', wall:'#334155', gate:'#64748b', tower:'#475569', city:'#b91c1c', town:'#dc2626', village:'#f59e0b', hamlet:'#fbbf24', castle:'#44403c', fortress:'#292524', dungeon:'#475569', cave:'#1c1917', chasm:'#0f172a', void:'#0b1220', lava:'#dc2626', floor:'#1e293b', indoor:'#273449', room:'#1e293b', corridor:'#334155', door:'#92400e', bridge:'#8b5cf6', plaza:'#d97706', market:'#d97706', garden:'#22c55e', park:'#16a34a', shrine:'#c084fc', temple:'#a855f7', palace:'#9333ea', yamen:'#7c3aed', warehouse:'#78716c', dock:'#0369a1', wharf:'#075985', harbor:'#0c4a6e', ruins:'#7c2d12', ruin:'#7c2d12' };
+function msTerrainColor(t) {
+  t = String(t || '').toLowerCase();
+  for (const k in MS_COLORS) if (t.includes(k)) return MS_COLORS[k];
+  let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
+  return `hsl(${h % 360} 45% 38%)`;
+}
+function msEl(id) { return document.getElementById(id); }
+function msV(id) { const e = msEl(id); return e ? e.value : ""; }
+
+async function msInit() {
+  if (!MS._inited) {
+    MS._inited = true;
+    const c = msEl("msCanvas");
+    c.addEventListener("pointerdown", msDown);
+    c.addEventListener("pointermove", msMove);
+    c.addEventListener("pointerup", msUp);
+    c.addEventListener("pointerleave", () => { MS.ghost = null; msRender(); });
+  }
+  await msLoadGrids();
+  await msLoadTiles();
+}
+
+async function msLoadGrids() {
+  try {
+    const data = await api("/api/maps");
+    const grids = data.grids || [];
+    const sel = msEl("ms_grid");
+    sel.innerHTML = grids.length
+      ? grids.map(g => `<option value="${esc(g.id)}" ${g.id === MS.gridId ? "selected" : ""}>${esc(g.name)} (${esc(g.scale_kind)} • ${g.width}×${g.height})</option>`).join("")
+      : `<option value="">(no grids — create one below)</option>`;
+    if (!MS.gridId && grids.length) await msSelectGrid(grids[0].id);
+  } catch (e) { toast("Map Studio: " + e.message); }
+}
+
+async function msSelectGrid(id) {
+  if (!id) return;
+  MS.gridId = id;
+  try {
+    const snap = await api(`/api/maps/${encodeURIComponent(id)}?include_gm_secrets=true&compact=false`);
+    MS.snapshot = snap;
+    MS.gridId = snap.grid.id;
+    MS.panX = Math.max(0, Math.floor(snap.grid.width / 2) - 18);
+    MS.panY = Math.max(0, Math.floor(snap.grid.height / 2) - 11);
+    msEl("ms_grid_label").textContent = `${snap.grid.name} — ${snap.grid.width}×${snap.grid.height} (1 cell = ${snap.grid.cell_scale_label}, default: ${snap.grid.default_terrain})`;
+    msRender();
+  } catch (e) { toast(e.message); }
+}
+
+async function msNewGrid() {
+  const name = msV("ms_new_name").trim();
+  if (!name) { toast("Give the grid a name first."); return; }
+  try {
+    const w = parseInt(msV("ms_new_w")) || 40, h = parseInt(msV("ms_new_h")) || 30;
+    await callTool("world", { op: "upsert_grid", name, scale_kind: msV("ms_new_scale"),
+      width: w, height: h, cell_scale_label: msV("ms_new_cellscale").trim() || "5 km",
+      default_terrain: msV("ms_new_terrain").trim() || "wilderness" });
+    toast(`Grid '${name}' created.`);
+    await msLoadGrids();
+    await msSelectGrid(slugGuess(name));
+  } catch (e) { toast(e.message); }
+}
+function slugGuess(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""); }
+
+async function msAutoLayout() {
+  if (!MS.gridId) { toast("Select a grid first."); return; }
+  if (!confirm(`Auto-place unplaced campaign places onto this grid?`)) return;
+  try {
+    const res = await callTool("world", { op: "auto_layout_grid", grid_id: MS.gridId });
+    toast(res.summary || "Auto-placed.");
+    await msSelectGrid(MS.gridId);
+  } catch (e) { toast(e.message); }
+}
+
+async function msDeleteGrid() {
+  if (!MS.gridId) { toast("Select a grid first."); return; }
+  if (!confirm(`Delete grid '${MS.gridId}' entirely? A pre-rollback backup is captured automatically, and rollback restores it.`)) return;
+  try {
+    const res = await callTool("world", { op: "delete_grid", grid_id: MS.gridId, force: true });
+    toast(`Deleted (${res.cells_removed || 0} cells, ${res.markers_removed || 0} markers removed).`);
+    MS.gridId = null; MS.snapshot = null;
+    await msLoadGrids();
+  } catch (e) { toast(e.message); }
+}
+
+function msTool(t) {
+  MS.tool = t;
+  ["select","paint","line","rect","rectfill","disc","flood","path","marker"].forEach(k => {
+    const b = msEl("ms_tool_" + k);
+    if (b) b.style.borderColor = (k === t) ? "var(--accent)" : "";
+    if (b) b.style.fontWeight = (k === t) ? "700" : "";
+  });
+}
+
+function msPaintPayload() {
+  const paint = {};
+  const tile = msV("ms_tile");
+  const terrain = msV("ms_terrain").trim();
+  const feats = msV("ms_feats").trim();
+  const pass = msV("ms_passable");
+  const fog = msV("ms_fog");
+  const elev = msV("ms_elev");
+  const label = msV("ms_label").trim();
+  const district = msV("ms_district").trim();
+  const gm = msV("ms_gm").trim();
+  const satCh = msV("ms_sat_ch").trim();
+  const satV = msV("ms_sat_v");
+  if (tile) paint.tile = tile;
+  if (terrain) paint.terrain = terrain;
+  if (feats) paint.add_features = feats.split(",").map(s => s.trim()).filter(Boolean);
+  if (pass) paint.passable = pass === "true";
+  if (fog) paint.fog_status = fog;
+  if (elev !== "" && elev !== null && !isNaN(parseInt(elev))) paint.elevation = parseInt(elev);
+  if (label) paint.label = label;
+  if (district) paint.district = district;
+  if (gm) paint.gm_notes = gm;
+  if (satCh && satV !== "") paint.saturation = { [satCh]: parseInt(satV) || 0 };
+  return paint;
+}
+
+function msBrush() {
+  return { shape: msV("ms_brush_shape") || "", size: parseInt(msV("ms_brush_size")) || 1 };
+}
+function msEraseMode() { return msEl("ms_erase_mode") && msEl("ms_erase_mode").checked; }
+function msDefaultGlyph(m) {
+  if (m.glyph && m.glyph.trim()) return m.glyph.trim()[0];
+  return ({ door: "+", stairs: ">", stairs_down: "v", stairs_up: "^", trap: "x", spawn: "*", poi: "!", secret: "S" })[String(m.kind || "").toLowerCase()] || "o";
+}
+
+function msCellAt(evt) {
+  const c = msEl("msCanvas");
+  const r = c.getBoundingClientRect();
+  const x = Math.floor((evt.clientX - r.left) / MS.cellSize) + MS.panX;
+  const y = Math.floor((evt.clientY - r.top) / MS.cellSize) + MS.panY;
+  return { x, y };
+}
+
+function msDown(evt) {
+  if (!MS.snapshot) return;
+  const p = msCellAt(evt);
+  if (MS.tool === "select") { msInspect(p.x, p.y); return; }
+  if (MS.tool === "marker") { msMarkerDialog(p.x, p.y); return; }
+  if (MS.tool === "flood") { msCommit([{ type: msEraseMode() ? "erase" : "floodfill", x: p.x, y: p.y, paint: msPaintPayload() }]); return; }
+  if (MS.tool === "paint" || MS.tool === "path") {
+    MS.stroke = { type: "path", points: [p] };
+    return;
+  }
+  MS.stroke = { type: MS.tool, anchor: p };
+}
+function msMove(evt) {
+  if (!MS.snapshot) return;
+  const p = msCellAt(evt);
+  msHover(p);
+  if (!MS.stroke) return;
+  MS.stroke.last = p;
+  if (MS.stroke.type === "path") {
+    const last = MS.stroke.points[MS.stroke.points.length - 1];
+    if (last.x !== p.x || last.y !== p.y) MS.stroke.points.push(p);
+    MS.ghost = { cells: MS.stroke.points };
+  } else if (MS.stroke.type === "line" || MS.stroke.type === "rect" || MS.stroke.type === "rectfill") {
+    const a = MS.stroke.anchor;
+    if (MS.stroke.type === "line") {
+      MS.ghost = { cells: msBresenham(a.x, a.y, p.x, p.y) };
+    } else {
+      const x1 = Math.min(a.x, p.x), x2 = Math.max(a.x, p.x), y1 = Math.min(a.y, p.y), y2 = Math.max(a.y, p.y);
+      const cells = [];
+      if (MS.stroke.type === "rectfill") {
+        for (let y = y1; y <= y2; y++) for (let x = x1; x <= x2; x++) cells.push({ x, y });
+      } else {
+        for (let x = x1; x <= x2; x++) { cells.push({ x, y: y1 }); cells.push({ x, y: y2 }); }
+        for (let y = y1 + 1; y < y2; y++) { cells.push({ x: x1, y }); cells.push({ x: x2, y }); }
+      }
+      MS.ghost = { cells };
+    }
+  } else if (MS.stroke.type === "disc") {
+    const a = MS.stroke.anchor;
+    const r = Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y));
+    MS.stroke.radius = r;
+    const cells = [];
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++)
+      if (dx * dx + dy * dy <= r * r) cells.push({ x: a.x + dx, y: a.y + dy });
+    MS.ghost = { cells };
+  }
+  msRender();
+}
+function msUp() {
+  if (!MS.stroke) return;
+  const s = MS.stroke; MS.stroke = null; MS.ghost = null;
+  const brush = msBrush();
+  const paint = msPaintPayload();
+  const erase = msEraseMode();
+  let op = null;
+  if (s.type === "path") {
+    op = { type: erase ? "erase" : "path", x: s.points[0].x, y: s.points[0].y, points: s.points.map(p => [p.x, p.y]), paint };
+  } else if (s.type === "line") {
+    const a = s.anchor, b = s.last || s.anchor;
+    op = { type: erase ? "erase" : "line", x: a.x, y: a.y, x2: b.x, y2: b.y, paint };
+  } else if (s.type === "rect" || s.type === "rectfill") {
+    const b = s.last || s.anchor;
+    op = { type: erase ? "erase" : (s.type === "rect" ? "rect_outline" : "rect_fill"),
+      x: s.anchor.x, y: s.anchor.y, x2: b.x, y2: b.y, paint };
+  } else if (s.type === "disc") {
+    op = { type: erase ? "erase" : "disc", x: s.anchor.x, y: s.anchor.y, radius: Math.max(1, s.radius || 1), paint };
+  }
+  if (op) {
+    if (brush.shape && brush.size > 1) { op.brush_shape = brush.shape; op.brush_size = brush.size; }
+    msCommit([op]);
+  }
+  msRender();
+}
+function msBresenham(x1, y1, x2, y2) {
+  const pts = []; let x = x1, y = y1;
+  const dx = Math.abs(x2 - x1), dy = -Math.abs(y2 - y1);
+  const sx = x2 >= x1 ? 1 : -1, sy = y2 >= y1 ? 1 : -1;
+  let err = dx + dy;
+  for (;;) { pts.push({ x, y }); if (x === x2 && y === y2) break;
+    const e2 = 2 * err; if (e2 >= dy) { err += dy; x += sx; } if (e2 <= dx) { err += dx; y += sy; } }
+  return pts;
+}
+
+async function msCommit(ops) {
+  if (!MS.gridId || !ops.length) return;
+  try {
+    const res = await callTool("world", { op: "draw_grid", grid_id: MS.gridId, ops, reason: "map studio edit" });
+    let msg = `Committed ${res.cells_updated || 0} cell(s)`;
+    if (res.cells_removed) msg += `, erased ${res.cells_removed}`;
+    if (res.warnings && res.warnings.length) msg += ` (⚠ ${res.warnings.length} warning(s))`;
+    toast(msg);
+    await msSelectGrid(MS.gridId);
+  } catch (e) { toast(e.message); }
+}
+
+function msHover(p) {
+  const hud = msEl("msHoverHud");
+  if (!hud || !MS.snapshot) return;
+  const g = MS.snapshot.grid;
+  if (p.x < 0 || p.y < 0 || p.x >= g.width || p.y >= g.height) { hud.textContent = `(${p.x}, ${p.y}) — outside bounds`; return; }
+  const c = (MS.snapshot.cells || []).find(k => k.x === p.x && k.y === p.y);
+  const m = (MS.snapshot.markers || []).find(k => k.x === p.x && k.y === p.y);
+  const base = c ? c.terrain : g.default_terrain;
+  let s = `(${p.x}, ${p.y}) • ${base}`;
+  if (c) {
+    if (c.features && c.features.length) s += ` • [${c.features.join(", ")}]`;
+    if (!c.passable) s += " • IMPASSABLE";
+    if (c.fog_status && c.fog_status !== "charted") s += ` • ${c.fog_status}`;
+    if (c.label || c.landmark_name) s += ` • ${esc(c.label || c.landmark_name)}`;
+    if (c.place_id) s += ` • place:${esc(c.place_id)}`;
+    if (c.gm_notes) s += ` • <span style="color:#c084fc;">GM: ${esc(c.gm_notes)}</span>`;
+  } else { s += " • (untouched)"; }
+  if (m) s += ` • <strong style="color:#fbbf24;">${esc(msDefaultGlyph(m))} ${esc(m.label || m.id)}${m.visibility === "gm_secret" ? " [GM]" : ""}</strong>`;
+  hud.innerHTML = s;
+}
+
+function msInspect(x, y) {
+  const box = msEl("msInspector");
+  if (!box || !MS.snapshot) return;
+  const c = (MS.snapshot.cells || []).find(k => k.x === x && k.y === y);
+  const m = (MS.snapshot.markers || []).filter(k => k.x === x && k.y === y);
+  let html = `<div class="card" style="border-color:var(--accent);"><h4>Cell (${x}, ${y})</h4>`;
+  if (!c && !m.length) html += `<div class="muted">Untouched — inherits default terrain '${esc(MS.snapshot.grid.default_terrain)}'.</div>`;
+  if (c) {
+    html += `<pre style="white-space:pre-wrap; font-size:12px;">${esc(JSON.stringify(c, null, 1))}</pre>`;
+  }
+  m.forEach(mk => {
+    html += `<div class="row" style="gap:6px; margin-top:6px;"><span>${esc(msDefaultGlyph(mk))} <strong>${esc(mk.label || mk.id)}</strong> (${esc(mk.kind)}${mk.visibility === "gm_secret" ? ", GM secret" : ""})</span>
+      <button class="sm" onclick="msMarkerRemove('${esc(mk.id)}')">Remove</button></div>`;
+  });
+  html += "</div>";
+  box.innerHTML = html;
+}
+
+async function msMarkerRemove(id) {
+  try {
+    await callTool("world", { op: "grid_markers", grid_id: MS.gridId, marker_op: "remove", marker_id: id });
+    toast("Marker removed.");
+    await msSelectGrid(MS.gridId);
+  } catch (e) { toast(e.message); }
+}
+
+function msMarkerDialog(x, y) {
+  const label = prompt(`Marker label at (${x}, ${y}):`, "");
+  if (label === null) return;
+  const kind = prompt("Kind (door|stairs|trap|spawn|poi|custom):", "poi") || "poi";
+  const gm = confirm("GM-secret marker? (hidden from player renders)");
+  const glyph = prompt("Glyph (single char, blank = default by kind):", "") || "";
+  callTool("world", { op: "grid_markers", grid_id: MS.gridId, marker_op: "add",
+    marker: { x, y, label: label.trim(), kind: kind.trim(), glyph, visibility: gm ? "gm_secret" : "public" } })
+    .then(() => { toast("Marker placed."); msSelectGrid(MS.gridId); })
+    .catch(e => toast(e.message));
+}
+
+async function msLoadTiles() {
+  try {
+    const res = await callTool("world", { op: "tiles", tile_op: "list" });
+    MS.tiles = res.tiles || [];
+    const sel = msEl("ms_tile");
+    sel.innerHTML = `<option value="">(none)</option>` + MS.tiles.map(t =>
+      `<option value="${esc(t.slug)}" title="${esc(t.terrain)}${t.passable ? "" : " (impassable)"}">${esc((t.glyph && t.glyph.trim()) ? t.glyph.trim()[0] : "·")} ${esc(t.slug)}</option>`).join("");
+  } catch (e) { /* tiles op may not exist on old binaries — silent */ }
+}
+function msTilePicked(slug) {
+  const t = MS.tiles.find(k => k.slug === slug);
+  if (t && msEl("ms_terrain")) msEl("ms_terrain").value = t.terrain || "";
+}
+
+function msShowTiles() {
+  const box = msEl("ms_side_panel");
+  const rows = MS.tiles.map(t => `<div class="row" style="gap:6px; margin-top:4px;">
+    <code>${esc((t.glyph && t.glyph.trim()) ? t.glyph.trim()[0] : "·")}</code> <strong>${esc(t.slug)}</strong>
+    <span class="muted">${esc(t.terrain)}${t.passable ? "" : " • impassable"}</span>
+    <button class="sm" onclick="msTileRemove('${esc(t.slug)}')">✕</button></div>`).join("");
+  box.innerHTML = `<h4>Tile Registry</h4>
+    <div class="form-grid">
+      <label class="full">slug <input id="ms_t_slug" placeholder="stone_wall" /></label>
+      <label class="full">glyph <input id="ms_t_glyph" maxlength="1" placeholder="#" /></label>
+      <label class="full">terrain <input id="ms_t_terrain" placeholder="stone_wall" /></label>
+      <label class="full">features (csv) <input id="ms_t_feats" placeholder="city_wall" /></label>
+      <label>passable <select id="ms_t_pass"><option value="true">true</option><option value="false">false</option></select></label>
+    </div>
+    <button class="sm primary" style="margin-top:8px;" onclick="msTileAdd()">+ Define Tile</button>
+    <div style="margin-top:10px;">${rows || '<span class="muted">No tiles defined yet.</span>'}</div>`;
+}
+async function msTileAdd() {
+  const tile = { slug: msV("ms_t_slug").trim(), glyph: msV("ms_t_glyph").trim(), terrain: msV("ms_t_terrain").trim() || msV("ms_t_slug").trim() };
+  const feats = msV("ms_t_feats").trim();
+  if (feats) tile.features = feats.split(",").map(s => s.trim()).filter(Boolean);
+  tile.passable = msV("ms_t_pass") === "true";
+  if (!tile.slug) { toast("Tile slug required."); return; }
+  try {
+    await callTool("world", { op: "tiles", tile_op: "upsert", tile });
+    toast(`Tile '${tile.slug}' defined.`);
+    await msLoadTiles(); msShowTiles();
+  } catch (e) { toast(e.message); }
+}
+async function msTileRemove(slug) {
+  try {
+    await callTool("world", { op: "tiles", tile_op: "remove", slug });
+    toast(`Tile '${slug}' removed.`);
+    await msLoadTiles(); msShowTiles();
+  } catch (e) { toast(e.message); }
+}
+
+function msShowMarkers() {
+  const box = msEl("ms_side_panel");
+  const markers = (MS.snapshot && MS.snapshot.markers) || [];
+  box.innerHTML = `<h4>Markers on this grid (${markers.length})</h4>` + (markers.map(m =>
+    `<div class="row" style="gap:6px; margin-top:4px;">
+      <code>${esc(msDefaultGlyph(m))}</code>
+      <strong>${esc(m.label || m.id)}</strong>
+      <span class="muted">(${m.x}, ${m.y}) ${esc(m.kind)}${m.visibility === "gm_secret" ? " • GM" : ""}</span>
+      <button class="sm" onclick="msMarkerRemove('${esc(m.id)}')">✕</button></div>`).join("") ||
+    '<span class="muted">None yet — use the Marker tool.</span>');
+}
+
+async function msRenderAscii() {
+  if (!MS.gridId) { toast("Select a grid first."); return; }
+  msEl("msAsciiCard").style.display = "";
+  try {
+    const radius = parseInt(msV("ms_ascii_radius")) || 30;
+    const mode = msV("ms_ascii_mode");
+    const res = await callTool("world", { op: "render_grid", grid_id: MS.gridId, radius, mode });
+    msEl("msAsciiOut").textContent = `${res.header}\n\n${res.text}\n\nLegend: ` +
+      (res.legend || []).map(l => `${l.glyph}=${l.label}×${l.count}`).join("  ");
+  } catch (e) { toast(e.message); }
+}
+
+function msPan(dx, dy) { MS.panX = Math.max(0, MS.panX + dx * 3); MS.panY = Math.max(0, MS.panY + dy * 3); msRender(); }
+function msZoom(d) { MS.cellSize = Math.max(10, Math.min(48, MS.cellSize + d)); msEl("ms_zoom_label").textContent = MS.cellSize + "px"; msRender(); }
+
+function msRender() {
+  const c = msEl("msCanvas");
+  const wrap = msEl("msCanvasWrap");
+  if (!c || !MS.snapshot) return;
+  const g = MS.snapshot.grid;
+  const ctx = c.getContext("2d");
+  const cols = Math.max(1, Math.ceil(wrap.clientWidth / MS.cellSize));
+  const rows = Math.max(1, Math.ceil(520 / MS.cellSize));
+  c.width = Math.min(cols, g.width) * MS.cellSize;
+  c.height = Math.min(rows, g.height) * MS.cellSize;
+  ctx.fillStyle = "#0b1220";
+  ctx.fillRect(0, 0, c.width, c.height);
+  const showFog = msEl("ms_show_fog").checked;
+  const showMarkers = msEl("ms_show_markers").checked;
+  const showPins = msEl("ms_show_pins").checked;
+  const cellMap = {};
+  (MS.snapshot.cells || []).forEach(k => { cellMap[k.x + "," + k.y] = k; });
+  const x0 = MS.panX, y0 = MS.panY;
+  const xN = Math.min(g.width, x0 + Math.ceil(c.width / MS.cellSize));
+  const yN = Math.min(g.height, y0 + Math.ceil(c.height / MS.cellSize));
+  const S = MS.cellSize;
+  for (let y = y0; y < yN; y++) {
+    for (let x = x0; x < xN; x++) {
+      const px = (x - x0) * S, py = (y - y0) * S;
+      const cell = cellMap[x + "," + y];
+      if (cell) {
+        ctx.fillStyle = msTerrainColor(cell.terrain);
+        ctx.fillRect(px, py, S - 1, S - 1);
+        if (!cell.passable) {
+          ctx.strokeStyle = "rgba(239,68,68,0.55)";
+          ctx.strokeRect(px + 0.5, py + 0.5, S - 2, S - 2);
+        }
+        if (showFog && cell.fog_status === "unexplored") {
+          ctx.fillStyle = "rgba(2,6,23,0.72)";
+          ctx.fillRect(px, py, S - 1, S - 1);
+          ctx.fillStyle = "#475569";
+          ctx.font = `${Math.floor(S * 0.5)}px monospace`;
+          ctx.fillText("?", px + S * 0.36, py + S * 0.66);
+        }
+        if (cell.label && S >= 18) {
+          ctx.fillStyle = "rgba(226,232,240,0.85)";
+          ctx.font = `${Math.max(8, Math.floor(S * 0.3))}px sans-serif`;
+          const l = cell.label.length > 8 ? cell.label.slice(0, 8) + "…" : cell.label;
+          ctx.fillText(l, px + 2, py + S - 3);
+        }
+      }
+      if ((x % 5 === 0) && (y % 5 === 0)) {
+        ctx.fillStyle = "rgba(148,163,184,0.35)";
+        ctx.fillRect(px, py, 2, 2);
+      }
+      if (x === 0 || y === 0) {
+        ctx.fillStyle = "rgba(148,163,184,0.5)";
+        ctx.fillRect(px, py, S - 1, 1);
+        ctx.fillRect(px, py, 1, S - 1);
+      }
+    }
+  }
+  // routes
+  (MS.snapshot.routes || []).forEach(r => {
+    ctx.strokeStyle = "rgba(217,119,6,0.6)"; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo((r.x1 - x0) * S + S / 2, (r.y1 - y0) * S + S / 2);
+    ctx.lineTo((r.x2 - x0) * S + S / 2, (r.y2 - y0) * S + S / 2);
+    ctx.stroke(); ctx.setLineDash([]);
+  });
+  // markers
+  if (showMarkers) {
+    (MS.snapshot.markers || []).forEach(m => {
+      const px = (m.x - x0) * S, py = (m.y - y0) * S;
+      if (px < -S || py < -S || px > c.width || py > c.height) return;
+      ctx.fillStyle = m.visibility === "gm_secret" ? "#7c3aed" : "#f59e0b";
+      ctx.beginPath(); ctx.arc(px + S / 2, py + S / 2, Math.max(4, S * 0.3), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#0b1220";
+      ctx.font = `bold ${Math.max(8, Math.floor(S * 0.42))}px monospace`;
+      const glyph = msDefaultGlyph(m);
+      ctx.fillText(glyph, px + S / 2 - S * 0.16, py + S * 0.66);
+    });
+  }
+  // pins
+  if (showPins) {
+    (MS.snapshot.character_pins || []).forEach(p => {
+      const px = (p.x - x0) * S, py = (p.y - y0) * S;
+      if (px < -S || py < -S || px > c.width || py > c.height) return;
+      ctx.fillStyle = p.kind === "pc" ? "#22d3ee" : (p.covert ? "#7c3aed" : "#e2e8f0");
+      ctx.beginPath(); ctx.arc(px + S / 2, py + S / 2, Math.max(4, S * 0.28), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#0b1220";
+      ctx.font = `bold ${Math.max(8, Math.floor(S * 0.4))}px monospace`;
+      ctx.fillText(p.kind === "pc" ? "@" : "n", px + S / 2 - S * 0.14, py + S * 0.64);
+    });
+  }
+  // ghost preview
+  if (MS.ghost && MS.ghost.cells) {
+    ctx.fillStyle = "rgba(34,211,238,0.45)";
+    MS.ghost.cells.forEach(p => {
+      const px = (p.x - x0) * S, py = (p.y - y0) * S;
+      if (px < 0 || py < 0 || px > c.width || py > c.height) return;
+      ctx.fillRect(px, py, S - 1, S - 1);
+    });
+  }
+  if (MS.stroke && MS.stroke.type === "path" && MS.stroke.points.length) {
+    ctx.fillStyle = "rgba(34,211,238,0.5)";
+    MS.stroke.points.forEach(p => {
+      const px = (p.x - x0) * S, py = (p.y - y0) * S;
+      ctx.fillRect(px, py, S - 1, S - 1);
+    });
+  }
+}
 </script>
 </body>
 </html>

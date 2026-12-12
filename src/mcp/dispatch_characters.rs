@@ -800,10 +800,9 @@ pub(crate) fn tool_upsert_character_technique(
         };
         let cooldown_hours = match args.get("cooldown_hours") {
             Some(v) if v.is_null() => None,
-            Some(v) => Some(
-                v.as_u64()
-                    .ok_or_else(|| anyhow!("Parameter 'cooldown_hours' must be a non-negative integer."))?,
-            ),
+            Some(v) => Some(v.as_u64().ok_or_else(|| {
+                anyhow!("Parameter 'cooldown_hours' must be a non-negative integer.")
+            })?),
             None => existing_tech.as_ref().and_then(|t| t.cooldown_hours),
         };
         let cooldown_rounds = match args.get("cooldown_rounds") {
@@ -840,9 +839,7 @@ pub(crate) fn tool_upsert_character_technique(
             cost_amount,
             cooldown_hours,
             cooldown_rounds,
-            last_used_world_hours: existing_tech
-                .as_ref()
-                .and_then(|t| t.last_used_world_hours),
+            last_used_world_hours: existing_tech.as_ref().and_then(|t| t.last_used_world_hours),
             last_used_encounter_round: existing_tech
                 .as_ref()
                 .and_then(|t| t.last_used_encounter_round.clone()),

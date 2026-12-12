@@ -1801,6 +1801,63 @@ pub enum EventPayload {
         #[serde(default)]
         tags: Vec<String>,
     },
+    // ------------------------------------------------------------------
+    // 2D Map Grid editor events (vector draw / erase / grids / markers / tiles).
+    // All variants carry before-images (or full removed state) so
+    // `rollback_to_seq` can deterministically unwind grid state without a
+    // full replay — grid state predating these events is preserved exactly.
+    // ------------------------------------------------------------------
+    MapGridUpserted {
+        grid: crate::world_sim::MapGrid,
+        #[serde(default)]
+        before: Option<crate::world_sim::MapGrid>,
+    },
+    MapGridDeleted {
+        grid_id: String,
+        grid: crate::world_sim::MapGrid,
+        #[serde(default)]
+        cells: Vec<crate::world_sim::MapGridCell>,
+        #[serde(default)]
+        markers: Vec<crate::world_sim::GridMarker>,
+    },
+    MapGridCellsUpserted {
+        grid_id: String,
+        #[serde(default)]
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ops: Vec<crate::world_sim::DrawOp>,
+        cells: Vec<crate::world_sim::MapGridCell>,
+        /// Before-image per `cells[i]`: `None` = cell did not exist before.
+        #[serde(default)]
+        before: Vec<Option<crate::world_sim::MapGridCell>>,
+    },
+    MapGridCellsErased {
+        grid_id: String,
+        #[serde(default)]
+        reason: String,
+        coords: Vec<(i32, i32)>,
+        #[serde(default)]
+        before: Vec<crate::world_sim::MapGridCell>,
+    },
+    GridMarkerUpserted {
+        marker: crate::world_sim::GridMarker,
+        #[serde(default)]
+        before: Option<crate::world_sim::GridMarker>,
+    },
+    GridMarkerRemoved {
+        grid_id: String,
+        id: String,
+        marker: crate::world_sim::GridMarker,
+    },
+    TileDefUpserted {
+        tile: crate::world_sim::TileDef,
+        #[serde(default)]
+        before: Option<crate::world_sim::TileDef>,
+    },
+    TileDefRemoved {
+        slug: String,
+        tile: crate::world_sim::TileDef,
+    },
 }
 
 /// Sanitize any name or ID into a filesystem-safe lowercase `[a-z0-9-]` slug.

@@ -122,28 +122,27 @@ impl CampaignEngine {
         }
         let now = self.db.get_campaign_meta()?.clock.format_short();
 
-        let (resolved_from, base_conf, base_text) = match from_actor_id
-            .filter(|s| !s.trim().is_empty())
-        {
-            Some(raw_from) => {
-                let fid = resolve_character_id(&self.db, &raw_from)
-                    .unwrap_or_else(|_| slugify(&raw_from));
-                if !deceptive {
-                    let Some(src_belief) = self.db.get_actor_belief(&cid, &fid)? else {
-                        return Err(crate::diegetic::epistemic_cannot_propagate(&fid, &cid));
-                    };
-                    let txt = if src_belief.perceived_claim.is_empty() {
-                        claim.claim.clone()
+        let (resolved_from, base_conf, base_text) =
+            match from_actor_id.filter(|s| !s.trim().is_empty()) {
+                Some(raw_from) => {
+                    let fid = resolve_character_id(&self.db, &raw_from)
+                        .unwrap_or_else(|_| slugify(&raw_from));
+                    if !deceptive {
+                        let Some(src_belief) = self.db.get_actor_belief(&cid, &fid)? else {
+                            return Err(crate::diegetic::epistemic_cannot_propagate(&fid, &cid));
+                        };
+                        let txt = if src_belief.perceived_claim.is_empty() {
+                            claim.claim.clone()
+                        } else {
+                            src_belief.perceived_claim
+                        };
+                        (Some(fid), src_belief.confidence, txt)
                     } else {
-                        src_belief.perceived_claim
-                    };
-                    (Some(fid), src_belief.confidence, txt)
-                } else {
-                    (Some(fid), 75u8, claim.claim.clone())
+                        (Some(fid), 75u8, claim.claim.clone())
+                    }
                 }
-            }
-            None => (None, 65u8, claim.claim.clone()),
-        };
+                None => (None, 65u8, claim.claim.clone()),
+            };
 
         let new_conf = base_conf.saturating_sub(confidence_decay).max(5);
         let target_stance = stance.unwrap_or_else(|| {

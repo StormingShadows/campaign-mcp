@@ -336,8 +336,7 @@ impl CampaignEngine {
             // Validate min_currency and negative currency_deltas purely in-memory
             // (never mutate DB balances via auto-change during validation!).
             let needs_currency_check = guard_fail.is_none()
-                && (!r.min_currency.is_empty()
-                    || r.currency_deltas.values().any(|d| *d < 0));
+                && (!r.min_currency.is_empty() || r.currency_deltas.values().any(|d| *d < 0));
             let mut eff_cycles = cycles;
             if needs_currency_check {
                 let ruleset = self.get_ruleset_profile_or_default(None)?;
@@ -348,10 +347,7 @@ impl CampaignEngine {
                     for (curr, min_amt) in &r.min_currency {
                         let cur_key = normalize_currency_key(curr);
                         Self::simulate_currency_change_in_memory(
-                            &mut sim,
-                            &ruleset,
-                            &cur_key,
-                            *min_amt,
+                            &mut sim, &ruleset, &cur_key, *min_amt,
                         );
                         let bal = sim.get(&cur_key).copied().unwrap_or(0);
                         if bal < *min_amt {
@@ -372,24 +368,22 @@ impl CampaignEngine {
                         .map(|(c, d)| (normalize_currency_key(c), d.unsigned_abs() as i64))
                         .collect();
                     if !neg_costs.is_empty() {
-                        let can_pay_cycles = |k: u64| -> std::result::Result<(), (String, i64, i64)> {
-                            let mut sim = initial_balances.clone();
-                            for (cur_key, cost_per) in &neg_costs {
-                                let total_cost = cost_per.saturating_mul(k as i64);
-                                Self::simulate_currency_change_in_memory(
-                                    &mut sim,
-                                    &ruleset,
-                                    cur_key,
-                                    total_cost,
-                                );
-                                let bal = sim.get(cur_key).copied().unwrap_or(0);
-                                if bal < total_cost {
-                                    return Err((cur_key.clone(), *cost_per, bal));
+                        let can_pay_cycles =
+                            |k: u64| -> std::result::Result<(), (String, i64, i64)> {
+                                let mut sim = initial_balances.clone();
+                                for (cur_key, cost_per) in &neg_costs {
+                                    let total_cost = cost_per.saturating_mul(k as i64);
+                                    Self::simulate_currency_change_in_memory(
+                                        &mut sim, &ruleset, cur_key, total_cost,
+                                    );
+                                    let bal = sim.get(cur_key).copied().unwrap_or(0);
+                                    if bal < total_cost {
+                                        return Err((cur_key.clone(), *cost_per, bal));
+                                    }
+                                    sim.insert(cur_key.clone(), bal - total_cost);
                                 }
-                                sim.insert(cur_key.clone(), bal - total_cost);
-                            }
-                            Ok(())
-                        };
+                                Ok(())
+                            };
 
                         if can_pay_cycles(cycles).is_err() {
                             match can_pay_cycles(1) {
@@ -403,7 +397,7 @@ impl CampaignEngine {
                                     let mut lo: u64 = 1;
                                     let mut hi: u64 = cycles.saturating_sub(1);
                                     while lo < hi {
-                                        let mid = lo + (hi - lo + 1) / 2;
+                                        let mid = lo + (hi - lo).div_ceil(2);
                                         if can_pay_cycles(mid).is_ok() {
                                             lo = mid;
                                         } else {
@@ -635,7 +629,9 @@ impl CampaignEngine {
                     updated_at_world_time: now_str.to_string(),
                 });
             } else {
-                let _ = self.db.delete_signal(&format!("routine_shortfall:{}", r.id));
+                let _ = self
+                    .db
+                    .delete_signal(&format!("routine_shortfall:{}", r.id));
             }
 
             if !applied_parts.is_empty() {
@@ -872,9 +868,7 @@ impl CampaignEngine {
             let rt_slug = slugify(rt_trimmed);
             let before = prof.traits_and_perks.len();
             prof.traits_and_perks.retain(|t| {
-                t.id != rt_trimmed
-                    && t.id != rt_slug
-                    && !t.name.eq_ignore_ascii_case(rt_trimmed)
+                t.id != rt_trimmed && t.id != rt_slug && !t.name.eq_ignore_ascii_case(rt_trimmed)
             });
             if prof.traits_and_perks.len() < before {
                 changes.push(format!("Retired trait: {rt_trimmed}"));

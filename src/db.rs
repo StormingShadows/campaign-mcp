@@ -754,6 +754,22 @@ impl CampaignDb {
             );
             CREATE INDEX IF NOT EXISTS idx_map_grid_cells_place ON map_grid_cells(place_id);
 
+            CREATE TABLE IF NOT EXISTS map_grid_markers (
+                id TEXT PRIMARY KEY,
+                grid_id TEXT NOT NULL,
+                x INTEGER NOT NULL,
+                y INTEGER NOT NULL,
+                marker_json TEXT NOT NULL,
+                updated_at_world_time TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_map_grid_markers_grid ON map_grid_markers(grid_id);
+
+            CREATE TABLE IF NOT EXISTS tile_defs (
+                slug TEXT PRIMARY KEY,
+                tile_json TEXT NOT NULL,
+                updated_at_world_time TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_char_prog_char ON character_progression(character_id);
 
             CREATE TABLE IF NOT EXISTS engine_signals (
@@ -4622,6 +4638,205 @@ impl CampaignDb {
         Ok(n > 0)
     }
 
+    // ------------------------------------------------------------------
+    // Map grid markers (vector grid editor)
+    // ------------------------------------------------------------------
+
+    pub fn upsert_grid_marker(&self, marker: &crate::world_sim::GridMarker) -> Result<()> {
+        let json = serde_json::to_string(marker)?;
+        self.conn.execute(
+            "INSERT INTO map_grid_markers (id, grid_id, x, y, marker_json, updated_at_world_time)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               grid_id = excluded.grid_id,
+               x = excluded.x,
+               y = excluded.y,
+               marker_json = excluded.marker_json,
+               updated_at_world_time = excluded.updated_at_world_time",
+            params![
+                marker.id,
+                marker.grid_id,
+                marker.x,
+                marker.y,
+                json,
+                marker.updated_at_world_time
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_grid_marker(&self, id: &str) -> Result<Option<crate::world_sim::GridMarker>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT marker_json FROM map_grid_markers WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_grid_markers(
+        &self,
+        grid_id: &str,
+        include_gm_secrets: bool,
+    ) -> Result<Vec<crate::world_sim::GridMarker>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT marker_json FROM map_grid_markers WHERE grid_id = ?1 ORDER BY y ASC, x ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![grid_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let m: crate::world_sim::GridMarker = serde_json::from_str(&r?)?;
+            if !include_gm_secrets && m.visibility.eq_ignore_ascii_case("gm_secret") {
+                continue;
+            }
+            out.push(m);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_grid_marker(&self, id: &str) -> Result<bool> {
+        let n = self
+            .conn
+            .execute("DELETE FROM map_grid_markers WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_markers_for_grid(&self, grid_id: &str) -> Result<usize> {
+        let n = self.conn.execute(
+            "DELETE FROM map_grid_markers WHERE grid_id = ?1",
+            params![grid_id],
+        )?;
+        Ok(n)
+    }
+
+    // ------------------------------------------------------------------
+    // Tile registry (vector grid editor)
+    // ------------------------------------------------------------------
+
+    pub fn upsert_tile_def(&self, tile: &crate::world_sim::TileDef) -> Result<()> {
+        let json = serde_json::to_string(tile)?;
+        self.conn.execute(
+            "INSERT INTO tile_defs (slug, tile_json, updated_at_world_time)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(slug) DO UPDATE SET
+               tile_json = excluded.tile_json,
+               updated_at_world_time = excluded.updated_at_world_time",
+            params![tile.slug, json, tile.updated_at_world_time],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_tile_def(&self, slug: &str) -> Result<Option<crate::world_sim::TileDef>> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT tile_json FROM tile_defs WHERE slug = ?1",
+                params![slug],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn list_tile_defs(&self) -> Result<Vec<crate::world_sim::TileDef>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tile_json FROM tile_defs ORDER BY slug ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(serde_json::from_str(&r?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_tile_def(&self, slug: &str) -> Result<bool> {
+        let n = self
+            .conn
+            .execute("DELETE FROM tile_defs WHERE slug = ?1", params![slug])?;
+        Ok(n > 0)
+    }
+
+    pub fn list_all_character_profiles(&self) -> Result<Vec<(String, CharacterProfileExt)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT character_id, profile_json FROM character_profiles ORDER BY character_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (cid, json) = r?;
+            out.push((cid, serde_json::from_str(&json)?));
+        }
+        Ok(out)
+    }
+
+    pub fn list_place_spatials(&self) -> Result<Vec<PlaceSpatialExt>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT spatial_json FROM place_spatial ORDER BY place_id ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(serde_json::from_str(&r?)?);
+        }
+        Ok(out)
+    }
+
+    /// Re-syncs `place_spatial` (coordinates + map_region) for the given
+    /// places from their (possibly restored / deleted) grid cells. Used by
+    /// the grid-event rollback undo so spatial metadata can never point at
+    /// cells that no longer exist.
+    pub fn resync_spatial_for_places(&self, place_ids: &[String]) -> Result<()> {
+        for pid in place_ids {
+            let pid = slugify(pid);
+            if pid.is_empty() {
+                continue;
+            }
+            let linked: Option<(String, i32, i32)> = self
+                .conn
+                .query_row(
+                    "SELECT grid_id, x, y FROM map_grid_cells WHERE place_id = ?1
+                     ORDER BY grid_id ASC, y ASC, x ASC LIMIT 1",
+                    params![pid],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i32>(1)?,
+                            r.get::<_, i32>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let mut sp = self
+                .get_place_spatial(&pid)?
+                .unwrap_or_else(|| PlaceSpatialExt {
+                    place_id: pid.clone(),
+                    ..Default::default()
+                });
+            match linked {
+                Some((gid, x, y)) => {
+                    sp.coordinates = Some([x as f64, y as f64]);
+                    sp.map_region = gid;
+                }
+                None => {
+                    sp.coordinates = None;
+                }
+            }
+            sp.updated_at_world_time = chrono::Utc::now().to_rfc3339();
+            self.upsert_place_spatial(&sp)?;
+        }
+        Ok(())
+    }
+
     pub fn delete_text(&self, id: &str) -> Result<bool> {
         let n = self
             .conn
@@ -4931,13 +5146,20 @@ impl CampaignDb {
         // Save an atomic point-in-time backup via VACUUM INTO (safe under WAL concurrency)
         let dir = self.db_path.parent().unwrap_or_else(|| Path::new("."));
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
-        let mut backup_path = dir.join(format!("campaign.backup-before-rollback-seq-{to_seq}-{stamp}.db"));
+        let mut backup_path = dir.join(format!(
+            "campaign.backup-before-rollback-seq-{to_seq}-{stamp}.db"
+        ));
         let mut n = 1u32;
         while backup_path.exists() {
-            backup_path = dir.join(format!("campaign.backup-before-rollback-seq-{to_seq}-{stamp}-{n}.db"));
+            backup_path = dir.join(format!(
+                "campaign.backup-before-rollback-seq-{to_seq}-{stamp}-{n}.db"
+            ));
             n += 1;
             if n > 999 {
-                bail!("Cannot find a free rollback backup filename in {}", dir.display());
+                bail!(
+                    "Cannot find a free rollback backup filename in {}",
+                    dir.display()
+                );
             }
         }
         self.conn
@@ -4999,6 +5221,99 @@ impl CampaignDb {
         // projected tables — all inside ONE transaction so an error mid-rollback can
         // never leave the campaign half-unwound.
         let file_undos = self.transaction(|| {
+            // ── Vector grid editor: unwind grid / marker / tile mutations made
+            // after `to_seq` by replaying their before-images in REVERSE event
+            // order. Grid state that predates grid events (legacy campaigns) is
+            // preserved exactly, since only post-cut events carry undo data. ──
+            {
+                let post: Vec<&WorldEvent> = all_events.iter().filter(|e| e.seq > to_seq).collect();
+                let mut grid_affected_places: std::collections::BTreeSet<String> =
+                    std::collections::BTreeSet::new();
+                for ev in post.into_iter().rev() {
+                    match &ev.payload {
+                        EventPayload::MapGridCellsUpserted { cells, before, .. } => {
+                            for (i, cell) in cells.iter().enumerate() {
+                                if let Some(pid) = &cell.place_id {
+                                    grid_affected_places.insert(pid.clone());
+                                }
+                                match before.get(i) {
+                                    Some(Some(prev)) => {
+                                        self.upsert_map_cell(prev)?;
+                                        if let Some(pid) = &prev.place_id {
+                                            grid_affected_places.insert(pid.clone());
+                                        }
+                                    }
+                                    _ => {
+                                        let _ =
+                                            self.delete_map_cell(&cell.grid_id, cell.x, cell.y)?;
+                                    }
+                                }
+                            }
+                        }
+                        EventPayload::MapGridCellsErased { before, .. } => {
+                            for c in before {
+                                self.upsert_map_cell(c)?;
+                                if let Some(pid) = &c.place_id {
+                                    grid_affected_places.insert(pid.clone());
+                                }
+                            }
+                        }
+                        EventPayload::MapGridUpserted { grid, before } => match before {
+                            Some(prev) => {
+                                self.upsert_map_grid(prev)?;
+                            }
+                            None => {
+                                let _ = self.delete_map_grid(&grid.id)?;
+                            }
+                        },
+                        EventPayload::MapGridDeleted {
+                            grid,
+                            cells,
+                            markers,
+                            ..
+                        } => {
+                            self.upsert_map_grid(grid)?;
+                            for c in cells {
+                                self.upsert_map_cell(c)?;
+                                if let Some(pid) = &c.place_id {
+                                    grid_affected_places.insert(pid.clone());
+                                }
+                            }
+                            for m in markers {
+                                self.upsert_grid_marker(m)?;
+                            }
+                        }
+                        EventPayload::GridMarkerUpserted { marker, before } => match before {
+                            Some(prev) => {
+                                self.upsert_grid_marker(prev)?;
+                            }
+                            None => {
+                                let _ = self.delete_grid_marker(&marker.id)?;
+                            }
+                        },
+                        EventPayload::GridMarkerRemoved { marker, .. } => {
+                            self.upsert_grid_marker(marker)?;
+                        }
+                        EventPayload::TileDefUpserted { tile, before } => match before {
+                            Some(prev) => {
+                                self.upsert_tile_def(prev)?;
+                            }
+                            None => {
+                                let _ = self.delete_tile_def(&tile.slug)?;
+                            }
+                        },
+                        EventPayload::TileDefRemoved { tile, .. } => {
+                            self.upsert_tile_def(tile)?;
+                        }
+                        _ => {}
+                    }
+                }
+                if !grid_affected_places.is_empty() {
+                    let ids: Vec<String> = grid_affected_places.into_iter().collect();
+                    self.resync_spatial_for_places(&ids)?;
+                }
+            }
+
             for ev in all_events.iter().filter(|e| e.seq > to_seq) {
                 match &ev.payload {
                     EventPayload::LoreRecorded { lore_id, .. } => {
@@ -5391,6 +5706,8 @@ impl CampaignDb {
             "character_progression",
             "map_grids",
             "map_grid_cells",
+            "map_grid_markers",
+            "tile_defs",
             "engine_signals",
             "character_routines",
             "entity_aliases",

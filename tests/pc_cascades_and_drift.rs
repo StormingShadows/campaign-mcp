@@ -137,8 +137,14 @@ fn test_skill_and_technique_removal_event_sourced() {
     assert_eq!(proj.current.techniques[0].name, "Water-Silk Binding Thread");
 
     // Verify hash chain remains 100% valid
-    let rep = engine.db().verify_event_chain_detailed().expect("verify chain");
-    assert!(rep.valid, "SHA-256 hash chain must remain valid after SkillRemoved/TechniqueRemoved");
+    let rep = engine
+        .db()
+        .verify_event_chain_detailed()
+        .expect("verify chain");
+    assert!(
+        rep.valid,
+        "SHA-256 hash chain must remain valid after SkillRemoved/TechniqueRemoved"
+    );
 }
 
 #[test]
@@ -174,7 +180,11 @@ fn test_pc_sheet_id_aliases_and_set_active_outfit_validation() {
     .expect("update trait via trait_id");
 
     let prof = engine.get_character_profile("hero").expect("profile");
-    assert_eq!(prof.traits_and_perks.len(), 1, "trait_id must upsert without duplicating");
+    assert_eq!(
+        prof.traits_and_perks.len(),
+        1,
+        "trait_id must upsert without duplicating"
+    );
     assert_eq!(prof.traits_and_perks[0].id, "yin-cistern");
     assert_eq!(prof.traits_and_perks[0].name, "Yin Cistern (Foundation)");
 
@@ -190,7 +200,11 @@ fn test_pc_sheet_id_aliases_and_set_active_outfit_validation() {
         }),
     )
     .expect("remove trait via trait_id");
-    assert!(engine.get_character_profile("hero").unwrap().traits_and_perks.is_empty());
+    assert!(engine
+        .get_character_profile("hero")
+        .unwrap()
+        .traits_and_perks
+        .is_empty());
 
     // proficiency_id alias on upsert + adjust + remove
     execute_tool(
@@ -229,7 +243,11 @@ fn test_pc_sheet_id_aliases_and_set_active_outfit_validation() {
         }),
     )
     .expect("remove prof via proficiency_id");
-    assert!(engine.get_character_profile("hero").unwrap().proficiencies.is_empty());
+    assert!(engine
+        .get_character_profile("hero")
+        .unwrap()
+        .proficiencies
+        .is_empty());
 
     // outfit_id alias + strict validation in set_active_outfit
     execute_tool(
@@ -257,7 +275,10 @@ fn test_pc_sheet_id_aliases_and_set_active_outfit_validation() {
             "sync_equipment": false
         }),
     );
-    assert!(bad_set.is_err(), "set_active_outfit must reject unknown outfit IDs");
+    assert!(
+        bad_set.is_err(),
+        "set_active_outfit must reject unknown outfit IDs"
+    );
 
     execute_tool(
         &engine,
@@ -272,7 +293,11 @@ fn test_pc_sheet_id_aliases_and_set_active_outfit_validation() {
     )
     .expect("set valid outfit");
     assert_eq!(
-        engine.get_character_profile("hero").unwrap().avatar.active_outfit,
+        engine
+            .get_character_profile("hero")
+            .unwrap()
+            .avatar
+            .active_outfit,
         "winter-celadon"
     );
 }
@@ -399,16 +424,25 @@ fn test_stage_transition_rule_updates_parallel_fields_and_flags_dirty_ones() {
     )
     .expect("advance to layer 3");
     let prof = engine.get_character_profile("hero").unwrap();
-    assert_eq!(prof.avatar.visual_prompt_anchor, "Tall figure, 177.1 cm, 72.9 kg");
+    assert_eq!(
+        prof.avatar.visual_prompt_anchor,
+        "Tall figure, 177.1 cm, 72.9 kg"
+    );
     assert_eq!(prof.body_constitution, "Body Layer 3/9 updated");
     assert_eq!(prof.body_tempering, "Manual Layer 3/9 updated");
-    assert!(prof.traits_and_perks.is_empty(), "old-layer-1-trait should be retired");
+    assert!(
+        prof.traits_and_perks.is_empty(),
+        "old-layer-1-trait should be retired"
+    );
     let tr = engine
         .db()
         .get_character_progression("hero", "still-water")
         .unwrap()
         .unwrap();
-    assert_eq!(tr.active_properties, vec!["Body (Layer 3/9) clean property"]);
+    assert_eq!(
+        tr.active_properties,
+        vec!["Body (Layer 3/9) clean property"]
+    );
 }
 
 #[test]
@@ -591,11 +625,31 @@ fn test_diagnose_detects_pc_staleness_and_clears_after_sync() {
 
     let diag = diagnose_campaign(&engine).expect("diagnose");
     let codes: Vec<&str> = diag.findings.iter().map(|f| f.code.as_str()).collect();
-    assert!(codes.contains(&"ACTIVE_OUTFIT_DRIFT"), "missing ACTIVE_OUTFIT_DRIFT: {:?}", codes);
-    assert!(codes.contains(&"STALE_VISUAL_PROMPT_METRICS"), "missing STALE_VISUAL_PROMPT_METRICS: {:?}", codes);
-    assert!(codes.contains(&"STALE_PROFILE_STAGE_REF"), "missing STALE_PROFILE_STAGE_REF: {:?}", codes);
-    assert!(codes.contains(&"STALE_LINKED_TECHNIQUE"), "missing STALE_LINKED_TECHNIQUE: {:?}", codes);
-    assert!(codes.contains(&"SKILL_MISSING_METADATA"), "missing SKILL_MISSING_METADATA: {:?}", codes);
+    assert!(
+        codes.contains(&"ACTIVE_OUTFIT_DRIFT"),
+        "missing ACTIVE_OUTFIT_DRIFT: {:?}",
+        codes
+    );
+    assert!(
+        codes.contains(&"STALE_VISUAL_PROMPT_METRICS"),
+        "missing STALE_VISUAL_PROMPT_METRICS: {:?}",
+        codes
+    );
+    assert!(
+        codes.contains(&"STALE_PROFILE_STAGE_REF"),
+        "missing STALE_PROFILE_STAGE_REF: {:?}",
+        codes
+    );
+    assert!(
+        codes.contains(&"STALE_LINKED_TECHNIQUE"),
+        "missing STALE_LINKED_TECHNIQUE: {:?}",
+        codes
+    );
+    assert!(
+        codes.contains(&"SKILL_MISSING_METADATA"),
+        "missing SKILL_MISSING_METADATA: {:?}",
+        codes
+    );
 }
 
 #[test]
@@ -669,8 +723,7 @@ fn test_compiler_renders_pc_structured_goals_and_hides_npc_structured_goals() {
         "NPC public doc must NOT leak NPC structured_goals"
     );
 
-    let npc_gm =
-        std::fs::read_to_string(dir.path().join("docs/gm/characters/schemer.md")).unwrap();
+    let npc_gm = std::fs::read_to_string(dir.path().join("docs/gm/characters/schemer.md")).unwrap();
     assert!(
         npc_gm.contains("Secretly audit the off-ledger modeling investment"),
         "NPC GM mirror doc MUST render NPC structured_goals"

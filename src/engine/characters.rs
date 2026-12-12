@@ -361,7 +361,6 @@ impl CampaignEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub fn modify_resource(
         &self,
         character_id: &str,

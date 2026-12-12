@@ -619,8 +619,8 @@ impl CampaignEngine {
         } else {
             slugify(&grid.id)
         };
-        grid.width = grid.width.clamp(4, 100);
-        grid.height = grid.height.clamp(4, 100);
+        grid.width = grid.width.clamp(4, GRID_MAX_DIMENSION);
+        grid.height = grid.height.clamp(4, GRID_MAX_DIMENSION);
         if grid.cell_scale_label.trim().is_empty() {
             grid.cell_scale_label = "5 km".to_string();
         }
@@ -636,6 +636,7 @@ impl CampaignEngine {
             };
         }
         grid.updated_at_world_time = self.db.get_campaign_meta()?.clock.format_short();
+        let before = self.db.get_map_grid(&grid.id)?;
         self.db.upsert_map_grid(&grid)?;
         let summary = format!(
             "Saved 2D map grid '{}' (`{}`) [{} • {}x{}, 1 cell = {}]",
@@ -645,10 +646,9 @@ impl CampaignEngine {
             grid.parent_place_id.clone(),
             vec![grid.id.clone()],
             summary.clone(),
-            EventPayload::NarrativeEvent {
-                title: format!("Map Grid Updated: {}", grid.name),
-                details: summary,
-                tags: vec!["map_grid".into(), grid.scale_kind.clone()],
+            EventPayload::MapGridUpserted {
+                grid: grid.clone(),
+                before,
             },
         )?;
         self.maybe_compile()?;
@@ -1010,6 +1010,7 @@ impl CampaignEngine {
             .collect();
 
         let use_compact = compact_if_large && center.is_none() && cells_out.len() > 160;
+        let markers = self.db.list_grid_markers(&grid.id, include_gm_secrets)?;
         if use_compact {
             return Ok(serde_json::json!({
                 "grid": grid,
@@ -1023,6 +1024,7 @@ impl CampaignEngine {
                 "key_cells": key_cells,
                 "placed_places": placed_places,
                 "routes": grid_routes,
+                "markers": markers,
                 "character_pins": pins,
                 "neighborhood_summary": neighborhood_lines,
                 "tip": "Compact context mode returned district bounds, saturation averages, and key landmarks/bridges/gates without dumping bare terrain cells. Pass center_x, center_y, radius (e.g. radius=4) to inspect local tile-by-tile terrain, or compact=false for all raw cells."
@@ -1040,6 +1042,7 @@ impl CampaignEngine {
             "cells": cells_out,
             "placed_places": placed_places,
             "routes": grid_routes,
+            "markers": markers,
             "character_pins": pins,
             "neighborhood_summary": neighborhood_lines
         }))
@@ -1056,11 +1059,18 @@ impl CampaignEngine {
             .db
             .get_map_grid(&gid)?
             .ok_or_else(|| anyhow!("Map grid '{gid}' not found"))?;
+        if cells.len() > GRID_SET_CELL_MAX {
+            bail!(
+                "set_cell accepts at most {} cells per call (got {}); use draw_grid ops for large strokes",
+                GRID_SET_CELL_MAX,
+                cells.len()
+            );
+        }
         let now = self.db.get_campaign_meta()?.clock.format_short();
         let mut saved = Vec::new();
         let mut involved = vec![gid.clone()];
 
-        for mut cell in cells.drain(..) {
+        for cell in cells.drain(..) {
             if cell.x < 0
                 || cell.y < 0
                 || cell.x >= grid.width as i32
@@ -1075,6 +1085,7 @@ impl CampaignEngine {
                     grid.height
                 );
             }
+            let mut cell = cell;
             cell.grid_id = gid.clone();
             if cell.terrain.trim().is_empty() {
                 cell.terrain = grid.default_terrain.clone();
@@ -1117,9 +1128,17 @@ impl CampaignEngine {
                 }
             }
             cell.updated_at_world_time = now.clone();
-            self.db.upsert_map_cell(&cell)?;
             saved.push(cell);
         }
+
+        // Before-images for rollback-safe event sourcing (choke point).
+        let mut before: std::collections::BTreeMap<(i32, i32), Option<MapGridCell>> =
+            Default::default();
+        for c in &saved {
+            before.insert((c.x, c.y), self.db.get_map_cell(&gid, c.x, c.y)?);
+        }
+        let (ev_seq, _, _) =
+            self.commit_grid_cells(&grid, saved.clone(), Vec::new(), before, Vec::new(), reason)?;
 
         let summary = format!(
             "Updated {} cell(s) on map grid '{}'{}",
@@ -1131,19 +1150,9 @@ impl CampaignEngine {
                 format!(" — {reason}")
             }
         );
-        let ev = self.db.append_event(
-            None,
-            involved,
-            summary.clone(),
-            EventPayload::NarrativeEvent {
-                title: format!("Map Grid Cells Updated: {}", grid.name),
-                details: summary.clone(),
-                tags: vec!["map_grid".into()],
-            },
-        )?;
         self.maybe_compile()?;
         Ok(serde_json::json!({
-            "event_seq": ev.seq,
+            "event_seq": ev_seq,
             "summary": summary,
             "updated_count": saved.len(),
             "cells": saved
@@ -1152,22 +1161,21 @@ impl CampaignEngine {
 
     pub fn clear_map_cell(&self, grid_id: &str, x: i32, y: i32) -> Result<serde_json::Value> {
         let gid = slugify(grid_id);
-        let existed = self.db.delete_map_cell(&gid, x, y)?;
+        let grid = self
+            .db
+            .get_map_grid(&gid)?
+            .ok_or_else(|| anyhow!("Map grid '{gid}' not found"))?;
+        let existed_before = self.db.get_map_cell(&gid, x, y)?;
+        let mut before: std::collections::BTreeMap<(i32, i32), Option<MapGridCell>> =
+            Default::default();
+        before.insert((x, y), existed_before.clone());
+        let (ev_seq, _, n_rm) =
+            self.commit_grid_cells(&grid, Vec::new(), vec![(x, y)], before, Vec::new(), "")?;
         let summary = format!("Cleared cell ({x}, {y}) on map grid '{gid}'");
-        let ev = self.db.append_event(
-            None,
-            vec![gid.clone()],
-            summary.clone(),
-            EventPayload::NarrativeEvent {
-                title: "Map Grid Cell Cleared".to_string(),
-                details: summary.clone(),
-                tags: vec!["map_grid".into()],
-            },
-        )?;
         self.maybe_compile()?;
         Ok(serde_json::json!({
-            "event_seq": ev.seq,
-            "cleared": existed,
+            "event_seq": ev_seq,
+            "cleared": existed_before.is_some() && n_rm > 0,
             "summary": summary
         }))
     }

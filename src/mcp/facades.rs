@@ -967,7 +967,13 @@ pub(crate) fn execute_domain_world(
         | "get_grid"
         | "set_cell"
         | "clear_cell"
-        | "auto_layout_grid" => {
+        | "auto_layout_grid"
+        | "draw_grid"
+        | "erase_grid"
+        | "render_grid"
+        | "delete_grid"
+        | "grid_markers"
+        | "tiles" => {
             let mapped = with_sub_action_as_action(args, Some(&op));
             execute_tool_dispatch(
                 engine,
@@ -977,7 +983,7 @@ pub(crate) fn execute_domain_world(
             )
         }
         other => Err(anyhow!(
-            "Unknown world op '{other}'. Expected advance_time, advance_world, create_place, get_place, update_place, weather, clock, or travel."
+            "Unknown world op '{other}'. Expected advance_time, advance_world, create_place, get_place, update_place, weather, clock, travel, or the map-grid ops (upsert_grid, list_grids, get_grid, set_cell, clear_cell, auto_layout_grid, draw_grid, erase_grid, render_grid, delete_grid, grid_markers, tiles)."
         )),
     }
 }

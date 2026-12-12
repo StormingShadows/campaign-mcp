@@ -167,10 +167,7 @@ impl CampaignEngine {
                         let lore_id = stem.rsplit('/').next().unwrap_or(stem);
                         if let Ok(Some(l)) = self.db.get_lore(lore_id) {
                             if l.visibility.eq_ignore_ascii_case("gm_secret") {
-                                return Err(crate::diegetic::sealed_gm_secret(
-                                    "lore entry",
-                                    &l.id,
-                                ));
+                                return Err(crate::diegetic::sealed_gm_secret("lore entry", &l.id));
                             }
                         }
                     }

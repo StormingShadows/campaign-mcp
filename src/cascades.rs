@@ -562,12 +562,30 @@ impl CampaignEngine {
                                 && cell.fog_status != "charted"
                             {
                                 let prev = cell.fog_status.clone();
+                                let (cx, cy) = (cell.x, cell.y);
                                 cell.fog_status = "charted".to_string();
-                                if self.db().upsert_map_cell(&cell).is_ok() {
-                                    cascades.push(format!(
-                                        "Auto-charted map cell {} ({},{}) fog '{}' -> 'charted'",
-                                        g.id, cell.x, cell.y, prev
-                                    ));
+                                // Event-sourced single-cell write via the grid
+                                // choke point (rollback-safe), best-effort cascade.
+                                let before = self.db().get_map_cell(&g.id, cx, cy).ok().flatten();
+                                let mut before_map = std::collections::BTreeMap::new();
+                                before_map.insert((cx, cy), before);
+                                if let Ok(Some(grid)) = self.db().get_map_grid(&g.id) {
+                                    if self
+                                        .commit_grid_cells(
+                                            &grid,
+                                            vec![cell],
+                                            Vec::new(),
+                                            before_map,
+                                            Vec::new(),
+                                            &format!("PC auto-charted fog on arrival at '{}'", pid),
+                                        )
+                                        .is_ok()
+                                    {
+                                        cascades.push(format!(
+                                            "Auto-charted map cell {} ({},{}) fog '{}' -> 'charted'",
+                                            g.id, cx, cy, prev
+                                        ));
+                                    }
                                 }
                             }
                         }

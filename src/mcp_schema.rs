@@ -1418,6 +1418,14 @@ pub fn describe_domain_help(
                 "travel(sub_action=upsert_route|list_routes|calculate|advance|explore|update_spatial, ...)",
                 "travel(sub_action=upsert_grid|list_grids|get_grid|set_cell|clear_cell|auto_layout_grid, grid_id, x?, y?, terrain?, label?, place_id?, fog_status?, cells?)"
             ]));
+            groups.insert("4_vector_map_editor", json!([
+                "tiles(sub_action=upsert|remove|list, tile: {slug, glyph, terrain, features?, passable?, indoor?}) — define the campaign's terrain palette first",
+                "draw_grid(grid_id, ops: [{type: point|line|path|rect_outline|rect_fill|disc|poly_fill|floodfill|room|corridor, x, y, x2?, y2?, points?, radius?, width?, doors?, paint: {tile?, terrain?, passable?, add_features?...}, wall_paint?, brush_shape?, brush_size?}], reason?) — server-side rasterized, cap 32 ops / 2048 cells",
+                "erase_grid(grid_id, mode=erase|erase_tile|erase_feature, x?, y?, x2?, y2?, radius?, value?, brush_size?)",
+                "grid_markers(sub_action=add|update|remove|list, grid_id, marker: {x, y, label, kind: door|stairs|trap|spawn|poi|custom, visibility?: gm_secret})",
+                "render_grid(grid_id, center_x?, center_y?, radius?, mode?: 'channel:<name>') — token-cheap ASCII map with legend for the scene",
+                "delete_grid(grid_id, force?) — reference-checked removal, fully rollback-safe"
+            ]));
         }
         "society" => {
             groups.insert("1_relations_and_factions", json!([

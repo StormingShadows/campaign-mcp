@@ -2156,6 +2156,593 @@ fn default_fog_status() -> String {
     "charted".to_string()
 }
 
+// ============================================================================
+// 8b. Vector Grid Editor: Tiles, Markers, Paint & Draw Operations
+// ============================================================================
+//
+// The vector editor rasterizes geometry ops SERVER-SIDE into sparse cells:
+// the LLM (or the Web UI) authors small, deterministic `DrawOp`s and never
+// has to expand a line or room into dozens of cell writes itself. All
+// rasterizers below are pure integer functions of (op, grid, current cells)
+// so a draw is reproducible and cap-bounded (nothing partial is committed).
+
+/// Hard caps for a single draw call (all-or-nothing: exceeding is an error,
+/// never a silent truncation).
+pub const GRID_DRAW_MAX_OPS: usize = 32;
+pub const GRID_DRAW_MAX_CELLS: usize = 2048;
+/// Max direct `cells[]` in one `set_cell` call.
+pub const GRID_SET_CELL_MAX: usize = 128;
+/// Max ASCII render window (radius); full window is 61 x 31 characters.
+pub const GRID_RENDER_MAX_RADIUS: i32 = 30;
+/// Hard cap on grid dimensions accepted by `upsert_grid`.
+pub const GRID_MAX_DIMENSION: u32 = 1000;
+
+/// A reusable, genre-agnostic terrain/feature tile definition. Tiles let the
+/// narrator (or the Web UI palette) define how a material renders — its ASCII
+/// glyph, default terrain string, inherited features and passability — so
+/// e.g. drawing a wall always produces impassable `stone_wall` cells without
+/// the model having to remember `passable:false` on every stroke.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TileDef {
+    #[serde(default)]
+    pub slug: String,
+    /// Single-character ASCII glyph used by `render_grid` (e.g. '#', '~', '.').
+    #[serde(default)]
+    pub glyph: String,
+    /// Terrain string stamped onto painted cells (e.g. "stone_wall").
+    #[serde(default)]
+    pub terrain: String,
+    /// Features added to painted cells (e.g. ["city_wall", "gate"]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// Default passability of cells painted with this tile.
+    #[serde(default = "default_true")]
+    pub passable: bool,
+    /// Indoor tiles help renderers / tooling distinguish dungeon interiors.
+    #[serde(default)]
+    pub indoor: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub updated_at_world_time: String,
+}
+
+impl TileDef {
+    pub fn default_glyph(&self) -> char {
+        self.glyph
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_graphic() && *c != ' ')
+            .unwrap_or('.')
+    }
+}
+
+/// A first-class, addressable map marker (door, stairs, trap, spawn, POI, custom).
+/// Unlike features buried inside cell strings, markers are queryable objects
+/// with their own visibility, ready for the GM-secret firewall.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GridMarker {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub grid_id: String,
+    pub x: i32,
+    pub y: i32,
+    /// Single ASCII glyph overlay (defaults from `kind` when empty).
+    #[serde(default)]
+    pub glyph: String,
+    #[serde(default)]
+    pub label: String,
+    /// Free-form marker vocabulary: "door" | "stairs" | "trap" | "spawn" | "poi" | custom.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub description: String,
+    /// "public" | "gm_secret" — gm_secret markers are stripped from
+    /// player-perspective renders and snapshots.
+    #[serde(default = "default_marker_visibility")]
+    pub visibility: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_place_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_character_id: Option<String>,
+    #[serde(default)]
+    pub updated_at_world_time: String,
+}
+
+fn default_marker_visibility() -> String {
+    "public".to_string()
+}
+
+impl GridMarker {
+    pub fn default_glyph(&self) -> char {
+        self.glyph
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_graphic() && *c != ' ')
+            .unwrap_or(match self.kind.to_ascii_lowercase().as_str() {
+                "door" => '+',
+                "stairs" => '>',
+                "stairs_down" => 'v',
+                "stairs_up" => '^',
+                "trap" => 'x',
+                "spawn" => '*',
+                "poi" => '!',
+                "secret" => 'S',
+                _ => 'o',
+            })
+    }
+}
+
+/// Merge-semantics paint applied by every draw op. `None` fields never
+/// clobber existing cell state; explicit values override.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CellPaint {
+    /// Optional tile slug whose terrain/features/passability seed the paint
+    /// (explicit fields below still win).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landmark_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub district: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faction_control: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_hazards: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_hazards: Vec<String>,
+    /// Saturation channels to set (0..=100).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub saturation: BTreeMap<String, u8>,
+    /// Saturation channels to clear.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear_saturation: Vec<String>,
+    /// When Some(true), cell notes are replaced by this text; Some("") clears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gm_notes: Option<String>,
+}
+
+/// A door specification for the `room` composite.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DoorSpec {
+    /// "n" | "s" | "e" | "w" wall the door sits on.
+    pub side: String,
+    /// Optional offset (in cells) from the wall's start corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i32>,
+    /// Explicit `(x, y)` position (overrides side/offset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<(i32, i32)>,
+    /// Optional label — also creates a `door` marker at the position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// When true, no wall paint is applied at the door position (default true).
+    #[serde(default = "default_true")]
+    pub open: bool,
+}
+
+/// One vector drawing operation. Rasterized server-side into sparse cells;
+/// `erase*` ops delete cells instead of painting them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DrawOp {
+    /// "point" | "line" | "path" | "rect_outline" | "rect_fill" | "disc" |
+    /// "poly_fill" | "floodfill" | "room" | "corridor" |
+    /// "erase" | "erase_tile" | "erase_feature"
+    #[serde(rename = "type")]
+    pub op_type: String,
+    /// Anchor / first corner / line start / disc center.
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    /// Second corner (rects) or line end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x2: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y2: Option<i32>,
+    /// Polyline / polygon vertices as `[x, y]` pairs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<(i32, i32)>,
+    /// Disc radius / floodfill budget override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<i32>,
+    /// Corridor width in cells (>= 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+    /// Doors for the `room` composite.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doors: Vec<DoorSpec>,
+    /// Value semantics for erase ops: terrain slug (`erase_tile`) or feature
+    /// name (`erase_feature`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Paint applied to touched cells (ignored by erase ops except that
+    /// `erase_feature`/`erase_tile` only match cells with this context).
+    #[serde(default)]
+    pub paint: CellPaint,
+    /// Wall paint for the `room` / `corridor` composites (defaults to `paint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_paint: Option<CellPaint>,
+    /// Brush morphology: "" | "square" | "disc" | "cross" (dilates geometry).
+    #[serde(default)]
+    pub brush_shape: String,
+    /// Brush size: 1 = single cell (off), up to 8.
+    #[serde(default)]
+    pub brush_size: i32,
+}
+
+/// Integer Bresenham line points, inclusive of both endpoints.
+pub fn line_points(x1: i32, y1: i32, x2: i32, y2: i32) -> Vec<(i32, i32)> {
+    let mut points = Vec::new();
+    let mut x = x1;
+    let mut y = y1;
+    let dx = (x2 - x1).abs();
+    let dy = -(y2 - y1).abs();
+    let sx = if x2 >= x1 { 1 } else { -1 };
+    let sy = if y2 >= y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        points.push((x, y));
+        if x == x2 && y == y2 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+    points
+}
+
+fn rect_corners(x: i32, y: i32, x2: i32, y2: i32) -> ((i32, i32), (i32, i32)) {
+    ((x.min(x2), y.min(y2)), (x.max(x2), y.max(y2)))
+}
+
+/// Rect perimeter points (inclusive outline).
+pub fn rect_outline_points(x: i32, y: i32, x2: i32, y2: i32) -> Vec<(i32, i32)> {
+    let ((x1, y1), (x2, y2)) = rect_corners(x, y, x2, y2);
+    let mut pts = Vec::new();
+    for cx in x1..=x2 {
+        pts.push((cx, y1));
+        if y2 != y1 {
+            pts.push((cx, y2));
+        }
+    }
+    for cy in y1 + 1..y2 {
+        pts.push((x1, cy));
+        if x2 != x1 {
+            pts.push((x2, cy));
+        }
+    }
+    pts
+}
+
+/// Rect interior + boundary points (filled).
+pub fn rect_fill_points(x: i32, y: i32, x2: i32, y2: i32) -> Vec<(i32, i32)> {
+    let ((x1, y1), (x2, y2)) = rect_corners(x, y, x2, y2);
+    let mut pts = Vec::new();
+    for cy in y1..=y2 {
+        for cx in x1..=x2 {
+            pts.push((cx, cy));
+        }
+    }
+    pts
+}
+
+/// Integer disc: all cells with dx*dx + dy*dy <= r*r.
+pub fn disc_points(cx: i32, cy: i32, r: i32) -> Vec<(i32, i32)> {
+    let r = r.max(0);
+    let mut pts = Vec::new();
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= r * r {
+                pts.push((cx + dx, cy + dy));
+            }
+        }
+    }
+    pts
+}
+
+/// Even-odd scanline polygon fill (boundary via Bresenham segments, unioned).
+pub fn poly_fill_points(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut out: Vec<(i32, i32)> = Vec::new();
+    if points.len() < 2 {
+        for p in points {
+            out.push(*p);
+        }
+        return out;
+    }
+    // Boundary.
+    for i in 0..points.len() {
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+        for p in line_points(a.0, a.1, b.0, b.1) {
+            out.push(p);
+        }
+    }
+    let ys = points.iter().map(|p| p.1);
+    let (ymin, ymax) = (ys.clone().min().unwrap_or(0), ys.max().unwrap_or(0));
+    let xs = points.iter().map(|p| p.0);
+    let (xmin, xmax) = (xs.clone().min().unwrap_or(0), xs.max().unwrap_or(0));
+    for cy in ymin..=ymax {
+        let mut nodes: Vec<i32> = Vec::new();
+        for i in 0..points.len() {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            if (a.1 <= cy && b.1 > cy) || (b.1 <= cy && a.1 > cy) {
+                let t = (cy - a.1) as f64 / (b.1 - a.1) as f64;
+                let xi = a.0 as f64 + t * (b.0 - a.0) as f64;
+                nodes.push(xi.round() as i32);
+            }
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        let mut i = 0;
+        while i + 1 < nodes.len() {
+            for cx in nodes[i]..=nodes[i + 1] {
+                if cx >= xmin && cx <= xmax {
+                    out.push((cx, cy));
+                }
+            }
+            i += 2;
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Dilates a coordinate set by a brush ("square" | "disc" | "cross") of the
+/// given size (1 = no dilation).
+pub fn apply_brush(points: &[(i32, i32)], shape: &str, size: i32) -> Vec<(i32, i32)> {
+    if size <= 1 {
+        return points.to_vec();
+    }
+    let r = (size - 1).max(0);
+    let mut set = std::collections::BTreeSet::new();
+    for &(x, y) in points {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let keep = match shape {
+                    "square" => true,
+                    "cross" => dx.abs() + dy.abs() <= r,
+                    _ => dx * dx + dy * dy <= r * r, // "disc" (default)
+                };
+                if keep {
+                    set.insert((x + dx, y + dy));
+                }
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Flood fill over sparse cells, bounded by the grid. Absent cells match
+/// `default_terrain`. Matching is by terrain string (case-insensitive);
+/// `limit` caps the fill and returns an error when exceeded (all-or-nothing
+/// at the caller).
+pub fn floodfill_points(
+    existing: &dyn Fn(i32, i32) -> Option<MapGridCell>,
+    default_terrain: &str,
+    seed: (i32, i32),
+    limit: usize,
+    width: i32,
+    height: i32,
+) -> Result<Vec<(i32, i32)>> {
+    if seed.0 < 0 || seed.1 < 0 || seed.0 >= width || seed.1 >= height {
+        bail!(
+            "Flood fill seed ({}, {}) is outside grid bounds ({}x{})",
+            seed.0,
+            seed.1,
+            width,
+            height
+        );
+    }
+    let seed_terrain = |x: i32, y: i32| -> String {
+        existing(x, y)
+            .map(|c| c.terrain.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| default_terrain.trim().to_ascii_lowercase())
+    };
+    let target = seed_terrain(seed.0, seed.1);
+    if target.is_empty() {
+        return Ok(vec![seed]);
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(seed);
+    visited.insert(seed);
+    let dirs = [
+        (0, -1),
+        (1, 0),
+        (0, 1),
+        (-1, 0),
+        (1, -1),
+        (1, 1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    while let Some((x, y)) = queue.pop_front() {
+        for (dx, dy) in dirs {
+            let n = (x + dx, y + dy);
+            if n.0 < 0 || n.1 < 0 || n.0 >= width || n.1 >= height {
+                continue;
+            }
+            if visited.contains(&n) {
+                continue;
+            }
+            if seed_terrain(n.0, n.1) == target {
+                visited.insert(n);
+                if visited.len() > limit {
+                    bail!(
+                        "Flood fill from ({}, {}) exceeded the {}-cell cap; refine the seed area",
+                        seed.0,
+                        seed.1,
+                        limit
+                    );
+                }
+                queue.push_back(n);
+            }
+        }
+    }
+    Ok(visited.into_iter().collect())
+}
+
+/// Merges `paint` (and optional tile defaults) into a cell, in place.
+/// `None` paint fields never clobber; tile seeds terrain/features/passable
+/// that the paint does not explicitly override.
+pub fn apply_paint_to_cell(
+    cell: &mut MapGridCell,
+    paint: &CellPaint,
+    tile: Option<&TileDef>,
+    now: &str,
+) {
+    if let Some(t) = tile {
+        if paint.terrain.is_none() && !t.terrain.trim().is_empty() {
+            cell.terrain = t.terrain.clone();
+        }
+        if paint.passable.is_none() {
+            cell.passable = t.passable;
+        }
+        for f in &t.features {
+            let nf = f.trim().to_ascii_lowercase().replace(' ', "_");
+            if !nf.is_empty() && !cell.features.iter().any(|x| x.eq_ignore_ascii_case(&nf)) {
+                cell.features.push(nf);
+            }
+        }
+    }
+    if let Some(t) = paint.terrain.as_deref() {
+        let t = t.trim();
+        if !t.is_empty() {
+            cell.terrain = t.to_string();
+        }
+    }
+    if let Some(e) = paint.elevation {
+        cell.elevation = e;
+    }
+    if let Some(p) = paint.passable {
+        cell.passable = p;
+    }
+    if let Some(f) = paint.fog_status.as_deref() {
+        let f = f.trim().to_ascii_lowercase();
+        if !f.is_empty() {
+            cell.fog_status = f;
+        }
+    }
+    if let Some(l) = paint.label.as_deref() {
+        cell.label = l.trim().to_string();
+    }
+    if let Some(l) = paint.landmark_name.as_deref() {
+        cell.landmark_name = l.trim().to_string();
+    }
+    if let Some(d) = paint.district.as_deref() {
+        cell.district = d.trim().to_string();
+    }
+    if let Some(f) = paint.faction_control.as_deref() {
+        let f = f.trim();
+        cell.faction_control = if f.is_empty() {
+            None
+        } else {
+            Some(f.to_string())
+        };
+    }
+    for f in &paint.add_features {
+        let nf = f.trim().to_ascii_lowercase().replace(' ', "_");
+        if !nf.is_empty() && !cell.features.iter().any(|x| x.eq_ignore_ascii_case(&nf)) {
+            cell.features.push(nf);
+        }
+    }
+    cell.features.retain(|x| {
+        !paint
+            .remove_features
+            .iter()
+            .any(|r| x.eq_ignore_ascii_case(r.trim()))
+    });
+    for h in &paint.add_hazards {
+        let nh = h.trim().to_ascii_lowercase().replace(' ', "_");
+        if !nh.is_empty() && !cell.hazards.iter().any(|x| x.eq_ignore_ascii_case(&nh)) {
+            cell.hazards.push(nh);
+        }
+    }
+    cell.hazards.retain(|x| {
+        !paint
+            .remove_hazards
+            .iter()
+            .any(|r| x.eq_ignore_ascii_case(r.trim()))
+    });
+    for (k, v) in &paint.saturation {
+        let nk = k.trim().to_ascii_lowercase().replace(' ', "_");
+        if !nk.is_empty() {
+            cell.saturation.insert(nk, (*v).min(100));
+        }
+    }
+    for k in &paint.clear_saturation {
+        let nk = k.trim().to_ascii_lowercase().replace(' ', "_");
+        cell.saturation.remove(&nk);
+    }
+    if let Some(n) = paint.notes.as_deref() {
+        cell.notes = n.to_string();
+    }
+    if let Some(n) = paint.gm_notes.as_deref() {
+        cell.gm_notes = n.to_string();
+    }
+    cell.updated_at_world_time = now.to_string();
+}
+
+/// Computes door cell positions for a room composite (walls first, doors
+/// override wall paint afterwards at the same coordinates).
+pub fn room_door_positions(
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    doors: &[DoorSpec],
+) -> Vec<((i32, i32), &DoorSpec)> {
+    let ((bx1, by1), (bx2, by2)) = rect_corners(x1, y1, x2, y2);
+    let mut out = Vec::new();
+    for d in doors {
+        let pos = if let Some((dx, dy)) = d.at {
+            Some((dx, dy))
+        } else {
+            let off = d.offset.unwrap_or(0).max(0);
+            match d.side.trim().to_ascii_lowercase().as_str() {
+                "n" | "north" => Some((bx1 + 1 + off, by1)),
+                "s" | "south" => Some((bx1 + 1 + off, by2)),
+                "w" | "west" => Some((bx1, by1 + 1 + off)),
+                "e" | "east" => Some((bx2, by1 + 1 + off)),
+                _ => None,
+            }
+        };
+        if let Some(p) = pos {
+            if p.0 >= bx1 && p.0 <= bx2 && p.1 >= by1 && p.1 <= by2 {
+                out.push((p, d));
+            }
+        }
+    }
+    out
+}
+
 /// Converts a 2D map offset `(dx, dy)` (with +x = East, +y = South) into an 8-point compass bearing.
 pub fn compass_bearing(dx: i32, dy: i32) -> &'static str {
     if dx == 0 && dy == 0 {

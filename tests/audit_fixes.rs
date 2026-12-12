@@ -676,16 +676,17 @@ fn test_b1_dead_npc_mobility_cascade_uses_canonical_stationary_mode() {
     )
     .unwrap();
     let prof = engine.get_character_profile("envoy-lin").unwrap();
-    assert_eq!(prof.mobility.mobility_mode, chronicle::autonomy::MOBILITY_MODE_STATIONARY);
+    assert_eq!(
+        prof.mobility.mobility_mode,
+        chronicle::autonomy::MOBILITY_MODE_STATIONARY
+    );
     assert!(
         chronicle::autonomy::VALID_MOBILITY_MODES.contains(&prof.mobility.mobility_mode.as_str()),
         "cascade produced invalid mobility_mode: {}",
         prof.mobility.mobility_mode
     );
     assert!(
-        res["_cascades"]
-            .to_string()
-            .contains("Halted NPC mobility"),
+        res["_cascades"].to_string().contains("Halted NPC mobility"),
         "expected mobility halt cascade on death: {res}"
     );
 
@@ -726,10 +727,17 @@ fn test_b3_strict_rules_validation_and_seed_checks() {
     )
     .unwrap_err()
     .to_string();
-    assert!(err.contains("skill_table"), "missing skill_table error: {err}");
+    assert!(
+        err.contains("skill_table"),
+        "missing skill_table error: {err}"
+    );
     assert!(err.contains("dc_rubric"), "missing dc_rubric error: {err}");
     assert!(
-        engine.db().get_ruleset_profile("bad-profile").unwrap().is_none(),
+        engine
+            .db()
+            .get_ruleset_profile("bad-profile")
+            .unwrap()
+            .is_none(),
         "rejected ruleset profile must not be partially committed"
     );
 
@@ -808,8 +816,14 @@ fn test_b3_strict_rules_validation_and_seed_checks() {
     )
     .unwrap_err()
     .to_string();
-    assert!(err_act.contains("resource_deltas[0]"), "missing resource_deltas error: {err_act}");
-    assert!(err_act.contains("add_conditions[0]"), "missing add_conditions error: {err_act}");
+    assert!(
+        err_act.contains("resource_deltas[0]"),
+        "missing resource_deltas error: {err_act}"
+    );
+    assert!(
+        err_act.contains("add_conditions[0]"),
+        "missing add_conditions error: {err_act}"
+    );
 
     // 5. Negative or float seed must error (never silently become random)
     assert!(
@@ -825,7 +839,7 @@ fn test_b3_strict_rules_validation_and_seed_checks() {
         execute_tool(
             &engine,
             "roll_dice",
-            json!({ "expression": "1d20", "seed": 3.14, "log_to_ledger": false })
+            json!({ "expression": "1d20", "seed": 0.5, "log_to_ledger": false })
         )
         .is_err(),
         "float seed must be rejected"
@@ -941,7 +955,10 @@ fn test_b6_rollback_backup_is_valid_vacuum_snapshot() {
     // Verify backup is an intact SQLite database containing Turn 2 and a valid hash chain
     let bak_db = chronicle::db::CampaignDb::open(&backup_path).unwrap();
     let report = bak_db.verify_event_chain_detailed().unwrap();
-    assert!(report.valid, "VACUUM INTO rollback backup must have a valid hash chain");
+    assert!(
+        report.valid,
+        "VACUUM INTO rollback backup must have a valid hash chain"
+    );
     assert!(
         report.total_events > seq1 as usize,
         "backup must preserve the pre-rollback events"
@@ -1006,8 +1023,14 @@ fn test_b8_routine_validation_no_db_mutation_and_shortfall_signal() {
         .db()
         .get_currency_balance("merchant", "copper_cash")
         .unwrap();
-    assert_eq!(silver, 1, "validation failure must NOT mutate silver_taels balance");
-    assert_eq!(copper, 0, "validation failure must NOT shatter silver into copper_cash");
+    assert_eq!(
+        silver, 1,
+        "validation failure must NOT mutate silver_taels balance"
+    );
+    assert_eq!(
+        copper, 0,
+        "validation failure must NOT shatter silver into copper_cash"
+    );
 
     // Disable first routine; test partial affordability shortfall signal (200 copper vs 5x 100 copper)
     execute_tool(
@@ -1083,7 +1106,9 @@ fn test_b8_routine_validation_no_db_mutation_and_shortfall_signal() {
 #[test]
 fn test_c2_default_actor_id_attribution_and_chain_integrity() {
     let (_tmp, engine) = open_test_engine();
-    engine.db().set_default_actor_id(Some("director".to_string()));
+    engine
+        .db()
+        .set_default_actor_id(Some("director".to_string()));
 
     let res = execute_tool(
         &engine,
@@ -1092,11 +1117,19 @@ fn test_c2_default_actor_id_attribution_and_chain_integrity() {
     )
     .unwrap();
     let seq = res["event_seq"].as_i64().unwrap();
-    let ev = engine.db().get_event(seq).unwrap().expect("event must exist");
+    let ev = engine
+        .db()
+        .get_event(seq)
+        .unwrap()
+        .expect("event must exist");
     assert_eq!(ev.actor_id.as_deref(), Some("director"));
     // Chain verification must remain green with default_actor_id hashed into v2 hash
     let rep = engine.db().verify_event_chain_detailed().unwrap();
-    assert!(rep.valid, "hash chain must verify with default_actor_id: {:?}", rep);
+    assert!(
+        rep.valid,
+        "hash chain must verify with default_actor_id: {:?}",
+        rep
+    );
 }
 
 #[test]
@@ -1265,9 +1298,7 @@ fn test_e3_typed_condition_modifiers_and_technique_cost_cooldown_enforcement() {
         "structured modifier -3 should apply to Stealth check: {stealth_chk}"
     );
     assert!(
-        stealth_chk["warnings"]
-            .to_string()
-            .contains("Foggy Mind"),
+        stealth_chk["warnings"].to_string().contains("Foggy Mind"),
         "expected prose-drift warning for Foggy Mind: {stealth_chk}"
     );
 

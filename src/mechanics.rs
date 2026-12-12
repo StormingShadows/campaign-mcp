@@ -833,18 +833,8 @@ pub fn status_condition_matches_scope(
 pub fn notes_suggests_unparsed_modifier(notes: &str) -> bool {
     let lower = notes.to_lowercase();
     let has_mech_cue = [
-        "penalty",
-        "bonus",
-        "modifier",
-        "minus",
-        "plus",
-        "weakened",
-        "impaired",
-        "boost",
-        "debuff",
-        "buff",
-        "reduce",
-        "reduced",
+        "penalty", "bonus", "modifier", "minus", "plus", "weakened", "impaired", "boost", "debuff",
+        "buff", "reduce", "reduced",
     ]
     .iter()
     .any(|w| lower.contains(w));
@@ -854,14 +844,12 @@ pub fn notes_suggests_unparsed_modifier(notes: &str) -> bool {
     if lower.bytes().any(|b| b.is_ascii_digit()) {
         return true;
     }
-    lower
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|tok| {
-            matches!(
-                tok,
-                "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten"
-            )
-        })
+    lower.split(|c: char| !c.is_ascii_alphabetic()).any(|tok| {
+        matches!(
+            tok,
+            "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten"
+        )
+    })
 }
 
 /// Resolves a Technique's `(resource_name, amount)` cost, preferring structured
@@ -944,7 +932,10 @@ pub fn parse_technique_cooldown(tech: &crate::models::Technique) -> (Option<u64>
         .filter(|&n| n > 0);
 
     if raw.contains("round") || raw.contains("turn") {
-        return (None, Some(first_num.unwrap_or(1).min(u32::MAX as u64) as u32));
+        return (
+            None,
+            Some(first_num.unwrap_or(1).min(u32::MAX as u64) as u32),
+        );
     }
     if raw.contains("week") {
         let w = if raw.contains("/week") || raw.contains("per week") || raw.contains("weekly") {

@@ -1172,7 +1172,10 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                 let vpa_cm = extract_unit_numbers(vpa, "cm");
                 let vpa_kg = extract_unit_numbers(vpa, "kg");
                 let mut mismatched = Vec::new();
-                if let Some(live_h) = extract_unit_numbers(&prof.avatar.height, "cm").into_iter().next() {
+                if let Some(live_h) = extract_unit_numbers(&prof.avatar.height, "cm")
+                    .into_iter()
+                    .next()
+                {
                     let prompt_heights: Vec<f64> = vpa_cm
                         .iter()
                         .copied()
@@ -1187,7 +1190,10 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                         ));
                     }
                 }
-                if let Some(live_w) = extract_unit_numbers(&prof.avatar.weight, "kg").into_iter().next() {
+                if let Some(live_w) = extract_unit_numbers(&prof.avatar.weight, "kg")
+                    .into_iter()
+                    .next()
+                {
                     let prompt_weights: Vec<f64> = vpa_kg
                         .iter()
                         .copied()
@@ -1231,7 +1237,9 @@ pub fn diagnose_campaign(engine: &CampaignEngine) -> Result<DiagnosticReport> {
                     let refs = extract_layer_refs(txt);
                     let stale: Vec<String> = refs
                         .into_iter()
-                        .filter(|(s, m)| active_maxes.contains(m) && !active_layer_pairs.contains(&(*s, *m)))
+                        .filter(|(s, m)| {
+                            active_maxes.contains(m) && !active_layer_pairs.contains(&(*s, *m))
+                        })
                         .map(|(s, m)| format!("Layer {s}/{m}"))
                         .collect();
                     if !stale.is_empty() {
@@ -1384,8 +1392,7 @@ fn extract_unit_numbers(text: &str, unit: &str) -> Vec<f64> {
     while idx + ulen <= bytes.len() {
         if let Some(rel) = lower[idx..].find(&unit_l) {
             let pos = idx + rel;
-            let after_ok = pos + ulen >= bytes.len()
-                || !bytes[pos + ulen].is_ascii_alphanumeric();
+            let after_ok = pos + ulen >= bytes.len() || !bytes[pos + ulen].is_ascii_alphanumeric();
             if after_ok {
                 // Walk backwards over optional spaces and numeric characters
                 let mut end = pos;
@@ -1393,9 +1400,7 @@ fn extract_unit_numbers(text: &str, unit: &str) -> Vec<f64> {
                     end -= 1;
                 }
                 let mut start = end;
-                while start > 0
-                    && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.')
-                {
+                while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
                     start -= 1;
                 }
                 if start < end {
@@ -1425,9 +1430,8 @@ fn extract_layer_refs(text: &str) -> Vec<(u32, u32)> {
             let pos = idx + rel;
             // Ignore explicit transition targets like "-> Layer 8/9" or "to Layer 8/9"
             let prefix = lower[..pos].trim_end();
-            let is_target = prefix.ends_with("->")
-                || prefix.ends_with('→')
-                || prefix.ends_with(" to");
+            let is_target =
+                prefix.ends_with("->") || prefix.ends_with('→') || prefix.ends_with(" to");
             let num_start = pos + needle.len();
             let mut p = num_start;
             while p < bytes.len() && bytes[p].is_ascii_digit() {

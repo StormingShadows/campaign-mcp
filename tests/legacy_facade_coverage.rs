@@ -97,7 +97,10 @@ const LEGACY_TO_FACADE_MAP: &[(&str, (&str, &str))] = &[
     ("log_event", ("codex", "log_event")),
     // economy
     ("upsert_item", ("economy", "upsert_item")),
-    ("transfer_catalog_item", ("economy", "transfer_catalog_item")),
+    (
+        "transfer_catalog_item",
+        ("economy", "transfer_catalog_item"),
+    ),
     ("claim_discovery", ("economy", "claim_discovery")),
     ("manage_economy", ("economy", "get_balances")),
     // admin
@@ -111,7 +114,10 @@ const LEGACY_TO_FACADE_MAP: &[(&str, (&str, &str))] = &[
     ("reclassify_entity", ("admin", "reclassify")),
     ("rename_or_merge_entity", ("admin", "rename_or_merge")),
     ("delete_entity", ("admin", "delete_entity")),
-    ("update_character_baseline", ("admin", "update_character_baseline")),
+    (
+        "update_character_baseline",
+        ("admin", "update_character_baseline"),
+    ),
     ("update_place_baseline", ("admin", "update_place_baseline")),
     ("update_entity_history", ("admin", "update_entity_history")),
     ("update_attachment", ("admin", "update_attachment")),
@@ -121,7 +127,11 @@ fn tool_names(val: serde_json::Value) -> BTreeSet<String> {
     val.as_array()
         .expect("tool definitions must be a JSON array")
         .iter()
-        .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+        .filter_map(|v| {
+            v.get("name")
+                .and_then(|n| n.as_str())
+                .map(|s| s.to_string())
+        })
         .collect()
 }
 
@@ -176,7 +186,12 @@ fn every_legacy_tool_is_covered_by_compact_full_facade() {
     let mut engine = CampaignEngine::open(tmp.path()).unwrap();
     engine.set_auto_compile(false);
     engine
-        .init_campaign("C4 Coverage Test", "legacy-to-facade guardrail", "dnd5e", None)
+        .init_campaign(
+            "C4 Coverage Test",
+            "legacy-to-facade guardrail",
+            "dnd5e",
+            None,
+        )
         .unwrap();
 
     for (legacy, (facade, op)) in &map {

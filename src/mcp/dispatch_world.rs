@@ -90,7 +90,20 @@ pub(crate) fn tool_simulate_autonomy(
                     let speed = opt_str(args, "travel_speed_mode");
                     let target_gp = args
                         .get("target_grid_pos")
-                        .and_then(|v| serde_json::from_value::<crate::autonomy::GridPosition>(v.clone()).ok());
+                        .map(|v| {
+                            if v.is_null() {
+                                return Ok(None);
+                            }
+                            serde_json::from_value::<crate::autonomy::GridPosition>(v.clone())
+                                .map(Some)
+                                .map_err(|e| {
+                                    anyhow!(
+                                        "'target_grid_pos': {e} (expected {{grid_id, x, y, terrain?, label?}})"
+                                    )
+                                })
+                        })
+                        .transpose()?
+                        .flatten();
                     let uncharted = opt_str(args, "uncharted_label");
                     let vis_override = opt_str(args, "visibility");
                     engine.dispatch_npc_trip_ext(
@@ -273,13 +286,15 @@ pub(crate) fn tool_manage_travel_and_exploration(
                     let cells_vec: Vec<crate::world_sim::MapGridCell> =
                         if let Some(arr) = args.get("cells").and_then(|v| v.as_array()) {
                             let mut out = Vec::new();
-                            for item in arr {
+                            for (i, item) in arr.iter().enumerate() {
                                 let x = item.get("x").and_then(|v| v.as_i64()).ok_or_else(|| {
-                                    anyhow!("Each cell in 'cells' requires integer 'x'")
+                                    anyhow!("cells[{i}] requires integer 'x'")
                                 })? as i32;
                                 let y = item.get("y").and_then(|v| v.as_i64()).ok_or_else(|| {
-                                    anyhow!("Each cell in 'cells' requires integer 'y'")
+                                    anyhow!("cells[{i}] requires integer 'y'")
                                 })? as i32;
+                                validate_cell_saturation(item)
+                                    .map_err(|e| anyhow!("cells[{i}]: {e}"))?;
                                 out.push(parse_map_cell(&gid, x, y, item));
                             }
                             out
@@ -294,6 +309,7 @@ pub(crate) fn tool_manage_travel_and_exploration(
                                 .and_then(|v| v.as_i64())
                                 .ok_or_else(|| anyhow!("set_cell requires integer 'y' (or 'cells' array)"))?
                                 as i32;
+                            validate_cell_saturation(args)?;
                             vec![parse_map_cell(&gid, x, y, args)]
                         };
                     engine.upsert_map_cells(&gid, cells_vec, &reason)
@@ -316,8 +332,109 @@ pub(crate) fn tool_manage_travel_and_exploration(
                     let gid = req_str(args, "grid_id").or_else(|_| req_str(args, "id"))?;
                     engine.auto_layout_places_on_grid(&gid)
                 }
+                // ---------------------------------------------------------
+                // Vector grid editor actions
+                // ---------------------------------------------------------
+                "draw_grid" => {
+                    let gid = req_str(args, "grid_id").or_else(|_| req_str(args, "id"))?;
+                    let reason = opt_str(args, "reason").unwrap_or_default();
+                    let ops = parse_draw_ops(args)?;
+                    engine.draw_on_grid(&gid, ops, &reason)
+                }
+                "erase_grid" => {
+                    // Convenience wrapper: builds erase ops from explicit geometry
+                    // (type: point|line|rect_fill|disc|floodfill) or clears by tile/feature.
+                    let gid = req_str(args, "grid_id").or_else(|_| req_str(args, "id"))?;
+                    let reason = opt_str(args, "reason").unwrap_or_default();
+                    let mode = opt_str(args, "mode")
+                        .unwrap_or_else(|| "erase".to_string())
+                        .trim()
+                        .to_ascii_lowercase();
+                    let mut op = crate::world_sim::DrawOp::default();
+                    match mode.as_str() {
+                        "erase_tile" | "erase_feature" => {
+                            op.op_type = mode.clone();
+                            op.value = opt_str(args, "value").or_else(|| opt_str(args, "tile"));
+                        }
+                        _ => {
+                            op.op_type = "erase".to_string();
+                        }
+                    }
+                    op.x = opt_bounded_i64(args, "x", -1_000_000, 1_000_000)?.unwrap_or(0) as i32;
+                    op.y = opt_bounded_i64(args, "y", -1_000_000, 1_000_000)?.unwrap_or(0) as i32;
+                    op.x2 = opt_bounded_i64(args, "x2", -1_000_000, 1_000_000)?.map(|v| v as i32);
+                    op.y2 = opt_bounded_i64(args, "y2", -1_000_000, 1_000_000)?.map(|v| v as i32);
+                    op.radius = opt_bounded_i64(args, "radius", 0, 1000)?.map(|v| v as i32);
+                    op.brush_size = opt_bounded_i64(args, "brush_size", 1, 8)?.unwrap_or(1) as i32;
+                    op.brush_shape = opt_str(args, "brush_shape").unwrap_or_default();
+                    {
+                        let s = op.brush_shape.trim().to_ascii_lowercase();
+                        if !s.is_empty() && s != "square" && s != "disc" && s != "cross" {
+                            bail!("'brush_shape' must be square, disc, or cross (got '{s}')");
+                        }
+                    }
+                    engine.draw_on_grid(&gid, vec![op], &reason)
+                }
+                "render_grid" => {
+                    let gid = req_str(args, "grid_id").or_else(|_| req_str(args, "id"))?;
+                    let cx = args.get("center_x").and_then(|v| v.as_i64()).map(|n| n as i32);
+                    let cy = args.get("center_y").and_then(|v| v.as_i64()).map(|n| n as i32);
+                    let center = match (cx, cy) {
+                        (Some(x), Some(y)) => Some((x, y)),
+                        _ => None,
+                    };
+                    let radius = args.get("radius").and_then(|v| v.as_i64()).map(|n| n as i32);
+                    let include_gm = allow_gm_secrets(args);
+                    let mode = opt_str(args, "mode").unwrap_or_default();
+                    engine.render_grid_ascii(&gid, center, radius, include_gm, &mode)
+                }
+                "delete_grid" => {
+                    let gid = req_str(args, "grid_id").or_else(|_| req_str(args, "id"))?;
+                    let force = args
+                        .get("force")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    engine.delete_map_grid_checked(&gid, force)
+                }
+                "grid_markers" => {
+                    let gid = req_str(args, "grid_id").or_else(|_| req_str(args, "id"))?;
+                    let mop = opt_str(args, "marker_op")
+                        .or_else(|| opt_str(args, "op"))
+                        .or_else(|| opt_str(args, "sub_op"))
+                        .unwrap_or_else(|| "list".to_string());
+                    let marker = if mop.eq_ignore_ascii_case("add")
+                        || mop.eq_ignore_ascii_case("update")
+                    {
+                        Some(parse_grid_marker(args)?)
+                    } else {
+                        None
+                    };
+                    let marker_id = opt_str(args, "marker_id")
+                        .or_else(|| marker.as_ref().map(|m| m.id.clone()));
+                    let include_gm = allow_gm_secrets(args);
+                    engine.manage_grid_markers(
+                        &gid,
+                        &mop,
+                        marker,
+                        marker_id.as_deref(),
+                        include_gm,
+                    )
+                }
+                "tiles" => {
+                    let top = opt_str(args, "tile_op")
+                        .or_else(|| opt_str(args, "op"))
+                        .unwrap_or_else(|| "list".to_string());
+                    let tile = if top.eq_ignore_ascii_case("upsert") {
+                        Some(parse_tile_def(args)?)
+                    } else {
+                        None
+                    };
+                    let slug_owned = opt_str(args, "slug");
+                    let slug = slug_owned.as_deref();
+                    engine.manage_tiles(&top, tile, slug)
+                }
                 other => Err(anyhow!(
-                    "Unknown manage_travel_and_exploration action '{other}'. Expected: upsert_route, list_routes, update_spatial, calculate, advance, explore, upsert_grid, list_grids, get_grid, set_cell, clear_cell, auto_layout_grid."
+                    "Unknown manage_travel_and_exploration action '{other}'. Expected: upsert_route, list_routes, update_spatial, calculate, advance, explore, upsert_grid, list_grids, get_grid, set_cell, clear_cell, auto_layout_grid, draw_grid, erase_grid, render_grid, delete_grid, grid_markers, tiles."
                 )),
             }
     }
@@ -1050,10 +1167,11 @@ pub(crate) fn tool_manage_progression(
                         status: opt_str(args, "status").unwrap_or_else(|| "active".to_string()),
                         notes: opt_str(args, "notes").unwrap_or_default(),
                         gm_notes: opt_str(args, "gm_notes").unwrap_or_default(),
-                        stage_rules: args
-                            .get("stage_rules")
-                            .and_then(|v| serde_json::from_value(v.clone()).ok())
-                            .unwrap_or_default(),
+                        stage_rules: match args.get("stage_rules") {
+                            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                                .map_err(|e| anyhow!("'stage_rules': {e} (expected a JSON object mapping stage keys to StageTransitionRule bundles; nothing was enrolled)"))?,
+                            _ => Default::default(),
+                        },
                         updated_at_world_time: String::new(),
                     };
                     let (saved, ev) = engine.enroll_progression_track(track, &reason)?;

@@ -37,12 +37,51 @@ use crate::search::{
 };
 use crate::signals::EngineSignal;
 use crate::world_sim::{
-    base_speed_kmh, compute_encumbrance, compute_shortest_route, effective_travel_speed_kmh,
-    evaluate_market_prices, format_grid_neighborhood_lines, generate_seasonal_weather,
-    grid_cell_scale_km, reputation_tier_label, synthesize_routes_from_places, travel_injury_factor,
-    CharacterProgressionTrack, CraftingProject, CrimeRecord, EncumbranceReport, InjuryRecord,
-    ItemEconomics, JurisdictionRecord, MapGrid, MapGridCell, MarketPriceReport, PlaceSpatialExt,
-    ProgressionLadder, ReputationStanding, SettlementMarket, TravelPlan, TravelRoute,
+    // Vector grid editor
+    apply_brush,
+    apply_paint_to_cell,
+    base_speed_kmh,
+    compute_encumbrance,
+    compute_shortest_route,
+    disc_points,
+    effective_travel_speed_kmh,
+    evaluate_market_prices,
+    floodfill_points,
+    format_grid_neighborhood_lines,
+    generate_seasonal_weather,
+    grid_cell_scale_km,
+    line_points,
+    poly_fill_points,
+    rect_fill_points,
+    rect_outline_points,
+    reputation_tier_label,
+    room_door_positions,
+    synthesize_routes_from_places,
+    travel_injury_factor,
+    CharacterProgressionTrack,
+    CraftingProject,
+    CrimeRecord,
+    DrawOp,
+    EncumbranceReport,
+    GridMarker,
+    InjuryRecord,
+    ItemEconomics,
+    JurisdictionRecord,
+    MapGrid,
+    MapGridCell,
+    MarketPriceReport,
+    PlaceSpatialExt,
+    ProgressionLadder,
+    ReputationStanding,
+    SettlementMarket,
+    TileDef,
+    TravelPlan,
+    TravelRoute,
+    GRID_DRAW_MAX_CELLS,
+    GRID_DRAW_MAX_OPS,
+    GRID_MAX_DIMENSION,
+    GRID_RENDER_MAX_RADIUS,
+    GRID_SET_CELL_MAX,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
@@ -91,6 +130,7 @@ pub(crate) mod characters;
 pub(crate) mod codex;
 pub(crate) mod economy;
 pub(crate) mod equipment;
+pub(crate) mod gridmap;
 pub(crate) mod knowledge;
 pub(crate) mod misc;
 pub(crate) mod places;

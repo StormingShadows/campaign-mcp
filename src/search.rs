@@ -1999,6 +1999,14 @@ pub fn event_type_slug(p: &EventPayload) -> &'static str {
         EventPayload::DowntimeOrCraftingResolved { .. } => "downtime_or_crafting_resolved",
         EventPayload::ProgressionResolved { .. } => "progression_resolved",
         EventPayload::WorldAdvanced { .. } => "world_advanced",
+        EventPayload::MapGridUpserted { .. } => "map_grid_upserted",
+        EventPayload::MapGridDeleted { .. } => "map_grid_deleted",
+        EventPayload::MapGridCellsUpserted { .. } => "map_grid_cells_upserted",
+        EventPayload::MapGridCellsErased { .. } => "map_grid_cells_erased",
+        EventPayload::GridMarkerUpserted { .. } => "grid_marker_upserted",
+        EventPayload::GridMarkerRemoved { .. } => "grid_marker_removed",
+        EventPayload::TileDefUpserted { .. } => "tile_def_upserted",
+        EventPayload::TileDefRemoved { .. } => "tile_def_removed",
         EventPayload::NarrativeEvent { .. } => "narrative_event",
     }
 }

@@ -52,11 +52,9 @@ pub(crate) fn opt_seed(args: &Value, key: &str) -> Result<Option<u64>> {
     if v.is_null() {
         return Ok(None);
     }
-    v.as_u64().map(Some).ok_or_else(|| {
-        anyhow!(
-            "Parameter '{key}' must be a non-negative integer (u64); got {v}."
-        )
-    })
+    v.as_u64()
+        .map(Some)
+        .ok_or_else(|| anyhow!("Parameter '{key}' must be a non-negative integer (u64); got {v}."))
 }
 
 pub(crate) fn opt_i64_vec(args: &Value, key: &str) -> Vec<i64> {
@@ -136,4 +134,70 @@ pub(crate) fn extract_op(args: &Value, default_op: &str) -> String {
         .unwrap_or_else(|| default_op.to_string())
         .trim()
         .to_ascii_lowercase()
+}
+
+// ---------------------------------------------------------------------------
+// Vector grid editor: strict parsers (B3 discipline — malformed input is an
+// error, never a silent drop)
+// ---------------------------------------------------------------------------
+
+/// Strictly parses the `ops` array of a `draw_grid` call.
+pub(crate) fn parse_draw_ops(args: &Value) -> Result<Vec<crate::world_sim::DrawOp>> {
+    let arr = args
+        .get("ops")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("draw_grid requires an 'ops' array of draw operations"))?;
+    if arr.is_empty() {
+        bail!("draw_grid requires a non-empty 'ops' array");
+    }
+    let mut ops = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let op: crate::world_sim::DrawOp = serde_json::from_value(item.clone()).map_err(|e| {
+            anyhow!("ops[{i}]: {e} (expected {{type, x, y, x2?, y2?, points?, radius?, width?, doors?, value?, paint?, wall_paint?, brush_shape?, brush_size?}})")
+        })?;
+        if op.op_type.trim().is_empty() {
+            bail!("ops[{i}]: missing 'type' (point, line, path, rect_outline, rect_fill, disc, poly_fill, floodfill, room, corridor, erase, erase_tile, erase_feature)");
+        }
+        ops.push(op);
+    }
+    Ok(ops)
+}
+
+/// Strictly parses a `marker` object for the grid_markers add/update op.
+pub(crate) fn parse_grid_marker(args: &Value) -> Result<crate::world_sim::GridMarker> {
+    let obj = args
+        .get("marker")
+        .ok_or_else(|| anyhow!("markers op requires a 'marker' object (label, kind, x, y)"))?;
+    serde_json::from_value(obj.clone())
+        .map_err(|e| anyhow!("'marker': {e} (expected {{id?, x, y, glyph?, label, kind, description?, visibility?, linked_place_id?, linked_character_id?}})"))
+}
+
+/// Strictly parses a `tile` object for the tiles upsert op.
+pub(crate) fn parse_tile_def(args: &Value) -> Result<crate::world_sim::TileDef> {
+    let obj = args.get("tile").ok_or_else(|| {
+        anyhow!("tiles op 'upsert' requires a 'tile' object (slug, glyph, terrain)")
+    })?;
+    serde_json::from_value(obj.clone())
+        .map_err(|e| anyhow!("'tile': {e} (expected {{slug, glyph, terrain, features?, passable?, indoor?, description?}})"))
+}
+
+/// Strict saturation validation for direct `set_cell` cells: every value must
+/// be numeric (previously non-numeric saturation values were silently
+/// dropped — the B3 disease).
+pub(crate) fn validate_cell_saturation(item: &Value) -> Result<()> {
+    let Some(map_obj) = item.get("saturation") else {
+        return Ok(());
+    };
+    if map_obj.is_null() {
+        return Ok(());
+    }
+    let obj = map_obj.as_object().ok_or_else(|| {
+        anyhow!("'saturation' must be an object mapping channel name -> 0..=100 value")
+    })?;
+    for (k, v) in obj {
+        if !v.as_f64().is_some() {
+            bail!("saturation channel '{k}' has non-numeric value {v} (expected 0..=100)");
+        }
+    }
+    Ok(())
 }
